@@ -1,5 +1,6 @@
 """Motore: pubblica le partite, fa giocare i bot, referta le schedine."""
 import json
+import os
 import random
 import threading
 import time
@@ -84,6 +85,8 @@ class Engine:
             today = self.db.one("SELECT COUNT(*) AS n FROM slips WHERE bot_id=? AND substr(created_at,1,10)=?",
                                 (bot.id, now[:10]))["n"]
             left = bot.daily_max - today
+            if bot.id == "ia" and os.environ.get("AI_FORCE", "").lower() == "true":
+                left = max(left, 2)  # avvio manuale "forza IA": ignora il limite giornaliero
             if left <= 0:
                 continue
             ctx = {"db": self.db, "cfg": self.cfg, "left": left}
