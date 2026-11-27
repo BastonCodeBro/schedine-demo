@@ -34,6 +34,8 @@ def make_handler(engine):
                           "/api/markets": api.markets, "/api/leagues": api.leagues}
                 if u.path in routes:
                     return self._send(200, routes[u.path](engine))
+                if u.path == "/api/bot":
+                    return self._send(200, api.bot_detail(engine, qs.get("id", "")))
                 if u.path == "/api/slips":
                     return self._send(200, api.slips(engine, qs.get("bot", ""), qs.get("status", ""),
                                                      min(int(qs.get("limit", 40)), 300)))

@@ -2,157 +2,267 @@
 <html lang="it">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Schedine Demo</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <style>
 :root {
-  --bg: #f4f5f7; --panel: #ffffff; --ink: #17202a; --muted: #69737f; --line: #e3e6ea;
-  --accent: #0f7b5f; --won: #12925f; --lost: #c8323c; --pend: #b7791f; --void: #7a8694;
-  --chip: #eef1f4; --shadow: 0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.08);
+  --bg: #f3f5fb; --card: #ffffff; --ink: #0f172a; --ink2: #334155; --muted: #64748b;
+  --line: #e6e9f2; --chip: #f1f4fa; --accent: #5b5bf6; --accent2: #8b5cf6;
+  --won: #10b981; --lost: #f43f5e; --pend: #f59e0b; --void: #94a3b8;
+  --shadow: 0 1px 2px rgba(15,23,42,.04), 0 8px 24px rgba(15,23,42,.06);
+  --shadow-lg: 0 24px 64px rgba(15,23,42,.18);
+  --r-xl: 28px; --r-lg: 22px; --r-md: 16px; --r-sm: 12px;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #0f1418; --panel: #172026; --ink: #e8edf1; --muted: #93a0ab; --line: #26323b;
-          --accent: #35c08f; --won: #35c08f; --lost: #f0646d; --pend: #e0a645; --void: #8996a3;
-          --chip: #1f2a32; --shadow: none; }
+  :root { --bg: #0b1020; --card: #151c33; --ink: #eef2ff; --ink2: #cbd5e1; --muted: #8b97b5;
+          --line: #232c48; --chip: #1c2541; --accent: #818cf8; --accent2: #a78bfa;
+          --shadow: 0 1px 2px rgba(0,0,0,.3), 0 8px 24px rgba(0,0,0,.25); --shadow-lg: 0 24px 64px rgba(0,0,0,.5); }
 }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--ink);
-       font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-header { position: sticky; top: 0; z-index: 5; background: var(--panel); border-bottom: 1px solid var(--line);
-         padding: 12px 20px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
-h1 { font-size: 18px; margin: 0; letter-spacing: -.01em; }
-h1 span { color: var(--accent); }
-h2 { font-size: 15px; margin: 0 0 12px; }
-.badge { padding: 3px 9px; border-radius: 99px; background: var(--chip); font-size: 12px; font-weight: 600; }
-.clock { color: var(--muted); font-size: 13px; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; color: var(--ink); font: 15px/1.5 Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+       background: radial-gradient(1200px 600px at 10% -10%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 60%),
+                   radial-gradient(900px 500px at 100% 0%, color-mix(in srgb, var(--accent2) 12%, transparent), transparent 60%),
+                   var(--bg); min-height: 100vh; }
+button, select { font: inherit; color: inherit; }
+.wrap { max-width: 1280px; margin: 0 auto; padding: 0 20px; }
+
+/* --- barra in alto --- */
+.top { position: sticky; top: 0; z-index: 20; backdrop-filter: saturate(160%) blur(14px); -webkit-backdrop-filter: saturate(160%) blur(14px);
+       background: color-mix(in srgb, var(--bg) 72%, transparent); border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent); }
+.top .wrap { display: flex; align-items: center; gap: 12px; height: 64px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 800; letter-spacing: -.02em; font-size: 18px; }
+.logo { width: 36px; height: 36px; border-radius: 12px; display: grid; place-items: center; color: #fff; font-size: 18px;
+        background: linear-gradient(135deg, var(--accent), var(--accent2)); box-shadow: 0 6px 16px color-mix(in srgb, var(--accent) 40%, transparent); }
+.live { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; background: var(--card);
+        border: 1px solid var(--line); font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 46vw; }
+.live i { width: 8px; height: 8px; border-radius: 50%; background: var(--won); box-shadow: 0 0 0 4px color-mix(in srgb, var(--won) 22%, transparent); flex: none; }
 .spacer { flex: 1; }
-button, select { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink);
-                 padding: 6px 12px; border-radius: 8px; cursor: pointer; }
-button:hover { border-color: var(--accent); }
-button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-button.danger:hover { border-color: var(--lost); color: var(--lost); }
-main { max-width: 1320px; margin: 0 auto; padding: 18px 20px 40px; display: grid; gap: 18px; }
-.notice { background: var(--chip); border-radius: 10px; padding: 10px 14px; color: var(--muted); font-size: 13px; }
+.btn { border: 1px solid var(--line); background: var(--card); padding: 8px 14px; border-radius: 999px; cursor: pointer; font-weight: 600; font-size: 13.5px;
+       transition: transform .12s ease, box-shadow .12s ease, border-color .12s; }
+.btn:hover { border-color: var(--accent); box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 18%, transparent); }
+.btn:active { transform: scale(.97); }
+.btn.primary { background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #fff; border: 0; }
+.btn[hidden], .ctrl[hidden] { display: none; }
+select.btn { appearance: none; padding-right: 14px; }
+
+/* --- apertura --- */
+.hero { padding: 28px 0 8px; }
+.hero h1 { margin: 0; font-size: clamp(26px, 4vw, 38px); letter-spacing: -.03em; line-height: 1.1; font-weight: 800; }
+.hero h1 span { background: linear-gradient(135deg, var(--accent), var(--accent2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.hero p { margin: 8px 0 0; color: var(--muted); max-width: 720px; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-top: 20px; }
+.kpi { background: var(--card); border-radius: var(--r-lg); padding: 16px 18px; box-shadow: var(--shadow); border: 1px solid var(--line); }
+.kpi .k { font-size: 12.5px; color: var(--muted); font-weight: 500; }
+.kpi .v { font-size: 24px; font-weight: 800; letter-spacing: -.02em; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.notice { margin-top: 14px; display: flex; gap: 10px; align-items: flex-start; padding: 12px 16px; border-radius: var(--r-md);
+          background: color-mix(in srgb, var(--accent) 8%, var(--card)); border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--line));
+          color: var(--ink2); font-size: 13.5px; }
+.notice[hidden] { display: none; }
+.notice.err { background: color-mix(in srgb, var(--lost) 10%, var(--card)); border-color: color-mix(in srgb, var(--lost) 30%, var(--line)); }
 .notice b { color: var(--ink); }
-.err { background: color-mix(in srgb, var(--lost) 14%, var(--panel)); color: var(--ink); }
-.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; box-shadow: var(--shadow); }
-.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
-.stat .k { color: var(--muted); font-size: 12px; } .stat .v { font-size: 20px; font-weight: 650; }
-.bots { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; }
-.bot { cursor: pointer; position: relative; border-top: 4px solid var(--c); }
-.bot.sel { outline: 2px solid var(--c); }
-.bot .name { font-weight: 650; }
-.bot .eq { font-size: 26px; font-weight: 700; letter-spacing: -.02em; margin: 4px 0 2px; font-variant-numeric: tabular-nums; }
-.bot .row { display: flex; justify-content: space-between; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
-.bot .desc { color: var(--muted); font-size: 12px; margin-top: 8px; }
-.pos { color: var(--won); } .neg { color: var(--lost); }
-.chart svg { width: 100%; height: 280px; display: block; }
-.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12.5px; color: var(--muted); margin-top: 6px; }
-.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; background: var(--c); margin-right: 5px; }
-.cols { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 18px; align-items: start; }
-@media (max-width: 960px) { .cols { grid-template-columns: 1fr; } }
-.filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
-.slip { border: 1px solid var(--line); border-radius: 10px; margin-bottom: 8px; overflow: hidden; }
-.slip > .top { display: flex; gap: 10px; align-items: center; padding: 9px 12px; cursor: pointer; flex-wrap: wrap; }
-.slip .who { font-weight: 600; } .slip .meta { color: var(--muted); font-size: 12.5px; }
-.st { font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 99px; text-transform: uppercase; letter-spacing: .03em; }
-.st.won { background: color-mix(in srgb, var(--won) 16%, transparent); color: var(--won); }
-.st.lost { background: color-mix(in srgb, var(--lost) 14%, transparent); color: var(--lost); }
+
+/* --- sezioni --- */
+h2 { font-size: 19px; letter-spacing: -.02em; margin: 34px 0 14px; display: flex; align-items: center; gap: 10px; }
+h2 small { font-size: 13px; color: var(--muted); font-weight: 500; }
+.card { background: var(--card); border-radius: var(--r-xl); box-shadow: var(--shadow); border: 1px solid var(--line); padding: 20px; }
+
+/* --- portafogli --- */
+.players { display: grid; grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); gap: 14px; }
+.player { position: relative; cursor: pointer; padding: 18px; border-radius: var(--r-xl); background: var(--card); border: 1px solid var(--line);
+          box-shadow: var(--shadow); transition: transform .18s ease, box-shadow .18s ease; overflow: hidden; outline: none; }
+.player::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 90px; opacity: .14;
+                  background: linear-gradient(135deg, var(--c), transparent 70%); pointer-events: none; }
+.player:hover, .player:focus-visible { transform: translateY(-3px); box-shadow: var(--shadow-lg); }
+.player .head { display: flex; align-items: center; gap: 12px; position: relative; }
+.avatar { width: 46px; height: 46px; border-radius: 16px; display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 19px; flex: none;
+          background: linear-gradient(135deg, var(--c), color-mix(in srgb, var(--c) 55%, #000)); box-shadow: 0 8px 18px color-mix(in srgb, var(--c) 35%, transparent); }
+.player .nm { font-weight: 800; font-size: 17px; letter-spacing: -.01em; line-height: 1.2; }
+.player .nick { color: var(--muted); font-size: 13px; }
+.rank { margin-left: auto; font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: var(--chip); color: var(--muted); }
+.rank.gold { background: linear-gradient(135deg, #fde68a, #f59e0b); color: #78350f; }
+.player .eq { font-size: 30px; font-weight: 800; letter-spacing: -.03em; margin: 14px 0 4px; font-variant-numeric: tabular-nums; position: relative; }
+.pill { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.pill.pos { background: color-mix(in srgb, var(--won) 14%, transparent); color: var(--won); }
+.pill.neg { background: color-mix(in srgb, var(--lost) 14%, transparent); color: var(--lost); }
+.pill.zero { background: var(--chip); color: var(--muted); }
+.spark { width: 100%; height: 46px; display: block; margin: 10px 0 6px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: var(--chip); color: var(--ink2); font-weight: 500; }
+.player .more { margin-top: 12px; font-size: 13px; font-weight: 700; color: var(--c); display: inline-flex; gap: 6px; align-items: center; }
+
+/* --- grafico --- */
+.chart svg { width: 100%; height: 300px; display: block; }
+.legend { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink2); padding: 4px 10px; border-radius: 999px; background: var(--chip); }
+.legend i { width: 10px; height: 10px; border-radius: 50%; background: var(--c); }
+
+/* --- schedine --- */
+.cols { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+@media (max-width: 980px) { .cols { grid-template-columns: 1fr; } }
+.filters { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+.seg { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 6px 12px; font-size: 13px; font-weight: 600; cursor: pointer; color: var(--muted); }
+.seg.on { background: var(--ink); color: var(--card); border-color: var(--ink); }
+.slip { border-radius: var(--r-lg); background: var(--card); border: 1px solid var(--line); margin-bottom: 10px; overflow: hidden; transition: box-shadow .15s; }
+.slip:hover { box-shadow: var(--shadow); }
+.slip .row1 { display: flex; align-items: center; gap: 10px; padding: 12px 14px; cursor: pointer; }
+.mini { width: 32px; height: 32px; border-radius: 11px; font-size: 14px; box-shadow: none; }
+.slip .who { font-weight: 700; font-size: 14px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.slip .meta { color: var(--muted); font-size: 12.5px; }
+.st { font-size: 11px; font-weight: 800; padding: 3px 9px; border-radius: 999px; text-transform: uppercase; letter-spacing: .04em; white-space: nowrap; }
+.st.won { background: color-mix(in srgb, var(--won) 15%, transparent); color: var(--won); }
+.st.lost { background: color-mix(in srgb, var(--lost) 13%, transparent); color: var(--lost); }
 .st.pending { background: color-mix(in srgb, var(--pend) 16%, transparent); color: var(--pend); }
 .st.void { background: var(--chip); color: var(--void); }
-.money { margin-left: auto; text-align: right; font-variant-numeric: tabular-nums; }
-.legs { display: none; border-top: 1px solid var(--line); }
+.money { margin-left: auto; text-align: right; font-variant-numeric: tabular-nums; font-weight: 700; white-space: nowrap; }
+.money .meta { font-weight: 500; }
+.note { margin: 0 14px 12px; padding: 10px 12px; border-radius: var(--r-sm); background: var(--chip); color: var(--ink2); font-size: 13px; }
+.legs { display: none; padding: 0 8px 8px; }
 .slip.open .legs { display: block; }
-.leg { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; padding: 7px 12px; border-bottom: 1px dashed var(--line); font-size: 13px; }
-.leg:last-child { border-bottom: 0; }
+.leg { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 10px 12px; border-radius: var(--r-sm); font-size: 13.5px; }
+.leg:nth-child(odd) { background: color-mix(in srgb, var(--chip) 60%, transparent); }
 .leg .m { color: var(--muted); font-size: 12px; }
-.leg .o { text-align: right; font-variant-numeric: tabular-nums; }
+.leg .o { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.leg .news { grid-column: 1 / -1; font-size: 12.5px; color: var(--ink2); }
+.leg .news::before { content: "📰 "; }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
 .dot.won { background: var(--won); } .dot.lost { background: var(--lost); } .dot.pending { background: var(--pend); } .dot.void { background: var(--void); }
-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
-th { text-align: left; color: var(--muted); font-weight: 600; font-size: 12px; border-bottom: 1px solid var(--line); padding: 6px 6px; }
-td { padding: 6px; border-bottom: 1px solid var(--line); }
-td.r, th.r { text-align: right; }
-.scroll { max-height: 420px; overflow: auto; }
-.empty { color: var(--muted); padding: 20px 0; text-align: center; }
-.help { color: var(--muted); font-size: 12px; margin: -6px 0 10px; }
-.est { font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 99px; background: var(--chip); color: var(--muted); margin-left: 4px; }
-.note { padding: 0 12px 9px 12px; color: var(--muted); font-size: 12.5px; font-style: italic; }
-.ctrl[hidden] { display: none; }
-@media (max-width: 600px) { header { padding: 10px 16px; } main { padding: 14px 16px 32px; } .bot .eq { font-size: 22px; } }
+.est { font-size: 10.5px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+.empty { color: var(--muted); padding: 28px 0; text-align: center; }
+
+/* --- tabelle --- */
+.tbl { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.tbl th { text-align: left; color: var(--muted); font-weight: 600; font-size: 12px; padding: 8px 10px; }
+.tbl td { padding: 9px 10px; border-top: 1px solid var(--line); }
+.tbl .r { text-align: right; }
+.pos { color: var(--won); } .neg { color: var(--lost); }
+.scroll { max-height: 440px; overflow: auto; margin: 0 -6px; padding: 0 6px; }
+.help { color: var(--muted); font-size: 12.5px; margin: -4px 0 10px; }
+.side { display: grid; gap: 18px; }
+.side h3 { margin: 0 0 10px; font-size: 16px; letter-spacing: -.01em; }
+
+/* --- pannello dello storico --- */
+.overlay { position: fixed; inset: 0; background: rgba(8, 12, 28, .45); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+           opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 40; }
+.overlay.on { opacity: 1; pointer-events: auto; }
+.drawer { position: fixed; top: 12px; right: 12px; bottom: 12px; width: min(760px, calc(100vw - 24px)); background: var(--bg);
+          border-radius: var(--r-xl); box-shadow: var(--shadow-lg); z-index: 50; transform: translateX(110%);
+          transition: transform .28s cubic-bezier(.2,.8,.2,1); display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--line); }
+.drawer.on { transform: none; }
+.drawer:not(.on) { visibility: hidden; transition: transform .28s cubic-bezier(.2,.8,.2,1), visibility 0s .28s; }
+.drawer .dh { padding: 22px 22px 18px; position: relative; background: linear-gradient(135deg, color-mix(in srgb, var(--c) 22%, var(--card)), var(--card)); }
+.drawer .dh .avatar { width: 60px; height: 60px; font-size: 26px; border-radius: 20px; }
+.drawer .dh h3 { margin: 0; font-size: 24px; letter-spacing: -.02em; }
+.drawer .dh p { margin: 10px 0 0; color: var(--ink2); font-size: 13.5px; max-width: 620px; }
+.close { position: absolute; top: 16px; right: 16px; width: 38px; height: 38px; border-radius: 50%; border: 1px solid var(--line);
+         background: var(--card); cursor: pointer; font-size: 16px; display: grid; place-items: center; }
+.drawer .db { overflow: auto; padding: 18px 22px 28px; display: grid; gap: 16px; align-content: start; }
+.dkpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; }
+.dkpis .kpi { padding: 12px 14px; border-radius: var(--r-md); }
+.dkpis .kpi .v { font-size: 19px; }
+.bars { display: grid; gap: 6px; }
+.bar { display: grid; grid-template-columns: 64px 1fr 90px; align-items: center; gap: 10px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.bar .track { height: 10px; border-radius: 999px; background: var(--chip); position: relative; overflow: hidden; }
+.bar .fill { position: absolute; top: 0; bottom: 0; border-radius: 999px; }
+.tabs { display: inline-flex; padding: 4px; border-radius: 999px; background: var(--chip); gap: 4px; }
+.tabs button { border: 0; background: transparent; padding: 7px 14px; border-radius: 999px; cursor: pointer; font-weight: 600; font-size: 13px; color: var(--muted); }
+.tabs button.on { background: var(--card); color: var(--ink); box-shadow: var(--shadow); }
+body.lock { overflow: hidden; }
+
+footer { color: var(--muted); font-size: 12.5px; text-align: center; padding: 40px 0 36px; }
+@media (max-width: 640px) {
+  .wrap { padding: 0 16px; }
+  .live { display: none; }
+  .player .eq { font-size: 26px; }
+  .drawer { top: auto; left: 0; right: 0; bottom: 0; width: 100%; height: 92vh; border-radius: var(--r-xl) var(--r-xl) 0 0; transform: translateY(105%); }
+  .drawer .dh { padding: 20px 18px 16px; } .drawer .db { padding: 16px 16px 28px; }
+  .bar { grid-template-columns: 52px 1fr 80px; }
+}
 </style>
 </head>
 <body>
-<header>
-  <h1>Schedine <span>Demo</span></h1>
-  <span class="badge" id="mode">…</span>
-  <span class="clock" id="clock"></span>
-  <span class="spacer"></span>
-  <button id="toggle" class="primary ctrl">Pausa</button>
-  <button id="step" class="ctrl" title="Gioca una giornata">+1 giornata</button>
-  <select id="speed" class="ctrl" title="Velocità">
-    <option value="0.5">Velocissimo</option><option value="1">Veloce</option>
-    <option value="3" selected>Normale</option><option value="10">Lento</option>
-  </select>
-  <button id="reset" class="danger ctrl">Ricomincia</button>
-</header>
-<main>
-  <div class="notice"><b>Modalità demo.</b> Nessun denaro reale e nessun collegamento a siti di scommesse: le schedine sono giocate con saldi virtuali, per studio e divertimento. Le quote con l'etichetta <b>stima</b> sono calcolate da un modello a partire dalle quote reali.</div>
-  <div class="notice err" id="error" hidden></div>
-  <div class="notice" id="ai" hidden></div>
+<div class="top">
+  <div class="wrap">
+    <div class="brand"><div class="logo">⚽</div>Schedine</div>
+    <span class="live" id="clock"><i></i>…</span>
+    <span class="spacer"></span>
+    <button class="btn ctrl" id="toggle">Pausa</button>
+    <button class="btn ctrl" id="step">Aggiorna ora</button>
+    <select class="btn ctrl" id="speed" title="Velocità">
+      <option value="0.5">Velocissimo</option><option value="1">Veloce</option>
+      <option value="3" selected>Normale</option><option value="10">Lento</option>
+    </select>
+    <button class="btn ctrl" id="reset">Ricomincia</button>
+  </div>
+</div>
 
-  <section class="panel stats" id="stats"></section>
+<main class="wrap">
+  <section class="hero">
+    <h1>Cinque scommettitori, <span>soldi finti</span>, partite vere.</h1>
+    <p>Marco, Giulia, Luca, Sofia e Andrea giocano da soli su partite reali di tutto il mondo, leggendo quote, statistiche, notizie e social. Ognuno parte da 1.000 € virtuali: nessun denaro reale.</p>
+    <div class="kpis" id="kpis"></div>
+    <div class="notice err" id="error" hidden></div>
+    <div class="notice" id="ai" hidden></div>
+  </section>
 
-  <section class="bots" id="bots"></section>
+  <h2>I portafogli <small>clicca per vedere lo storico</small></h2>
+  <section class="players" id="players"></section>
 
-  <section class="panel chart">
-    <h2>Andamento del saldo</h2>
-    <svg id="chart" viewBox="0 0 1000 280" preserveAspectRatio="none"></svg>
+  <h2>Andamento</h2>
+  <section class="card chart">
+    <svg id="chart" viewBox="0 0 1000 300" preserveAspectRatio="none"></svg>
     <div class="legend" id="legend"></div>
   </section>
 
   <div class="cols">
-    <section class="panel">
+    <section>
       <h2>Ultime schedine</h2>
-      <div class="filters">
-        <select id="fbot"><option value="">Tutti i portafogli</option></select>
-        <select id="fstatus">
-          <option value="">Tutti gli esiti</option><option value="pending">In corso</option>
-          <option value="won">Vinte</option><option value="lost">Perse</option><option value="void">Rimborsate</option>
-        </select>
-      </div>
-      <div id="slips"></div>
+      <div class="filters" id="feedFilters"></div>
+      <div id="feed"></div>
     </section>
-    <div style="display:grid; gap:18px">
-      <section class="panel">
-        <h2>Rendimento per mercato</h2>
-        <p class="help">"Prese" = % di selezioni indovinate, "attese" = quanto prevedevano le quote. ROI = guadagno se ogni selezione fosse stata una singola da 1 €.</p>
-        <div class="scroll"><table id="markets"></table></div>
-      </section>
-      <section class="panel">
-        <h2>Campionati giocati</h2>
-        <div class="scroll"><table id="leagues"></table></div>
-      </section>
-    </div>
+    <aside class="side">
+      <h2 style="margin-bottom:0">Statistiche</h2>
+      <div class="card">
+        <h3>Rendimento per mercato</h3>
+        <p class="help">Prese = selezioni indovinate; attese = quanto prevedevano le quote; ROI = guadagno se ogni selezione fosse stata una singola da 1 €.</p>
+        <div class="scroll"><table class="tbl" id="markets"></table></div>
+      </div>
+      <div class="card">
+        <h3>Competizioni giocate</h3>
+        <div class="scroll"><table class="tbl" id="leagues"></table></div>
+      </div>
+    </aside>
   </div>
+  <footer>Gioco dimostrativo: nessun denaro reale, nessun collegamento a siti di scommesse. Le quote con l'etichetta <span class="est">stima</span> sono calcolate da un modello a partire dalle quote reali.</footer>
 </main>
+
+<div class="overlay" id="overlay"></div>
+<aside class="drawer" id="drawer" aria-hidden="true">
+  <div class="dh" id="dh"></div>
+  <div class="db" id="db"></div>
+</aside>
+
 <script>
-const COLORS = { value: "#0f9d74", favoriti: "#8a55d7", goal: "#e07b16", ia: "#2f6fdf", caos: "#7b8794",
-                 doppie: "#2f6fdf", sicura: "#8a55d7", sorpresa: "#d6336c" };
-const eur = v => (v < 0 ? "-" : "") + "€ " + Math.abs(v).toLocaleString("it-IT", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const COLORS = { value: "#10b981", favoriti: "#8b5cf6", goal: "#f97316", ia: "#3b82f6", caos: "#ec4899" };
+const col = id => COLORS[id] || "#64748b";
+const eur = v => (v < 0 ? "−" : "") + "€ " + Math.abs(v).toLocaleString("it-IT", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const pct = v => (v > 0 ? "+" : "") + v.toLocaleString("it-IT", { maximumFractionDigits: 1 }) + "%";
-const cls = v => v > 0 ? "pos" : v < 0 ? "neg" : "";
+const sgn = v => v > 0.004 ? "pos" : v < -0.004 ? "neg" : "zero";
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const ST = { won: "Vinta", lost: "Persa", pending: "In corso", void: "Rimborsata" };
 const $ = id => document.getElementById(id);
 const when = k => {
   if (!k) return "";
-  if (k.endsWith("Z")) return new Date(k).toLocaleString("it-IT", { weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
-  return k.replace("T", " ").slice(0, 16);
+  const d = new Date(/Z$/.test(k) ? k : k + "Z");
+  if (isNaN(d)) return k;
+  return d.toLocaleString("it-IT", { weekday: "short", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
 };
-let S = null, openSlips = new Set(), selectedBot = "", STATIC = null, ALLSLIPS = [];
+let S = null, H = {}, STATIC = null, ALLSLIPS = [], feedFilter = "", openSlips = new Set(), drawerBot = null, drawerTab = "slips", drawerFilter = "", D = null;
 
-// Sul PC il server risponde su api/...; pubblicata su GitHub Pages legge i file statici in data/
+// Sul PC risponde il server (api/...); pubblicata su GitHub Pages legge i file statici in data/
 async function detect() {
   try {
     const r = await fetch("api/state", { cache: "no-store" });
@@ -162,7 +272,8 @@ async function detect() {
 }
 async function api(path, body) {
   if (STATIC) {
-    const name = path.split("?")[0].replace("api/", "");
+    let name = path.split("?")[0].replace("api/", "");
+    if (name === "bot") name = "bot_" + new URLSearchParams(path.split("?")[1]).get("id");
     const r = await fetch(`data/${name}.json?t=${Date.now()}`, { cache: "no-store" });
     return r.json();
   }
@@ -170,147 +281,228 @@ async function api(path, body) {
   return r.json();
 }
 
+/* ---------- grafici ---------- */
+function lineChart(series, { W = 1000, Hh = 300, pad = { l: 54, r: 14, t: 14, b: 22 }, start = null, focus = null } = {}) {
+  const list = series.filter(s => s.pts.length);
+  if (!list.length) return "";
+  let lo = Infinity, hi = -Infinity, n = 0;
+  list.forEach(s => { n = Math.max(n, s.pts.length); s.pts.forEach(v => { lo = Math.min(lo, v); hi = Math.max(hi, v); }); });
+  if (start != null) { lo = Math.min(lo, start); hi = Math.max(hi, start); }
+  const span = (hi - lo) || 40; lo -= span * .12; hi += span * .12;
+  const x = i => pad.l + (W - pad.l - pad.r) * (n > 1 ? i / (n - 1) : .5);
+  const y = v => pad.t + (Hh - pad.t - pad.b) * (1 - (v - lo) / (hi - lo));
+  const css = getComputedStyle(document.body), line = css.getPropertyValue("--line"), muted = css.getPropertyValue("--muted");
+  let out = `<defs>${list.map(s => `<linearGradient id="g${s.id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${s.c}" stop-opacity=".22"/><stop offset="1" stop-color="${s.c}" stop-opacity="0"/></linearGradient>`).join("")}</defs>`;
+  for (let k = 0; k <= 4; k++) {
+    const v = lo + (hi - lo) * k / 4;
+    out += `<line x1="${pad.l}" x2="${W - pad.r}" y1="${y(v)}" y2="${y(v)}" stroke="${line}" stroke-dasharray="3 5" vector-effect="non-scaling-stroke"/>
+            <text x="${pad.l - 10}" y="${y(v) + 4}" text-anchor="end" font-size="12" fill="${muted}">${Math.round(v)}</text>`;
+  }
+  if (start != null) out += `<line x1="${pad.l}" x2="${W - pad.r}" y1="${y(start)}" y2="${y(start)}" stroke="${muted}" stroke-opacity=".6" vector-effect="non-scaling-stroke"/>`;
+  list.forEach(s => {
+    const off = n - s.pts.length;
+    const pts = s.pts.map((v, i) => [x(i + off), y(v)]);
+    const d = pts.map(([a, b], i) => `${i ? "L" : "M"}${a.toFixed(1)},${b.toFixed(1)}`).join("");
+    const dim = focus && focus !== s.id;
+    if (list.length === 1) out += `<path d="${d}L${pts[pts.length - 1][0]},${Hh - pad.b}L${pts[0][0]},${Hh - pad.b}Z" fill="url(#g${s.id})"/>`;
+    out += `<path d="${d}" fill="none" stroke="${s.c}" stroke-width="${dim ? 1.4 : 2.6}" opacity="${dim ? .35 : 1}" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+  });
+  return out;
+}
+function spark(pts, c, start) {
+  if (!pts || pts.length < 2) pts = [start, start];
+  let lo = Math.min(...pts, start), hi = Math.max(...pts, start); const span = (hi - lo) || 10; lo -= span * .15; hi += span * .15;
+  const W = 220, Hh = 46, x = i => W * i / (pts.length - 1), y = v => Hh * (1 - (v - lo) / (hi - lo));
+  const d = pts.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join("");
+  const id = "s" + c.slice(1);
+  return `<svg class="spark" viewBox="0 0 ${W} ${Hh}" preserveAspectRatio="none"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${c}" stop-opacity=".25"/><stop offset="1" stop-color="${c}" stop-opacity="0"/></linearGradient></defs>
+    <line x1="0" x2="${W}" y1="${y(start)}" y2="${y(start)}" stroke="currentColor" stroke-opacity=".2" stroke-dasharray="3 4" vector-effect="non-scaling-stroke"/>
+    <path d="${d}L${W},${Hh}L0,${Hh}Z" fill="url(#${id})"/><path d="${d}" fill="none" stroke="${c}" stroke-width="2.2" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>`;
+}
+
+/* ---------- pagina principale ---------- */
 function renderState(s) {
   S = s;
   const sim = s.mode === "sim";
-  $("mode").textContent = s.mode_label;
-  $("clock").textContent = STATIC ? `Aggiornato: ${when(s.updated_at)} · si aggiorna da solo ogni ora` : s.clock;
+  $("clock").innerHTML = `<i></i>${STATIC ? `Aggiornato ${esc(when(s.updated_at))} · ogni ora` : esc(s.clock)}`;
   document.querySelectorAll(".ctrl").forEach(el => el.hidden = STATIC);
   if (!STATIC) {
     $("toggle").textContent = s.running ? "Pausa" : "Avvia";
-    $("toggle").className = "ctrl " + (s.running ? "" : "primary");
+    $("toggle").classList.toggle("primary", !s.running);
     $("speed").hidden = !sim;
     if (document.activeElement !== $("speed")) $("speed").value = String(s.tick_seconds);
-    $("step").textContent = sim ? "+1 giornata" : "Aggiorna ora";
+    if (!$("step").disabled) $("step").textContent = sim ? "+1 giornata" : "Aggiorna ora";
   }
   const err = s.error || (s.provider && s.provider.error);
   $("error").hidden = !err; $("error").textContent = err ? "Errore: " + err : "";
-  $("ai").hidden = !s.ai_status; $("ai").innerHTML = s.ai_status ? `<b>Agente IA:</b> ${esc(s.ai_status)}` : "";
-  const staked = s.bots.reduce((a, b) => a + b.staked, 0), profit = s.bots.reduce((a, b) => a + b.profit, 0);
-  $("stats").innerHTML = [
+  const info = [s.intel_status && `<b>Notizie e social:</b> ${esc(s.intel_status)}`, s.ai_status && `<b>Sofia:</b> ${esc(s.ai_status)}`].filter(Boolean);
+  $("ai").hidden = !info.length; $("ai").innerHTML = `<span>🧠</span><span>${info.join("<br>")}</span>`;
+  const profit = s.bots.reduce((a, b) => a + b.profit, 0);
+  $("kpis").innerHTML = [
     ["Schedine giocate", s.slips.toLocaleString("it-IT")],
-    ["Selezioni", s.legs.toLocaleString("it-IT")],
+    ["In corso", s.bots.reduce((a, b) => a + b.pending, 0).toLocaleString("it-IT")],
     [sim ? "Campionati simulati" : "Competizioni seguite", s.provider.leagues],
     ["Partite in programma", (s.open_events ?? 0).toLocaleString("it-IT")],
-    ["Totale giocato", eur(staked)],
-    ["Risultato complessivo", `<span class="${cls(profit)}">${eur(profit)}</span>`],
-  ].map(([k, v]) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
+    ["Partite con notizie analizzate", (s.intel_count ?? 0).toLocaleString("it-IT")],
+    ["Risultato di tutti", `<span class="${profit > 0 ? "pos" : profit < 0 ? "neg" : ""}">${eur(profit)}</span>`],
+  ].map(([k, v]) => `<div class="kpi"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
 
-  $("bots").innerHTML = s.bots.map(b => {
-    const done = b.won + b.lost;
-    return `<div class="panel bot ${selectedBot === b.id ? "sel" : ""}" style="--c:${COLORS[b.id] || "#888"}" data-id="${b.id}">
-      <div class="name">${esc(b.name)}</div>
+  const ranked = [...s.bots].sort((a, b) => b.equity - a.equity);
+  $("players").innerHTML = ranked.map((b, i) => {
+    const done = b.won + b.lost, c = col(b.id);
+    const pts = (H[b.id] || []).map(p => p[1]);
+    return `<article class="player" style="--c:${c}" data-id="${b.id}" tabindex="0" role="button" aria-label="Storico di ${esc(b.name)}">
+      <div class="head"><div class="avatar">${esc(b.name[0])}</div>
+        <div><div class="nm">${esc(b.name)}</div><div class="nick">${esc(b.nick || "")}</div></div>
+        <span class="rank ${i === 0 && b.equity > b.start_bankroll ? "gold" : ""}">#${i + 1}</span></div>
       <div class="eq">${eur(b.equity)}</div>
-      <div class="row"><span class="${cls(b.profit)}">${eur(b.profit)} · ROI ${pct(b.roi)}</span><span>${b.bankroll < 1 && !b.pending ? "AL VERDE" : ""}</span></div>
-      <div class="row"><span>${b.n} schedine · ${done ? Math.round(100 * b.won / done) : 0}% vinte</span><span>${b.pending} in corso</span></div>
-      <div class="row"><span>Vincita max</span><span>${eur(b.best)}</span></div>
-      <div class="desc">${esc(b.description)}</div></div>`;
+      <span class="pill ${sgn(b.profit)}">${b.profit > 0 ? "▲" : b.profit < 0 ? "▼" : "•"} ${eur(b.profit)} · ROI ${pct(b.roi)}</span>
+      <div style="color:var(--muted)">${spark(pts, c, b.start_bankroll)}</div>
+      <div class="chips"><span class="chip">${b.n} schedine</span><span class="chip">${done ? Math.round(100 * b.won / done) : 0}% vinte</span><span class="chip">${b.pending} in corso</span></div>
+      <div class="more">Vedi lo storico →</div></article>`;
   }).join("");
-  document.querySelectorAll(".bot").forEach(el => el.onclick = () => {
-    selectedBot = selectedBot === el.dataset.id ? "" : el.dataset.id;
-    $("fbot").value = selectedBot; renderState(S); loadSlips();
+  document.querySelectorAll(".player").forEach(el => {
+    el.onclick = () => openDrawer(el.dataset.id);
+    el.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openDrawer(el.dataset.id); } };
   });
-  const f = $("fbot");
-  if (f.options.length === 1) s.bots.forEach(b => f.add(new Option(b.name, b.id)));
+  $("feedFilters").innerHTML = [["", "Tutte"], ["pending", "In corso"], ["won", "Vinte"], ["lost", "Perse"]]
+    .map(([v, l]) => `<button class="seg ${feedFilter === v ? "on" : ""}" data-v="${v}">${l}</button>`).join("");
+  document.querySelectorAll("#feedFilters .seg").forEach(b => b.onclick = () => { feedFilter = b.dataset.v; renderState(S); loadFeed(); });
 }
 
 function renderChart(h) {
-  const svg = $("chart"), W = 1000, H = 280, P = { l: 56, r: 10, t: 10, b: 22 };
-  const series = Object.entries(h).filter(([, p]) => p.length);
-  if (!series.length) { svg.innerHTML = ""; return; }
-  let lo = Infinity, hi = -Infinity, n = 0;
-  series.forEach(([, p]) => { n = Math.max(n, p.length); p.forEach(([, v]) => { lo = Math.min(lo, v); hi = Math.max(hi, v); }); });
-  const pad = (hi - lo) * 0.08 || 50; lo -= pad; hi += pad;
-  const x = i => P.l + (W - P.l - P.r) * (n > 1 ? i / (n - 1) : 0);
-  const y = v => P.t + (H - P.t - P.b) * (1 - (v - lo) / (hi - lo));
-  const css = getComputedStyle(document.body), line = css.getPropertyValue("--line"), muted = css.getPropertyValue("--muted");
-  let out = "";
-  for (let k = 0; k <= 4; k++) {
-    const v = lo + (hi - lo) * k / 4;
-    out += `<line x1="${P.l}" x2="${W - P.r}" y1="${y(v)}" y2="${y(v)}" stroke="${line}" vector-effect="non-scaling-stroke"/>
-            <text x="${P.l - 6}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="${muted}">${Math.round(v)}</text>`;
-  }
-  const start = S ? S.bots[0]?.start_bankroll : null;
-  if (start && start > lo && start < hi) out += `<line x1="${P.l}" x2="${W - P.r}" y1="${y(start)}" y2="${y(start)}" stroke="${muted}" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>`;
-  series.forEach(([id, p]) => {
-    const off = n - p.length;
-    const d = p.map(([, v], i) => `${i ? "L" : "M"}${x(i + off).toFixed(1)},${y(v).toFixed(1)}`).join("");
-    const dim = selectedBot && selectedBot !== id;
-    out += `<path d="${d}" fill="none" stroke="${COLORS[id] || "#888"}" stroke-width="${dim ? 1 : 2.2}" opacity="${dim ? 0.3 : 1}" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>`;
-  });
-  svg.innerHTML = out;
-  $("legend").innerHTML = (S ? S.bots : []).map(b => `<span style="--c:${COLORS[b.id]}"><i></i>${esc(b.name)}</span>`).join("") + `<span>- - saldo iniziale</span>`;
+  const bots = S ? S.bots : [];
+  $("chart").innerHTML = lineChart(bots.map(b => ({ id: b.id, c: col(b.id), pts: (h[b.id] || []).map(p => p[1]) })),
+                                   { start: bots[0]?.start_bankroll });
+  $("legend").innerHTML = bots.map(b => `<span style="--c:${col(b.id)}"><i></i>${esc(b.name)} · ${eur(b.equity)}</span>`).join("");
 }
 
-function renderSlips(rows) {
-  if (!rows.length) { $("slips").innerHTML = `<div class="empty">Nessuna schedina ancora.</div>`; return; }
-  $("slips").innerHTML = rows.map(s => {
-    const legs = s.legs.map(l => {
-      const sc = l.score ? ` · <b>${l.score.h}-${l.score.a}</b>${l.score.hth != null ? ` (pt ${l.score.hth}-${l.score.hta})` : ""}` : "";
-      const book = l.estimated ? `<span class="est">stima</span>` : esc(l.bookmaker);
-      return `<div class="leg"><div><span class="dot ${l.status}"></span>${esc(l.home)} – ${esc(l.away)}${sc}
-          <div class="m">${esc(l.country)} · ${esc(l.league)} · ${esc(when(l.kickoff))}</div></div>
-        <div class="o"><b>${esc(l.selection)}</b> @ ${l.odds.toFixed(2)}<div class="m">${esc(l.market_label)} · ${book} · prob ${Math.round(l.prob * 100)}%</div></div></div>`;
-    }).join("");
-    const pay = s.status === "pending" ? `vincita pot. ${eur(s.stake * s.total_odds)}` : s.status === "lost" ? "" : `incasso ${eur(s.payout)}`;
-    return `<div class="slip ${openSlips.has(s.id) ? "open" : ""}" data-id="${s.id}">
-      <div class="top"><span class="st ${s.status}">${ST[s.status]}</span>
-        <span><span class="who" style="color:${COLORS[s.bot_id]}">${esc(s.bot_name)}</span>
-        <span class="meta"> · #${s.id} · ${s.legs.length === 1 ? "singola" : s.legs.length + " eventi"} · quota ${s.total_odds.toLocaleString("it-IT")}</span></span>
-        <span class="money">${eur(s.stake)}<div class="meta">${pay}</div></span></div>
-      ${s.note ? `<div class="note">“${esc(s.note)}”</div>` : ""}
-      <div class="legs">${legs}</div></div>`;
+function slipHTML(s, compact) {
+  const legs = s.legs.map(l => {
+    const sc = l.score ? ` · <b>${l.score.h}-${l.score.a}</b>${l.score.hth != null ? ` <span class="m">(pt ${l.score.hth}-${l.score.hta})</span>` : ""}` : "";
+    const book = l.estimated ? `<span class="est">stima</span>` : esc(l.bookmaker);
+    return `<div class="leg"><div><span class="dot ${l.status}"></span><b>${esc(l.home)}</b> – <b>${esc(l.away)}</b>${sc}
+        <div class="m">${esc(l.country)} · ${esc(l.league)} · ${esc(when(l.kickoff))}</div></div>
+      <div class="o"><b>${esc(l.selection)}</b> @ ${l.odds.toFixed(2)}<div class="m">${esc(l.market_label)} · ${book} · ${Math.round(l.prob * 100)}%</div></div>
+      ${l.news ? `<div class="news">${esc(l.news)}</div>` : ""}</div>`;
   }).join("");
-  document.querySelectorAll(".slip > .top").forEach(el => el.onclick = () => {
+  const kind = s.legs.length === 1 ? "Singola" : `Multipla da ${s.legs.length}`;
+  const pay = s.status === "pending" ? `vincita pot. ${eur(s.stake * s.total_odds)}` : s.status === "lost" ? "persa" : `incasso ${eur(s.payout)}`;
+  const c = col(s.bot_id);
+  return `<div class="slip ${openSlips.has(s.id) ? "open" : ""}" data-id="${s.id}">
+    <div class="row1">${compact ? "" : `<div class="avatar mini" style="--c:${c}">${esc((s.bot_name || "?")[0])}</div>`}
+      <div style="min-width:0"><div class="who">${compact ? kind : esc(s.bot_name)} <span class="st ${s.status}">${ST[s.status]}</span></div>
+        <div class="meta">${compact ? "" : kind + " · "}quota ${s.total_odds.toLocaleString("it-IT")} · ${esc(when(s.created_at))}</div></div>
+      <div class="money">${eur(s.stake)}<div class="meta">${pay}</div></div></div>
+    ${s.note ? `<div class="note">${esc(s.note)}</div>` : ""}
+    <div class="legs">${legs}</div></div>`;
+}
+function bindSlips(root) {
+  root.querySelectorAll(".slip .row1").forEach(el => el.onclick = () => {
     const box = el.parentElement, id = +box.dataset.id;
     box.classList.toggle("open"); box.classList.contains("open") ? openSlips.add(id) : openSlips.delete(id);
   });
 }
-
+async function loadFeed() {
+  let rows = STATIC ? ALLSLIPS : await api("api/slips?" + new URLSearchParams({ status: feedFilter, limit: 40 }));
+  if (STATIC) rows = rows.filter(s => !feedFilter || s.status === feedFilter).slice(0, 40);
+  $("feed").innerHTML = rows.length ? rows.map(s => slipHTML(s)).join("") : `<div class="card empty">Nessuna schedina qui.</div>`;
+  bindSlips($("feed"));
+}
 function renderMarkets(rows) {
-  $("markets").innerHTML = `<tr><th>Mercato</th><th class="r">Selezioni</th><th class="r">Prese</th><th class="r">Attese</th><th class="r">Quota media</th><th class="r">ROI</th></tr>` +
-    (rows.length ? rows.map(r => `<tr><td>${esc(r.label)}</td><td class="r">${r.n}</td><td class="r">${r.hit}%</td><td class="r">${r.exp_hit}%</td><td class="r">${r.avg_odds}</td><td class="r ${cls(r.flat_roi)}">${pct(r.flat_roi)}</td></tr>`).join("")
-      : `<tr><td colspan="6" class="empty">In attesa dei primi risultati…</td></tr>`);
+  $("markets").innerHTML = `<tr><th>Mercato</th><th class="r">Sel.</th><th class="r">Prese</th><th class="r">Attese</th><th class="r">ROI</th></tr>` +
+    (rows.length ? rows.map(r => `<tr><td>${esc(r.label)}</td><td class="r">${r.n}</td><td class="r">${r.hit}%</td><td class="r">${r.exp_hit}%</td><td class="r ${r.flat_roi > 0 ? "pos" : "neg"}">${pct(r.flat_roi)}</td></tr>`).join("")
+      : `<tr><td colspan="5" class="empty">In attesa dei primi risultati…</td></tr>`);
 }
-
 function renderLeagues(rows) {
-  $("leagues").innerHTML = `<tr><th>Paese</th><th>Competizione</th><th class="r">Schedine</th><th class="r">Sel. vinte</th><th class="r">Sel. perse</th></tr>` +
-    (rows.length ? rows.map(r => `<tr><td>${esc(r.country)}</td><td>${esc(r.league)}</td><td class="r">${r.slips}</td><td class="r">${r.won || 0}</td><td class="r">${r.lost || 0}</td></tr>`).join("")
-      : `<tr><td colspan="5" class="empty">Nessun dato</td></tr>`);
+  $("leagues").innerHTML = `<tr><th>Competizione</th><th class="r">Schedine</th><th class="r">✓</th><th class="r">✗</th></tr>` +
+    (rows.length ? rows.map(r => `<tr><td>${esc(r.league)}<div class="help" style="margin:0">${esc(r.country)}</div></td><td class="r">${r.slips}</td><td class="r">${r.won || 0}</td><td class="r">${r.lost || 0}</td></tr>`).join("")
+      : `<tr><td colspan="4" class="empty">Nessun dato</td></tr>`);
 }
 
-async function loadSlips() {
-  const bot = $("fbot").value, status = $("fstatus").value;
-  if (STATIC) {
-    renderSlips(ALLSLIPS.filter(s => (!bot || s.bot_id === bot) && (!status || s.status === status)).slice(0, 60));
-    return;
-  }
-  renderSlips(await api("api/slips?" + new URLSearchParams({ bot, status, limit: 40 })));
+/* ---------- storico di un portafoglio ---------- */
+async function openDrawer(id) {
+  drawerBot = id; drawerTab = "slips"; drawerFilter = "";
+  $("overlay").classList.add("on"); $("drawer").classList.add("on"); $("drawer").setAttribute("aria-hidden", "false");
+  document.body.classList.add("lock");
+  $("dh").innerHTML = ""; $("db").innerHTML = `<div class="empty">Carico lo storico…</div>`;
+  try { renderDrawer(await api("api/bot?id=" + encodeURIComponent(id))); }
+  catch (e) { $("db").innerHTML = `<div class="empty">Storico non disponibile, riprova tra poco.</div>`; }
 }
+function closeDrawer() {
+  drawerBot = null;
+  $("overlay").classList.remove("on"); $("drawer").classList.remove("on"); $("drawer").setAttribute("aria-hidden", "true");
+  document.body.classList.remove("lock");
+}
+function renderDrawer(d) {
+  D = d; const b = d.bot, c = col(b.id);
+  $("drawer").style.setProperty("--c", c);
+  const done = b.won + b.lost;
+  $("dh").innerHTML = `<button class="close" id="close" aria-label="Chiudi">✕</button>
+    <div style="display:flex; gap:14px; align-items:center"><div class="avatar" style="--c:${c}">${esc(b.name[0])}</div>
+      <div><h3>${esc(b.name)}</h3><div style="color:var(--muted); font-weight:600">${esc(b.nick || "")}</div></div></div>
+    <p>${esc(b.description)}</p>`;
+  $("close").onclick = closeDrawer;
+  const streak = d.streak && d.streak.n ? `${d.streak.n} ${d.streak.kind === "won" ? (d.streak.n > 1 ? "vinte" : "vinta") : (d.streak.n > 1 ? "perse" : "persa")} di fila` : "—";
+  const kp = [["Saldo", eur(b.equity)], ["Profitto", `<span class="${b.profit > 0 ? "pos" : b.profit < 0 ? "neg" : ""}">${eur(b.profit)}</span>`],
+              ["ROI", pct(b.roi)], ["Schedine vinte", `${done ? Math.round(100 * b.won / done) : 0}%`], ["Schedine", b.n],
+              ["In gioco", eur(b.at_risk)], ["Quota media", d.avg_odds ? d.avg_odds.toLocaleString("it-IT") : "—"],
+              ["Vincita più alta", eur(b.best)], ["Serie", streak]];
+  const days = d.daily.slice(0, 30);
+  const maxAbs = Math.max(1, ...days.map(r => Math.abs(r.profit)));
+  const bars = days.length ? days.map(r => {
+    const w = 50 * Math.abs(r.profit) / maxAbs, pos = r.profit >= 0;
+    return `<div class="bar"><span class="m" style="color:var(--muted)">${new Date(r.day + "T12:00:00Z").toLocaleDateString("it-IT", { day: "2-digit", month: "short" })}</span>
+      <div class="track"><div class="fill" style="left:${pos ? 50 : 50 - w}%; width:${Math.max(w, .6)}%; background:${pos ? "var(--won)" : "var(--lost)"}"></div></div>
+      <b class="${pos ? "pos" : "neg"}" style="text-align:right">${eur(r.profit)}</b></div>`;
+  }).join("") : `<div class="empty" style="padding:12px 0">Nessuna giornata chiusa ancora: le prime schedine si chiudono a fine partita.</div>`;
+  const rows = d.slips.filter(s => !drawerFilter || s.status === drawerFilter);
+  const mk = d.markets.length ? `<table class="tbl"><tr><th>Mercato</th><th class="r">Selezioni</th><th class="r">Prese</th><th class="r">Quota media</th></tr>
+      ${d.markets.map(r => `<tr><td>${esc(r.label)}</td><td class="r">${r.n}</td><td class="r">${r.hit}%</td><td class="r">${r.avg_odds}</td></tr>`).join("")}</table>`
+      : `<div class="empty">Nessuna selezione refertata ancora.</div>`;
+  $("db").innerHTML = `
+    <div class="dkpis">${kp.map(([k, v]) => `<div class="kpi"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("")}</div>
+    <div class="card" style="padding:16px 16px 10px"><h3 style="margin:0 0 6px; font-size:15px">Saldo nel tempo</h3>
+      <svg viewBox="0 0 1000 240" preserveAspectRatio="none" style="width:100%;height:200px;display:block">${lineChart([{ id: "d" + b.id, c, pts: d.equity.map(p => p[1]) }], { Hh: 240, start: b.start_bankroll })}</svg></div>
+    <div class="card" style="padding:16px"><h3 style="margin:0 0 10px; font-size:15px">Giorno per giorno</h3><div class="bars">${bars}</div></div>
+    <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap">
+      <div class="tabs"><button data-t="slips" class="${drawerTab === "slips" ? "on" : ""}">Schedine (${d.slips.length})</button><button data-t="markets" class="${drawerTab === "markets" ? "on" : ""}">Per mercato</button></div>
+      ${drawerTab === "slips" ? `<div class="filters" style="margin:0">${[["", "Tutte"], ["pending", "In corso"], ["won", "Vinte"], ["lost", "Perse"], ["void", "Rimborsate"]]
+        .map(([v, l]) => `<button class="seg ${drawerFilter === v ? "on" : ""}" data-f="${v}">${l}</button>`).join("")}</div>` : ""}
+    </div>
+    <div>${drawerTab === "slips" ? (rows.length ? rows.map(s => slipHTML(s, true)).join("") : `<div class="card empty">Nessuna schedina.</div>`) : `<div class="card">${mk}</div>`}</div>`;
+  $("db").querySelectorAll(".tabs button").forEach(x => x.onclick = () => { drawerTab = x.dataset.t; renderDrawer(D); });
+  $("db").querySelectorAll("[data-f]").forEach(x => x.onclick = () => { drawerFilter = x.dataset.f; renderDrawer(D); });
+  bindSlips($("db"));
+}
+$("overlay").onclick = closeDrawer;
+document.addEventListener("keydown", e => { if (e.key === "Escape" && drawerBot) closeDrawer(); });
+
+/* ---------- aggiornamento ---------- */
 async function refresh(full) {
   try {
     if (STATIC === null) await detect();
-    renderState(await api("api/state"));
+    const st = await api("api/state");
     if (full) {
       const [h, m, l] = await Promise.all([api("api/history"), api("api/markets"), api("api/leagues")]);
+      H = h; renderState(st); renderChart(h); renderMarkets(m); renderLeagues(l);
       if (STATIC) ALLSLIPS = await api("api/slips");
-      renderChart(h); renderMarkets(m); renderLeagues(l); await loadSlips();
-    }
+      await loadFeed();
+    } else renderState(st);
   } catch (e) { $("error").hidden = false; $("error").textContent = "Dati non raggiungibili, riprovo tra poco."; }
 }
-
 $("toggle").onclick = async () => { await api("api/control", { action: S && S.running ? "pause" : "resume" }); refresh(true); };
-$("step").onclick = async () => { $("step").disabled = true; await api("api/control", { action: "step" }); $("step").disabled = false; refresh(true); };
+$("step").onclick = async () => {
+  $("step").disabled = true; $("step").textContent = "Aggiorno…";
+  await api("api/control", { action: "step" }); $("step").disabled = false; refresh(true);
+};
 $("speed").onchange = async e => { await api("api/control", { action: "speed", value: +e.target.value }); };
 $("reset").onclick = async () => {
   if (!confirm("Ricominciare da zero? Saldi, schedine e storico verranno cancellati.")) return;
   openSlips.clear(); await api("api/control", { action: "reset" }); refresh(true);
 };
-$("fbot").onchange = e => { selectedBot = e.target.value; renderState(S); loadSlips(); };
-$("fstatus").onchange = loadSlips;
-
 let n = 0;
-refresh(true).then(() => setInterval(() => refresh(STATIC || ++n % 2 === 0), STATIC ? 60000 : 1500));
+refresh(true).then(() => setInterval(() => refresh(STATIC || ++n % 4 === 0), STATIC ? 60000 : 2000));
 </script>
 </body>
 </html>

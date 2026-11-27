@@ -129,6 +129,20 @@ def parse_odds(comp):
     return odds
 
 
+def open_1x2(comp):
+    """Quote 1X2 d'apertura (DraftKings): servono a misurare il movimento del mercato."""
+    for o in comp.get("odds") or []:
+        if not isinstance(o, dict):
+            continue
+        ml = o.get("moneyline") or {}
+        vals = {}
+        for sel, side in (("1", "home"), ("X", "draw"), ("2", "away")):
+            vals[sel] = american_to_decimal(((ml.get(side) or {}).get("open") or {}).get("odds"))
+        if all(vals.values()):
+            return vals
+    return None
+
+
 def _minute(disp):
     m = re.match(r"\s*(\d+)", str(disp or ""))
     return int(m.group(1)) if m else None
@@ -253,15 +267,20 @@ class EspnProvider:
         lid = e["uid"].split("~")[1].replace("l:", "") if "~" in e["uid"] else ""
         lg = leagues.get(lid, {})
         slug = lg.get("slug", "")
-        home = next(t for t in comp["competitors"] if t["homeAway"] == "home")["team"]["displayName"]
-        away = next(t for t in comp["competitors"] if t["homeAway"] == "away")["team"]["displayName"]
+        hc = next(t for t in comp["competitors"] if t["homeAway"] == "home")
+        ac = next(t for t in comp["competitors"] if t["homeAway"] == "away")
+        home, away = hc["team"]["displayName"], ac["team"]["displayName"]
+        rec = lambda c: ((c.get("records") or [{}])[0] or {}).get("summary", "")
         return {
             "id": "espn-" + e["id"], "provider": "real", "league_key": lid,
             "league": lg.get("name") or (e.get("season") or {}).get("slug", "Calcio"),
             "country": COUNTRY.get(slug.split(".")[0], slug.split(".")[0].upper()),
             "home": home, "away": away,
             "kickoff": kick.strftime("%Y-%m-%dT%H:%M:00Z"), "odds": odds,
-            "extra": {"espn_id": e["id"], "date": e["date"][:10]},
+            "extra": {"espn_id": e["id"], "date": e["date"][:10],
+                      "home_id": hc["team"].get("id"), "away_id": ac["team"].get("id"),
+                      "home_form": hc.get("form", ""), "away_form": ac.get("form", ""),
+                      "home_rec": rec(hc), "away_rec": rec(ac), "open_1x2": open_1x2(comp)},
         }
 
     def _store(self, seen):
@@ -297,7 +316,48 @@ class EspnProvider:
                 out.append(e)
         return out
 
+    def collect_results(self, days_back=240, max_calls=80):
+        """Archivia i risultati finali delle partite (servono al modello statistico)."""
+        today = self.now().date()
+        done = set(self.db.get_meta("results_days") or [])
+        todo = [today - timedelta(days=d) for d in range(1, days_back + 1)]
+        todo = [d for d in todo if d.isoformat() not in done or d >= today - timedelta(days=2)]
+        rows, calls = [], 0
+        for day in todo[:max_calls]:
+            events = self._scoreboard(datetime(day.year, day.month, day.day))
+            calls += 1
+            if events is None:
+                continue
+            for e in events:
+                st = e["status"]["type"]
+                if not st.get("completed") or st.get("name") not in FINAL:
+                    continue
+                try:
+                    comp = e["competitions"][0]
+                    hc = next(t for t in comp["competitors"] if t["homeAway"] == "home")
+                    ac = next(t for t in comp["competitors"] if t["homeAway"] == "away")
+                    lid = e["uid"].split("~")[1].replace("l:", "")
+                    rows.append(("espn-" + e["id"], e["date"][:10], lid, hc["team"]["id"], ac["team"]["id"],
+                                 hc["team"]["displayName"], ac["team"]["displayName"],
+                                 int(hc.get("score") or 0), int(ac.get("score") or 0)))
+                except Exception:
+                    continue
+            if day < today - timedelta(days=2):
+                done.add(day.isoformat())
+        keep = (today - timedelta(days=days_back + 30)).isoformat()
+        with self.db.lock:
+            self.db.conn.executemany("INSERT OR REPLACE INTO results VALUES(?,?,?,?,?,?,?,?,?)", rows)
+            self.db.conn.execute("DELETE FROM results WHERE day < ?", (keep,))
+            self.db.conn.commit()
+        self.db.set_meta("results_days", sorted(d for d in done if d >= keep))
+        if rows:
+            print(f"[espn] risultati archiviati: {len(rows)} ({calls} giorni letti)")
+
     def resolve(self):
+        try:
+            self.collect_results()
+        except Exception as ex:
+            print(f"[espn] archivio risultati non aggiornato: {type(ex).__name__}: {ex}")
         now = self.now()
         due = {}
         for ev in self.db.open_events():

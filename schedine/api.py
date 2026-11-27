@@ -28,12 +28,18 @@ def state(engine):
         "tick_seconds": engine.tick_seconds, "ticks": engine.ticks,
         "error": engine.last_error, "provider": engine.provider.status(),
         "ai_status": db.get_meta("ai_status"),
+        "intel_status": db.get_meta("intel_status"),
+        "intel_count": db.one("SELECT COUNT(*) AS n FROM intel")["n"] if _has(db, "intel") else 0,
         "open_events": db.one("SELECT COUNT(*) AS n FROM events WHERE status='open'")["n"],
         "bots": bots,
         "slips": db.one("SELECT COUNT(*) AS n FROM slips")["n"],
         "legs": db.one("SELECT COUNT(*) AS n FROM legs")["n"],
         "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
+
+
+def _has(db, table):
+    return bool(db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)))
 
 
 def history(engine):
@@ -61,14 +67,16 @@ def slips(engine, bot="", status="", limit=40):
     rows = db.q(sql, args + [int(limit)])
     if rows:
         ids = ",".join(str(r["id"]) for r in rows)
-        legs = db.q(f"""SELECT l.*, e.league, e.country, e.home, e.away, e.kickoff, e.score_json
-                        FROM legs l LEFT JOIN events e ON e.id=l.event_id
+        legs = db.q(f"""SELECT l.*, e.league, e.country, e.home, e.away, e.kickoff, e.score_json, i.data AS intel
+                        FROM legs l LEFT JOIN events e ON e.id=l.event_id LEFT JOIN intel i ON i.event_id=l.event_id
                         WHERE l.slip_id IN ({ids}) ORDER BY l.id""")
         by = {}
         for l in legs:
             l["market_label"] = market_label(l["market"])
             l["estimated"] = l["bookmaker"] == EST_BOOK
             l["score"] = json.loads(l.pop("score_json") or "null")
+            it = json.loads(l.pop("intel") or "null")
+            l["news"] = it.get("sintesi") if it and abs(it.get("impatto_casa", 0)) + abs(it.get("impatto_gol", 0)) > 0 else None
             by.setdefault(l["slip_id"], []).append(l)
         for r in rows:
             r["legs"] = by.get(r["id"], [])
@@ -96,6 +104,44 @@ def leagues(engine):
                    GROUP BY e.league ORDER BY slips DESC""")
 
 
+def bot_detail(engine, bot_id):
+    """Storico completo di un portafoglio."""
+    db = engine.db
+    st = next((b for b in state(engine)["bots"] if b["id"] == bot_id), None)
+    if not st:
+        return {"error": "portafoglio non trovato"}
+    rows = db.q("SELECT ts, equity FROM history WHERE bot_id=? ORDER BY rowid", (bot_id,))
+    step = max(1, len(rows) // 600)
+    eq = rows[::step]
+    if rows and eq[-1] is not rows[-1]:
+        eq.append(rows[-1])
+    daily = db.q("""SELECT substr(settled_at,1,10) AS day, COUNT(*) AS n, SUM(status='won') AS won,
+                           SUM(stake) AS staked, SUM(payout) AS returned, SUM(payout)-SUM(stake) AS profit
+                    FROM slips WHERE bot_id=? AND status!='pending' GROUP BY day ORDER BY day DESC LIMIT 120""",
+                 (bot_id,))
+    mk = db.q("""SELECT l.market, COUNT(*) AS n, SUM(l.status='won') AS won, AVG(l.odds) AS avg_odds
+                 FROM legs l JOIN slips s ON s.id=l.slip_id
+                 WHERE s.bot_id=? AND l.status IN ('won','lost') GROUP BY l.market ORDER BY n DESC""", (bot_id,))
+    for r in mk:
+        r["label"] = market_label(r["market"])
+        r["hit"] = round(100 * r["won"] / r["n"], 1)
+        r["avg_odds"] = round(r["avg_odds"], 2)
+    done = db.q("SELECT status FROM slips WHERE bot_id=? AND status IN ('won','lost') ORDER BY id DESC", (bot_id,))
+    streak, kind = 0, None
+    for r in done:
+        if kind is None:
+            kind = r["status"]
+        if r["status"] != kind:
+            break
+        streak += 1
+    agg = db.one("""SELECT AVG(total_odds) AS avg_odds, AVG(stake) AS avg_stake, MIN(payout - stake) AS worst
+                    FROM slips WHERE bot_id=? AND status!='pending'""", (bot_id,))
+    return {"bot": st, "equity": [[r["ts"], r["equity"]] for r in eq], "daily": daily, "markets": mk,
+            "streak": {"n": streak, "kind": kind}, "avg_odds": round(agg["avg_odds"] or 0, 2),
+            "avg_stake": round(agg["avg_stake"] or 0, 2), "worst": round(agg["worst"] or 0, 2),
+            "slips": slips(engine, bot=bot_id, limit=500)}
+
+
 def export_static(engine, out_dir, slips_limit=300):
     """Scrive i file JSON letti dalla dashboard pubblicata (GitHub Pages)."""
     import os
@@ -103,6 +149,8 @@ def export_static(engine, out_dir, slips_limit=300):
     files = {"state.json": state(engine), "history.json": history(engine),
              "slips.json": slips(engine, limit=slips_limit), "markets.json": markets(engine),
              "leagues.json": leagues(engine)}
+    for b in engine.db.q("SELECT id FROM bots"):
+        files[f"bot_{b['id']}.json"] = bot_detail(engine, b["id"])
     for name, data in files.items():
         with open(os.path.join(out_dir, name), "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, separators=(",", ":"))

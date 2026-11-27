@@ -46,10 +46,12 @@ class Engine:
             self.db.x("DELETE FROM bots WHERE id=?", (oid,))
         for b in ALL_BOTS:
             if not self.db.one("SELECT 1 FROM bots WHERE id=?", (b.id,)):
-                self.db.x("INSERT INTO bots VALUES(?,?,?,?,?)", (b.id, b.name, b.description, start, start))
+                self.db.x("INSERT INTO bots(id, name, description, bankroll, start_bankroll, nick) "
+                          "VALUES(?,?,?,?,?,?)", (b.id, b.name, b.description, start, start, b.nick))
                 self.db.x("INSERT INTO history VALUES(?,?,?)", (b.id, self._now(), start))
             else:
-                self.db.x("UPDATE bots SET name=?, description=? WHERE id=?", (b.name, b.description, b.id))
+                self.db.x("UPDATE bots SET name=?, description=?, nick=? WHERE id=?",
+                          (b.name, b.description, b.nick, b.id))
 
     def _now(self):
         return self.provider.now().strftime("%Y-%m-%dT%H:%M:%S")
@@ -74,6 +76,7 @@ class Engine:
         cands = build_candidates(events)
         now = self._now()
         placed = False
+        shared = self._shared_context(events)
         for bot in ALL_BOTS:
             row = self.db.one("SELECT bankroll FROM bots WHERE id=?", (bot.id,))
             bankroll = row["bankroll"]
@@ -89,7 +92,7 @@ class Engine:
                 left = max(left, 2)  # avvio manuale "forza IA": ignora il limite giornaliero
             if left <= 0:
                 continue
-            ctx = {"db": self.db, "cfg": self.cfg, "left": left}
+            ctx = dict(shared, left=left)
             try:
                 slips = bot.make_slips(cands, bankroll, self.rng, used, ctx)[:left]
             except Exception as e:  # un portafoglio con problemi non blocca gli altri
@@ -118,6 +121,27 @@ class Engine:
                 for c in legs:
                     used.add(c.event["id"])
         return placed
+
+    def _shared_context(self, events):
+        """Informazioni comuni a tutti i portafogli: modello statistico, notizie, eta' delle quote."""
+        ctx = {"db": self.db, "cfg": self.cfg, "ratings": None, "intel": {}, "oa_age_h": 0.0, "news_cache": {}}
+        if self.provider.name != "real":
+            return ctx
+        cache = self.db.get_meta("oa_cache") or {}
+        ctx["oa_age_h"] = (time.time() - cache["t"]) / 3600 if cache.get("t") else 99.0
+        try:
+            from .model import Ratings
+            ctx["ratings"] = Ratings(self.db)
+            print(f"[modello] campionati con abbastanza dati: {len(ctx['ratings'].leagues)}")
+        except Exception as e:
+            print(f"[modello] non disponibile: {type(e).__name__}: {e}")
+        try:
+            from . import intel
+            ctx["intel"] = intel.update(self.db, self.db.open_events(), self.cfg)
+        except Exception as e:
+            traceback.print_exc()
+            print(f"[intel] non disponibile: {type(e).__name__}: {e}")
+        return ctx
 
     def _settle(self):
         legs = self.db.q(

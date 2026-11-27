@@ -27,6 +27,12 @@ CREATE TABLE IF NOT EXISTS legs (
 CREATE INDEX IF NOT EXISTS ix_legs_slip ON legs(slip_id);
 CREATE INDEX IF NOT EXISTS ix_legs_event ON legs(event_id, status);
 CREATE TABLE IF NOT EXISTS history (bot_id TEXT, ts TEXT, equity REAL);
+CREATE TABLE IF NOT EXISTS results (
+    id TEXT PRIMARY KEY, day TEXT, league_key TEXT, home_id TEXT, away_id TEXT,
+    home TEXT, away TEXT, hg INTEGER, ag INTEGER
+);
+CREATE INDEX IF NOT EXISTS ix_results_league ON results(league_key, day);
+CREATE TABLE IF NOT EXISTS intel (event_id TEXT PRIMARY KEY, at REAL, data TEXT);
 CREATE INDEX IF NOT EXISTS ix_history_bot ON history(bot_id);
 """
 
@@ -42,6 +48,9 @@ class DB:
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(slips)")}
         if "note" not in cols:
             self.conn.execute("ALTER TABLE slips ADD COLUMN note TEXT")
+        bcols = {r[1] for r in self.conn.execute("PRAGMA table_info(bots)")}
+        if "nick" not in bcols:
+            self.conn.execute("ALTER TABLE bots ADD COLUMN nick TEXT")
         self.conn.commit()
 
     # --- helpers -------------------------------------------------------
@@ -68,7 +77,7 @@ class DB:
 
     def wipe(self):
         with self.lock:
-            for t in ("meta", "bots", "events", "event_odds", "slips", "legs", "history"):
+            for t in ("meta", "bots", "events", "event_odds", "slips", "legs", "history", "results", "intel"):
                 self.conn.execute(f"DELETE FROM {t}")
             self.conn.commit()
             self.conn.execute("VACUUM")
@@ -80,7 +89,7 @@ class DB:
                 """INSERT INTO events(id, provider, league_key, league, country, home, away,
                        kickoff, status, score_json, extra_json)
                    VALUES(?,?,?,?,?,?,?,?,?,?,?)
-                   ON CONFLICT(id) DO UPDATE SET kickoff=excluded.kickoff
+                   ON CONFLICT(id) DO UPDATE SET kickoff=excluded.kickoff, extra_json=excluded.extra_json
                    WHERE events.status='open'""",
                 (ev["id"], ev["provider"], ev.get("league_key", ""), ev["league"],
                  ev.get("country", ""), ev["home"], ev["away"], ev["kickoff"], "open",
@@ -113,6 +122,8 @@ class DB:
     def prune_events(self):
         """Libera spazio: le quote degli eventi chiusi non servono piu'."""
         with self.lock:
+            self.conn.execute("DELETE FROM intel WHERE event_id NOT IN (SELECT id FROM events WHERE status='open') "
+                              "AND event_id NOT IN (SELECT DISTINCT event_id FROM legs)")
             self.conn.execute(
                 """DELETE FROM events WHERE status!='open'
                    AND id NOT IN (SELECT DISTINCT event_id FROM legs)""")

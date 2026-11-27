@@ -7,6 +7,7 @@ al mese; qui si fa un aggiornamento al giorno (2 richieste per campionato).
 import difflib
 import json
 import re
+import time
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -90,7 +91,8 @@ def fetch_daily(db, key, espn_events, log=print):
     """
     today = datetime.utcnow().strftime("%Y-%m-%d")
     cache = db.get_meta("oa_cache") or {}
-    if (cache.get("date") != today or cache.get("v") != 2) and key:
+    hour = datetime.utcnow().hour
+    if (cache.get("v") != 3 or (cache.get("date") != today and hour >= 9)) and key:
         matched = {}
         by_league = {}
         for ev in espn_events:
@@ -120,7 +122,7 @@ def fetch_daily(db, key, espn_events, log=print):
                         best, score = ev, s
                 if best and score >= 1.0:
                     matched[best["id"]] = _convert(oe)
-        cache = {"date": today, "v": 2, "odds": matched}
+        cache = {"date": today, "v": 3, "t": time.time(), "odds": matched}
         db.set_meta("oa_cache", cache)
         log(f"[odds-api] quote multi-bookmaker abbinate: {len(matched)} partite")
     return cache.get("odds", {})

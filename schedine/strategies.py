@@ -1,24 +1,60 @@
-"""I 5 portafogli. Ognuno ha il suo saldo virtuale e la sua strategia.
+"""I 5 portafogli: cinque persone, cinque strategie, ognuna con il suo saldo virtuale.
+Tutti usano l'analisi di notizie e social (intel.py) oltre a quote e statistiche.
 
 Per ogni esito il programma conosce:
-  odds  = la quota migliore disponibile
-  book  = chi la offre (un bookmaker reale oppure "Stima (modello)")
-  prob  = la probabilita' stimata come media dei bookmaker senza margine
-  ev    = valore atteso per 1 euro giocato (prob * odds - 1): > 0 significa quota di valore
+  odds   = la quota migliore disponibile e chi la offre (book)
+  books  = tutte le quote dei bookmaker per quell'esito
+  prob   = probabilita' "di mercato": media dei bookmaker senza margine
+  sharp  = probabilita' secondo i bookmaker piu' precisi (Pinnacle, exchange), se disponibili
+  real   = True se la quota e' di un bookmaker vero, False se e' una stima del modello
 """
 import random
 
-from .markets import EST_BOOK, consensus_probabilities
+from .markets import EST_BOOK, consensus_probabilities, is_exclusive, market_probabilities
+
+SHARP_BOOKS = ("Pinnacle",)
+DK = "DraftKings"   # quote ESPN in tempo reale (le altre sono una fotografia giornaliera)
+
+
+def _sharp_probs(sels):
+    """Probabilita' 'giuste' di un mercato dai bookmaker sharp (Pinnacle, poi exchange)."""
+    names = list(sels)
+    for group in (SHARP_BOOKS, None):
+        books = [b for b in set().union(*[set(v) for v in sels.values()])
+                 if (b in group if group else "(exchange)" in b)]
+        probs = []
+        for b in books:
+            prices = [sels[s].get(b) for s in names]
+            if all(prices):
+                tot = sum(1 / p for p in prices)
+                probs.append({s: (1 / p) / tot for s, p in zip(names, prices)})
+        if probs:
+            return {s: sum(p[s] for p in probs) / len(probs) for s in names}, ("Pinnacle" if group else "exchange")
+    return None, None
 
 
 class Candidate:
-    __slots__ = ("event", "market", "sel", "odds", "book", "prob", "ev", "real")
+    __slots__ = ("event", "market", "sel", "odds", "book", "prob", "ev", "real", "books", "sharp", "sharp_src")
 
-    def __init__(self, event, market, sel, odds, book, prob):
-        self.event, self.market, self.sel = event, market, sel
-        self.odds, self.book, self.prob = odds, book, prob
-        self.ev = prob * odds - 1
-        self.real = book != EST_BOOK
+    def __init__(self, event, market, sel, books, prob, sharp=None, sharp_src=None):
+        self.event, self.market, self.sel, self.books = event, market, sel, books
+        self.book, self.odds = max(books.items(), key=lambda kv: kv[1])
+        self.prob, self.sharp, self.sharp_src = prob, sharp, sharp_src
+        self.ev = prob * self.odds - 1
+        self.real = self.book != EST_BOOK
+
+    def priced(self, price, book):
+        """Copia della selezione con un'altra quota (le selezioni sono condivise tra i portafogli)."""
+        n = Candidate.__new__(Candidate)
+        for k in Candidate.__slots__:
+            setattr(n, k, getattr(self, k))
+        n.odds, n.book, n.ev = price, book, self.prob * price - 1
+        return n
+
+    def best(self, exclude=()):
+        """Quota migliore escludendo alcuni bookmaker."""
+        opts = [(p, b) for b, p in self.books.items() if b not in exclude and b != EST_BOOK]
+        return max(opts) if opts else (None, None)
 
 
 def build_candidates(events):
@@ -26,17 +62,16 @@ def build_candidates(events):
     for ev in events:
         fair = consensus_probabilities(ev["odds"])
         for mkt, sels in ev["odds"].items():
+            sharp, src = _sharp_probs(sels) if is_exclusive(mkt) and len(sels) > 1 else (None, None)
             for sel, books in sels.items():
                 p = fair.get(mkt, {}).get(sel)
                 if not p or not books:
                     continue
-                book, price = max(books.items(), key=lambda kv: kv[1])
-                out.append(Candidate(ev, mkt, sel, price, book, p))
+                out.append(Candidate(ev, mkt, sel, books, p, sharp.get(sel) if sharp else None, src))
     return out
 
 
 def _distinct(cands, n, used=()):
-    """Primi n candidati con al massimo una selezione per partita."""
     seen, out = set(used), []
     for c in cands:
         eid = c.event["id"]
@@ -54,63 +89,187 @@ def _round_stake(x):
 
 
 class Bot:
-    id = name = description = ""
-    daily_max = 10  # schedine massime al giorno
+    id = name = nick = description = ""
+    daily_max = 10
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
         """Restituisce una lista di (puntata, [Candidate, ...], nota)."""
         raise NotImplementedError
 
 
-class ValueHunter(Bot):
-    id, name = "value", "Value Hunter"
-    description = ("Singole solo su quote REALI che superano di almeno il 3% la quota 'giusta' "
-                   "(media dei bookmaker senza margine). Puntata: 1/4 di Kelly, max 2% del saldo.")
+def news_adj(c, ctx):
+    """Correzione della probabilita' dovuta a notizie e social (analisi di Gemini), e la sua sintesi."""
+    from .intel import news_delta
+    item = (ctx.get("intel") or {}).get(c.event["id"])
+    if not item:
+        return 0.0, None
+    d = news_delta(c.event, item, ctx.setdefault("news_cache", {})).get(c.market, {}).get(c.sel, 0.0)
+    return d, item
+
+
+def _news_note(item, d):
+    if not item or abs(d) < 0.005:
+        return ""
+    return f" Notizie: {item.get('sintesi', '')} ({d * 100:+.1f} punti)."
+
+
+def _surebets(cands, bankroll, used, left):
+    """Combinazioni di quote di bookmaker diversi che garantiscono un guadagno."""
+    groups = {}
+    for c in cands:
+        if c.real and is_exclusive(c.market) and c.event["id"] not in used:
+            groups.setdefault((c.event["id"], c.market), []).append(c)
+    arbs = []
+    for (eid, mkt), cs in groups.items():
+        n_sels = len(cs[0].event["odds"].get(mkt, {}))
+        if len(cs) != n_sels or n_sels < 2:
+            continue
+        picks = []
+        for c in cs:  # stessa fotografia di quote: niente DraftKings in tempo reale
+            price, book = c.best(exclude=(DK,))
+            if not price:
+                break
+            picks.append((c, price, book))
+        if len(picks) != n_sels:
+            continue
+        s = sum(1 / p for _, p, _ in picks)
+        if s < 0.995:
+            arbs.append((s, picks))
+    arbs.sort(key=lambda x: x[0])
+    out, seen = [], set()
+    for s, picks in arbs:
+        eid = picks[0][0].event["id"]
+        if eid in seen or len(out) + len(picks) > left:
+            continue
+        need = s * max(p for _, p, _ in picks) * 1.01  # ogni puntata almeno 1 euro
+        total = max(min(bankroll * 0.05, 100.0), need)
+        if total > bankroll * 0.10:
+            continue
+        seen.add(eid)
+        gain = (1 / s - 1) * 100
+        desc = " / ".join(f"{x.sel}@{p:.2f} {b}" for x, p, b in picks)
+        for c, price, book in picks:
+            out.append((round(total * (1 / price) / s, 2), [c.priced(price, book)],
+                        f"Surebet {c.market}: guadagno garantito {gain:+.2f}% ({desc})."))
+    return out
+
+
+class Marco(Bot):
+    id, name, nick = "value", "Marco", "lo Sharp"
+    description = ("Gioca come i professionisti: parte dal prezzo 'giusto' dei bookmaker più precisi (Pinnacle ed "
+                   "exchange), lo corregge con le notizie dell'ultima ora e scommette solo se un altro bookmaker paga "
+                   "almeno il 2,5% in più. Prende anche le surebet. Singole, 1/4 di Kelly (max 2% del saldo).")
     daily_max = 15
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
-        pool = [c for c in cands if c.real and 1.4 <= c.odds <= 8 and c.ev >= 0.03 and c.prob >= 0.12]
-        pool.sort(key=lambda c: c.ev, reverse=True)
-        out = []
-        for c in _distinct(pool, ctx["left"], used):
-            kelly = c.ev / (c.odds - 1)
-            out.append((_round_stake(bankroll * min(0.02, 0.25 * kelly)), [c],
-                        f"EV +{c.ev * 100:.1f}% su {c.book}"))
+        if ctx.get("oa_age_h", 99) > 8:  # fotografia delle quote troppo vecchia: non si fida
+            return []
+        out = _surebets(cands, bankroll, used, ctx["left"])
+        seen = set(used) | {legs[0].event["id"] for _, legs, _ in out}
+        pool = []
+        for c in cands:
+            if not c.sharp or c.market.startswith("HT") or c.event["id"] in seen:
+                continue
+            price, book = c.best(exclude=SHARP_BOOKS + (DK,))
+            if not price or not 1.3 <= price <= 10:
+                continue
+            d, item = news_adj(c, ctx)
+            p = c.sharp + d
+            ev = p * price - 1
+            if ev >= 0.025 and p >= 0.10:
+                pool.append((ev, p, d, item, price, book, c))
+        pool.sort(key=lambda x: x[0], reverse=True)
+        for ev, p, d, item, price, book, c in pool:
+            if c.event["id"] in seen or len(out) >= ctx["left"]:
+                continue
+            seen.add(c.event["id"])
+            kelly = ev / (price - 1)
+            out.append((_round_stake(bankroll * min(0.02, 0.25 * kelly)), [c.priced(price, book)],
+                        f"Quota {price:.2f} su {book}: {ev * 100:+.1f}% di valore rispetto al prezzo giusto di "
+                        f"{c.sharp_src} ({1 / c.sharp:.2f}).{_news_note(item, d)}"))
         return out
 
 
-class MultiplaFavoriti(Bot):
-    id, name = "favoriti", "Multipla Favoriti"
-    description = ("Multiple da 4 esiti molto probabili (prob. >= 72%, quote reali 1.15-1.50), "
-                   "2% del saldo.")
-    daily_max = 2
+class Giulia(Bot):
+    id, name, nick = "favoriti", "Giulia", "la Prudente"
+    description = ("Singole sulle favorite (55-82%) solo se notizie e social sono a loro favore o neutri: scarta "
+                   "le favorite con assenze o problemi. Sceglie il bookmaker che paga di più. "
+                   "Puntata fissa 1,5% del saldo, max 4 al giorno.")
+    daily_max = 4
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
-        pool = [c for c in cands if c.real and c.prob >= 0.72 and 1.15 <= c.odds <= 1.50]
-        pool.sort(key=lambda c: (c.ev, c.prob), reverse=True)
-        legs = _distinct(pool, 4 * ctx["left"], used)
-        return [(_round_stake(bankroll * 0.02), legs[i:i + 4], "")
-                for i in range(0, len(legs) - 3, 4)]
+        pool = []
+        for c in cands:
+            if not c.real or c.market not in ("1X2", "DNB"):
+                continue
+            d, item = news_adj(c, ctx)
+            if d < -0.005:
+                continue  # notizie negative: meglio lasciar perdere
+            p = (c.sharp or c.prob) + d
+            ev = p * c.odds - 1
+            if 0.55 <= p <= 0.85 and ev >= -0.01:
+                pool.append((ev + (0.01 if item else 0), p, d, item, c))
+        pool.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        out, seen = [], set(used)
+        for ev, p, d, item, c in pool:
+            if c.event["id"] in seen or len(out) >= ctx["left"]:
+                continue
+            seen.add(c.event["id"])
+            out.append((_round_stake(bankroll * 0.015), [c],
+                        f"Favorita al {p * 100:.0f}%, quota migliore {c.odds:.2f} su {c.book}.{_news_note(item, d)}"))
+        return out
 
 
-class GoalHunter(Bot):
-    id, name = "goal", "Goal Hunter"
-    description = "Multiple da 3 su Over 2.5, Goal o Multigol 2-4 con probabilità >= 58%. 1% del saldo."
-    daily_max = 3
-    TARGET = {("OU2.5", "Over"), ("GGNG", "GG"), ("MG", "2-4")}
+class Luca(Bot):
+    id, name, nick = "goal", "Luca", "il Matematico"
+    description = ("Ha un suo modello statistico: attacco e difesa di ogni squadra calcolati dai risultati reali "
+                   "degli ultimi 8 mesi, corretti con le notizie (assenze, turnover). Quando il suo modello vede la "
+                   "partita diversamente dal mercato (4-15 punti) e il valore supera il 3%, scommette. "
+                   "Singole, 1/8 di Kelly (max 1,5%).")
+    daily_max = 8
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
-        pool = [c for c in cands if (c.market, c.sel) in self.TARGET and c.prob >= 0.58]
-        pool.sort(key=lambda c: (c.prob * c.odds, c.prob), reverse=True)
-        legs = _distinct(pool, 3 * ctx["left"], used)
-        return [(_round_stake(bankroll * 0.01), legs[i:i + 3], "")
-                for i in range(0, len(legs) - 2, 3)]
+        ratings = ctx.get("ratings")
+        if not ratings:
+            return []
+        model_cache, pool = {}, []
+        for c in cands:
+            if not c.real or not 1.4 <= c.odds <= 6:
+                continue
+            eid = c.event["id"]
+            if eid not in model_cache:
+                lam = ratings.predict(c.event)
+                model_cache[eid] = market_probabilities(*lam) if lam else None
+            mp = model_cache[eid] and model_cache[eid].get(c.market, {}).get(c.sel)
+            if mp is None:
+                continue
+            market_p = c.sharp or c.prob
+            d, item = news_adj(c, ctx)
+            gap = mp - market_p
+            if not 0.04 <= gap <= 0.15:   # oltre 15 punti di differenza e' quasi sempre un errore del modello
+                continue
+            p = 0.75 * market_p + 0.25 * mp + d
+            ev = p * c.odds - 1
+            if ev >= 0.03 and d > -0.01:
+                pool.append((ev, p, mp, market_p, d, item, c))
+        pool.sort(key=lambda x: x[0], reverse=True)
+        out, seen = [], set(used)
+        for ev, p, mp, market_p, d, item, c in pool:
+            if c.event["id"] in seen or len(out) >= ctx["left"]:
+                continue
+            seen.add(c.event["id"])
+            kelly = ev / (c.odds - 1)
+            out.append((_round_stake(bankroll * min(0.015, kelly / 8)), [c],
+                        f"Modello {mp * 100:.0f}% contro mercato {market_p * 100:.0f}%: stima finale {p * 100:.0f}% "
+                        f"a quota {c.odds:.2f}.{_news_note(item, d)}"))
+        return out
 
 
-class AgenteIA(Bot):
-    id, name = "ia", "Agente IA (Gemini)"
-    description = ("Un'intelligenza artificiale (Google Gemini, piano gratuito) studia le partite "
-                   "del giorno e compone da sola le schedine, spiegando il perché.")
+class Sofia(Bot):
+    id, name, nick = "ia", "Sofia", "l'Analista IA"
+    description = ("Un'intelligenza artificiale (Google Gemini 4, piano gratuito, con ricerca Google) legge notizie, "
+                   "social, forma, classifica, il modello di Luca e i propri errori passati, poi decide le schedine "
+                   "e spiega il perché.")
     daily_max = 4
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
@@ -118,25 +277,52 @@ class AgenteIA(Bot):
         return ask_gemini(cands, bankroll, used, ctx)
 
 
-class CaosTotale(Bot):
-    id, name = "caos", "Tutti i Mercati"
-    description = ("Schedine casuali da 2 a 5 eventi su QUALSIASI mercato e campionato del mondo "
-                   "(anche quote stimate). 0,5% del saldo. Il termine di paragone.")
-    daily_max = 3
+class Andrea(Bot):
+    id, name, nick = "caos", "Andrea", "il Segugio"
+    description = ("Segue le notizie e i soldi: quando una notizia importante (assenza, formazione, crisi) non è "
+                   "ancora nelle quote, o quando le quote si muovono forte nella direzione della notizia, "
+                   "anticipa il mercato. Singole, puntata 1-2% del saldo in base alla fiducia.")
+    daily_max = 6
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
-        pool = [c for c in cands if c.odds <= 12 and c.event["id"] not in used]
-        if not pool:
-            return []
-        out = []
-        for _ in range(min(ctx["left"], 1)):
-            legs = _distinct(rng.sample(pool, min(len(pool), 60)), rng.randint(2, 5))
-            if len(legs) >= 2:
-                out.append((_round_stake(bankroll * 0.005), legs, ""))
+        intel = ctx.get("intel") or {}
+        pool = []
+        for c in cands:
+            if not c.real or c.market not in ("1X2", "DNB") or c.event["id"] not in intel:
+                continue
+            item = intel[c.event["id"]]
+            d, _ = news_adj(c, ctx)
+            if d < 0.025 or item.get("fiducia", 0) < 0.5:
+                continue
+            # movimento del mercato da quando sono uscite le quote (DraftKings apertura -> ora)
+            ex = c.event.get("extra") or {}
+            op = ex.get("open_1x2") or {}
+            now = {s: max(b.values()) for s, b in c.event["odds"].get("1X2", {}).items() if b}
+            move = 0.0
+            if c.market == "1X2" and op.get(c.sel) and now.get(c.sel):
+                tot_o = sum(1 / v for v in op.values())
+                tot_n = sum(1 / v for v in now.values())
+                move = (1 / now[c.sel]) / tot_n - (1 / op[c.sel]) / tot_o
+            # notizia non ancora prezzata (quota ferma) oppure mercato che si muove nella stessa direzione
+            p = (c.sharp or c.prob) + d * (0.6 if move > 0.02 else 1.0)
+            ev = p * c.odds - 1
+            if ev >= 0.03:
+                pool.append((ev, d, move, item, p, c))
+        pool.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        out, seen = [], set(used)
+        for ev, d, move, item, p, c in pool:
+            if c.event["id"] in seen or len(out) >= ctx["left"]:
+                continue
+            seen.add(c.event["id"])
+            pct = 0.01 + 0.01 * item.get("fiducia", 0.5)
+            trend = (f" Le quote si stanno già muovendo ({move * 100:+.1f} punti)." if move > 0.02
+                     else " Le quote non si sono ancora mosse.")
+            out.append((_round_stake(bankroll * pct), [c],
+                        f"{item.get('sintesi', '')} Stima {p * 100:.0f}% contro quota {c.odds:.2f}.{trend}"))
         return out
 
 
-ALL_BOTS = [ValueHunter(), MultiplaFavoriti(), GoalHunter(), AgenteIA(), CaosTotale()]
+ALL_BOTS = [Marco(), Giulia(), Luca(), Sofia(), Andrea()]
 
 
 def make_rng(seed):
