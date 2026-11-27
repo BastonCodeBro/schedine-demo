@@ -10,7 +10,6 @@ import time
 import urllib.error
 import urllib.request
 
-from .markets import market_label
 
 API = "https://generativelanguage.googleapis.com/v1beta"
 CALL_EVERY = 4 * 3600
@@ -25,19 +24,27 @@ def _post(url, key, body):
         return json.loads(r.read().decode("utf-8"))
 
 
-def _pick_model(key, wanted):
-    """Usa il modello richiesto; se non esiste prende il miglior modello 'flash' disponibile."""
+def _candidate_models(key, wanted, last_ok):
+    """Modelli da provare in ordine: l'ultimo che ha funzionato, quello richiesto, poi i 'flash'
+    piu' recenti, poi i 'flash-lite' e infine i Gemma (piano gratuito molto ampio)."""
     req = urllib.request.Request(f"{API}/models?pageSize=200", headers={"x-goog-api-key": key})
     with urllib.request.urlopen(req, timeout=30) as r:
         models = json.loads(r.read().decode("utf-8")).get("models", [])
     names = [m["name"].split("/")[-1] for m in models
              if "generateContent" in m.get("supportedGenerationMethods", [])]
-    if wanted in names:
-        return wanted
-    flash = [n for n in names if "flash" in n and "lite" not in n and "image" not in n
-             and "tts" not in n and "live" not in n and "exp" not in n]
-    stable = [n for n in flash if "preview" not in n] or flash
-    return sorted(stable, reverse=True)[0] if stable else names[0]
+    bad = ("image", "tts", "live", "audio", "embedding", "computer", "robotics", "thinking")
+    ok = [n for n in names if not any(b in n for b in bad)]
+    flash = sorted([n for n in ok if "flash" in n and "lite" not in n], reverse=True)
+    lite = sorted([n for n in ok if "flash-lite" in n], reverse=True)
+    gemma = sorted([n for n in ok if n.startswith("gemma") and "it" in n], reverse=True)
+    stable = lambda lst: [n for n in lst if "preview" not in n and "exp" not in n] +         [n for n in lst if "preview" in n or "exp" in n]
+    order = [last_ok, wanted] + stable(flash) + stable(lite) + gemma[:2]
+    seen, out = set(), []
+    for n in order:
+        if n and n in names and n not in seen:
+            seen.add(n)
+            out.append(n)
+    return out
 
 
 def _menu(cands, used, max_events=28):
@@ -86,35 +93,45 @@ def ask_gemini(cands, bankroll, used, ctx):
     if not key:
         db.set_meta("ai_status", "Chiave GEMINI_API_KEY mancante: l'agente IA è in pausa.")
         return []
-    last = db.get_meta("ai_last_call", 0)
-    if time.time() - last < CALL_EVERY or ctx["left"] <= 0:
+    if time.time() < db.get_meta("ai_next_call", 0) or ctx["left"] <= 0:
         return []
     menu, index = _menu(cands, used)
     if not index:
         return []
-    db.set_meta("ai_last_call", time.time())
     left = min(ctx["left"], 2)
+    prompt = PROMPT.format(bankroll=bankroll, left=left, menu=menu)
+    errors, data, model = [], None, None
     try:
-        model = db.get_meta("ai_model") or _pick_model(key, (ctx.get("cfg") or {}).get("gemini_model", "gemini-2.5-flash"))
-        body = {"contents": [{"parts": [{"text": PROMPT.format(bankroll=bankroll, left=left, menu=menu)}]}],
-                "generationConfig": {"responseMimeType": "application/json", "temperature": 0.4}}
+        models = _candidate_models(key, (ctx.get("cfg") or {}).get("gemini_model", ""), db.get_meta("ai_model"))
+    except Exception as e:
+        models = []
+        errors.append(f"elenco modelli: {type(e).__name__}: {e}")
+    for model in models[:6]:
+        gen = {"temperature": 0.4}
+        if not model.startswith("gemma"):
+            gen["responseMimeType"] = "application/json"
+        body = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": gen}
         try:
             resp = _post(f"{API}/models/{model}:generateContent", key, body)
+            text = "".join(p.get("text", "") for p in resp["candidates"][0]["content"]["parts"])
+            data = json.loads(text[text.find("{"): text.rfind("}") + 1])
+            break
         except urllib.error.HTTPError as e:
-            if e.code != 404:
-                raise
-            model = _pick_model(key, "")
-            resp = _post(f"{API}/models/{model}:generateContent", key, body)
-        db.set_meta("ai_model", model)
-        text = "".join(p.get("text", "") for p in resp["candidates"][0]["content"]["parts"])
-        data = json.loads(text[text.find("{"): text.rfind("}") + 1])
-    except urllib.error.HTTPError as e:
-        db.set_meta("ai_status", f"Errore Gemini HTTP {e.code}: {e.read()[:200].decode('utf-8', 'replace')}")
+            detail = e.read()[:300].decode("utf-8", "replace")
+            try:
+                detail = json.loads(detail)["error"]["message"][:160]
+            except Exception:
+                pass
+            errors.append(f"{model}: HTTP {e.code} {detail}")
+        except Exception as e:
+            errors.append(f"{model}: {type(e).__name__}: {e}")
+    if data is None:
+        db.set_meta("ai_status", "Errore Gemini (riprovo al prossimo giro). " + " | ".join(errors)[:900])
         db.set_meta("ai_model", None)
+        db.set_meta("ai_next_call", time.time() + 50 * 60)
         return []
-    except Exception as e:
-        db.set_meta("ai_status", f"Errore agente IA: {type(e).__name__}: {e}")
-        return []
+    db.set_meta("ai_model", model)
+    db.set_meta("ai_next_call", time.time() + CALL_EVERY)
     out = []
     for s in (data.get("schedine") or [])[:left]:
         legs, seen = [], set()
@@ -135,6 +152,3 @@ def ask_gemini(cands, bankroll, used, ctx):
                              f"({time.strftime('%d/%m %H:%M', time.gmtime())} UTC).")
     return out
 
-
-def describe(c):
-    return f"{c.event['home']} - {c.event['away']}: {market_label(c.market)} {c.sel} @{c.odds}"

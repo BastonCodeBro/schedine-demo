@@ -25,6 +25,9 @@ LEAGUE_MAP = {
     "775": "soccer_uefa_champs_league",
 }
 
+EXCHANGES = {"betfair_ex_eu", "betfair_ex_uk", "betfair_ex_au", "matchbook", "smarkets"}
+EXCHANGE_FEE = 0.05
+
 _STOP = {"fc", "cf", "ac", "sc", "afc", "club", "calcio", "de", "the", "cd", "ssc", "as", "us", "sv", "vfb", "vfl", "1."}
 
 
@@ -56,11 +59,16 @@ def _convert(ev):
     odds = {}
     for bk in ev.get("bookmakers", []):
         book = bk.get("title", bk.get("key"))
+        exchange = bk.get("key", "") in EXCHANGES or "_ex_" in bk.get("key", "")
+        if exchange:
+            book += " (exchange)"
         for m in bk.get("markets", []):
             for o in m.get("outcomes", []):
                 price = o.get("price")
                 if not price or price <= 1:
                     continue
+                if exchange:  # commissione del 5% sulle vincite
+                    price = round(1 + (price - 1) * (1 - EXCHANGE_FEE), 2)
                 if m["key"] == "h2h":
                     sel, mkt = {home: "1", away: "2", "Draw": "X"}.get(o["name"]), "1X2"
                 elif m["key"] == "totals":
@@ -82,7 +90,7 @@ def fetch_daily(db, key, espn_events, log=print):
     """
     today = datetime.utcnow().strftime("%Y-%m-%d")
     cache = db.get_meta("oa_cache") or {}
-    if cache.get("date") != today and key:
+    if (cache.get("date") != today or cache.get("v") != 2) and key:
         matched = {}
         by_league = {}
         for ev in espn_events:
@@ -112,7 +120,7 @@ def fetch_daily(db, key, espn_events, log=print):
                         best, score = ev, s
                 if best and score >= 1.0:
                     matched[best["id"]] = _convert(oe)
-        cache = {"date": today, "odds": matched}
+        cache = {"date": today, "v": 2, "odds": matched}
         db.set_meta("oa_cache", cache)
         log(f"[odds-api] quote multi-bookmaker abbinate: {len(matched)} partite")
     return cache.get("odds", {})
