@@ -21,7 +21,7 @@ MENU = [("1X2", None), ("DC", None), ("DNB", None), ("OU1.5", None), ("OU2.5", N
 def _post(url, key, body):
     req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST",
                                  headers={"Content-Type": "application/json", "x-goog-api-key": key})
-    with urllib.request.urlopen(req, timeout=90) as r:
+    with urllib.request.urlopen(req, timeout=120) as r:
         return json.loads(r.read().decode("utf-8"))
 
 
@@ -128,8 +128,11 @@ def ask_gemini(cands, bankroll, used, ctx):
     except Exception as e:
         models = []
         errors.append(f"elenco modelli: {type(e).__name__}: {e}")
-    tried = []
-    while models and len(tried) < 8:
+    # modelli senza quota gratuita (429): saltati per 24 ore per non sprecare chiamate
+    blocked = {m: t for m, t in (db.get_meta("ai_blocked") or {}).items() if t > time.time()}
+    models = [m for m in models if m not in blocked]
+    tried, started = [], time.time()
+    while models and len(tried) < 8 and time.time() - started < 420:
         model = next((m for m in models if m not in tried), None)
         if model is None:
             break
@@ -138,23 +141,34 @@ def ask_gemini(cands, bankroll, used, ctx):
         if not model.startswith("gemma"):
             gen["responseMimeType"] = "application/json"
         body = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": gen}
-        try:
-            resp = _post(f"{API}/models/{model}:generateContent", key, body)
-            text = "".join(p.get("text", "") for p in resp["candidates"][0]["content"]["parts"])
-            data = json.loads(text[text.find("{"): text.rfind("}") + 1])
-            break
-        except urllib.error.HTTPError as e:
-            detail = e.read().decode("utf-8", "replace")
+        for attempt in range(3):  # 503 = sovraccarico momentaneo: riprova dopo una pausa
             try:
-                detail = json.loads(detail)["error"]["message"]
-            except Exception:
-                pass
-            hint = re.search(r"use models/([\w.-]+)", detail)
-            if hint and hint.group(1) not in tried and hint.group(1) not in models:
-                models.insert(models.index(model) + 1, hint.group(1))
-            errors.append(f"{model}: HTTP {e.code} {detail[:140]}")
-        except Exception as e:
-            errors.append(f"{model}: {type(e).__name__}: {e}")
+                resp = _post(f"{API}/models/{model}:generateContent", key, body)
+                text = "".join(p.get("text", "") for p in resp["candidates"][0]["content"]["parts"])
+                data = json.loads(text[text.find("{"): text.rfind("}") + 1])
+                break
+            except urllib.error.HTTPError as e:
+                detail = e.read().decode("utf-8", "replace")
+                try:
+                    detail = json.loads(detail)["error"]["message"]
+                except Exception:
+                    pass
+                errors.append(f"{model}: HTTP {e.code} {detail[:140]}")
+                hint = re.search(r"use models/([\w.-]+)", detail)
+                if hint and hint.group(1) not in tried and hint.group(1) not in models:
+                    models.insert(models.index(model) + 1, hint.group(1))
+                if e.code == 429:
+                    blocked[model] = time.time() + 24 * 3600
+                if e.code in (500, 503) and attempt < 2:
+                    time.sleep(20 * (attempt + 1))
+                    continue
+                break
+            except Exception as e:
+                errors.append(f"{model}: {type(e).__name__}: {e}")
+                break
+        if data is not None:
+            break
+    db.set_meta("ai_blocked", blocked)
     for e in errors:
         print("[ia] scartato:", e[:200])
     print("[ia] modello usato:", model if data is not None else "nessuno")
