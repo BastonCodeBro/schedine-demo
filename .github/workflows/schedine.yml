@@ -7,6 +7,11 @@ on:
   schedule:
     - cron: "17 * * * *"
   workflow_dispatch:
+    inputs:
+      forza_ia:
+        description: "Interpella subito l'agente IA (ignora l'attesa di 4 ore)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -43,6 +48,7 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+          AI_FORCE: ${{ inputs.forza_ia }}
         run: python3 cloud_run.py --db state/schedine.db --site site
 
       - name: Salva lo stato

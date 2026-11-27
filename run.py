@@ -22,7 +22,7 @@ DEFAULT = {
     "horizon_hours": 24,
     "start_bankroll": 1000,
     "db_path": "schedine.db",
-    "gemini_model": "gemini-2.5-flash",
+    "gemini_model": "",
     "odds_api": {"key": ""},
 }
 

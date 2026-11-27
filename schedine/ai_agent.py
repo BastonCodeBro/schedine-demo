@@ -6,6 +6,7 @@ Per restare nei limiti gratuiti l'agente viene interpellato al massimo ogni 4 or
 """
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -24,9 +25,15 @@ def _post(url, key, body):
         return json.loads(r.read().decode("utf-8"))
 
 
-def _candidate_models(key, wanted, last_ok):
-    """Modelli da provare in ordine: l'ultimo che ha funzionato, quello richiesto, poi i 'flash'
-    piu' recenti, poi i 'flash-lite' e infine i Gemma (piano gratuito molto ampio)."""
+def _version(name):
+    """'gemini-3.8-flash' -> (3, 8): per ordinare i modelli dal piu' recente."""
+    m = re.match(r"gemini-(\d+)(?:\.(\d+))?", name)
+    return (int(m.group(1)), int(m.group(2) or 0)) if m else (0, 0)
+
+
+def _candidate_models(key, wanted, last_ok, hinted=()):
+    """Modelli da provare in ordine: l'ultimo che ha funzionato, quelli suggeriti da Google negli errori,
+    quello richiesto, poi i 'gemini-X.Y-flash' piu' recenti, i 'flash-lite', gli altri 'flash' e i Gemma."""
     req = urllib.request.Request(f"{API}/models?pageSize=200", headers={"x-goog-api-key": key})
     with urllib.request.urlopen(req, timeout=30) as r:
         models = json.loads(r.read().decode("utf-8")).get("models", [])
@@ -34,11 +41,12 @@ def _candidate_models(key, wanted, last_ok):
              if "generateContent" in m.get("supportedGenerationMethods", [])]
     bad = ("image", "tts", "live", "audio", "embedding", "computer", "robotics", "thinking")
     ok = [n for n in names if not any(b in n for b in bad)]
-    flash = sorted([n for n in ok if "flash" in n and "lite" not in n], reverse=True)
-    lite = sorted([n for n in ok if "flash-lite" in n], reverse=True)
+    newest = lambda lst: sorted(lst, key=lambda n: ("preview" not in n, _version(n)), reverse=True)
+    core = newest([n for n in ok if re.fullmatch(r"gemini-\d+(\.\d+)?-flash(-preview.*|-\d+)?", n)])
+    lite = newest([n for n in ok if re.fullmatch(r"gemini-\d+(\.\d+)?-flash-lite(-preview.*|-\d+)?", n)])
+    other = newest([n for n in ok if "flash" in n and n not in core and n not in lite])
     gemma = sorted([n for n in ok if n.startswith("gemma") and "it" in n], reverse=True)
-    stable = lambda lst: [n for n in lst if "preview" not in n and "exp" not in n] +         [n for n in lst if "preview" in n or "exp" in n]
-    order = [last_ok, wanted] + stable(flash) + stable(lite) + gemma[:2]
+    order = [last_ok, *hinted, wanted] + core + lite + other + gemma[:2]
     seen, out = set(), []
     for n in order:
         if n and n in names and n not in seen:
@@ -93,7 +101,8 @@ def ask_gemini(cands, bankroll, used, ctx):
     if not key:
         db.set_meta("ai_status", "Chiave GEMINI_API_KEY mancante: l'agente IA è in pausa.")
         return []
-    if time.time() < db.get_meta("ai_next_call", 0) or ctx["left"] <= 0:
+    force = os.environ.get("AI_FORCE", "").lower() == "true"
+    if (time.time() < db.get_meta("ai_next_call", 0) and not force) or ctx["left"] <= 0:
         return []
     menu, index = _menu(cands, used)
     if not index:
@@ -106,7 +115,12 @@ def ask_gemini(cands, bankroll, used, ctx):
     except Exception as e:
         models = []
         errors.append(f"elenco modelli: {type(e).__name__}: {e}")
-    for model in models[:6]:
+    tried = []
+    while models and len(tried) < 6:
+        model = next((m for m in models if m not in tried), None)
+        if model is None:
+            break
+        tried.append(model)
         gen = {"temperature": 0.4}
         if not model.startswith("gemma"):
             gen["responseMimeType"] = "application/json"
@@ -117,12 +131,15 @@ def ask_gemini(cands, bankroll, used, ctx):
             data = json.loads(text[text.find("{"): text.rfind("}") + 1])
             break
         except urllib.error.HTTPError as e:
-            detail = e.read()[:300].decode("utf-8", "replace")
+            detail = e.read().decode("utf-8", "replace")
             try:
-                detail = json.loads(detail)["error"]["message"][:160]
+                detail = json.loads(detail)["error"]["message"]
             except Exception:
                 pass
-            errors.append(f"{model}: HTTP {e.code} {detail}")
+            hint = re.search(r"use models/([\w.-]+)", detail)
+            if hint and hint.group(1) not in tried and hint.group(1) not in models:
+                models.insert(models.index(model) + 1, hint.group(1))
+            errors.append(f"{model}: HTTP {e.code} {detail[:140]}")
         except Exception as e:
             errors.append(f"{model}: {type(e).__name__}: {e}")
     if data is None:
