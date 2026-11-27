@@ -32,21 +32,27 @@ def _version(name):
 
 
 def _candidate_models(key, wanted, last_ok, hinted=()):
-    """Modelli da provare in ordine: l'ultimo che ha funzionato, quelli suggeriti da Google negli errori,
-    quello richiesto, poi i 'gemini-X.Y-flash' piu' recenti, i 'flash-lite', gli altri 'flash' e i Gemma."""
+    """Modelli da provare in ordine: quello richiesto, poi i Gemini della generazione piu' recente
+    (es. 4.x: prima 'pro', poi 'flash'; stabili prima delle anteprime), poi le generazioni precedenti,
+    i 'flash-lite' e i Gemma. Se un modello non e' incluso nel piano gratuito (errore 429) si passa al
+    successivo, quindi appena Google rende gratuito un modello piu' nuovo l'agente lo usa da solo."""
     req = urllib.request.Request(f"{API}/models?pageSize=200", headers={"x-goog-api-key": key})
     with urllib.request.urlopen(req, timeout=30) as r:
         models = json.loads(r.read().decode("utf-8")).get("models", [])
     names = [m["name"].split("/")[-1] for m in models
              if "generateContent" in m.get("supportedGenerationMethods", [])]
-    bad = ("image", "tts", "live", "audio", "embedding", "computer", "robotics", "thinking")
+    print("[ia] modelli disponibili:", ", ".join(sorted(n for n in names if n.startswith("gemini"))))
+    bad = ("image", "tts", "live", "audio", "embedding", "computer", "robotics", "thinking", "omni")
     ok = [n for n in names if not any(b in n for b in bad)]
-    newest = lambda lst: sorted(lst, key=lambda n: ("preview" not in n, _version(n)), reverse=True)
-    core = newest([n for n in ok if re.fullmatch(r"gemini-\d+(\.\d+)?-flash(-preview.*|-\d+)?", n)])
-    lite = newest([n for n in ok if re.fullmatch(r"gemini-\d+(\.\d+)?-flash-lite(-preview.*|-\d+)?", n)])
-    other = newest([n for n in ok if "flash" in n and n not in core and n not in lite])
+    tier = lambda n: 1 if "-pro" in n else 0
+    core = sorted([n for n in ok if re.fullmatch(r"gemini-\d+(\.\d+)?-(pro|flash)(-preview.*|-\d+|-latest)?", n)],
+                  key=lambda n: (_version(n), tier(n), "preview" not in n), reverse=True)
+    lite = sorted([n for n in ok if re.fullmatch(r"gemini-\d+(\.\d+)?-flash-lite(-preview.*|-\d+)?", n)],
+                  key=lambda n: (_version(n), "preview" not in n), reverse=True)
+    other = sorted([n for n in ok if "flash" in n and n not in core and n not in lite],
+                   key=_version, reverse=True)
     gemma = sorted([n for n in ok if n.startswith("gemma") and "it" in n], reverse=True)
-    order = [last_ok, *hinted, wanted] + core + lite + other + gemma[:2]
+    order = [wanted, *hinted] + core + [last_ok] + lite + other + gemma[:2]
     seen, out = set(), []
     for n in order:
         if n and n in names and n not in seen:
@@ -116,7 +122,7 @@ def ask_gemini(cands, bankroll, used, ctx):
         models = []
         errors.append(f"elenco modelli: {type(e).__name__}: {e}")
     tried = []
-    while models and len(tried) < 6:
+    while models and len(tried) < 8:
         model = next((m for m in models if m not in tried), None)
         if model is None:
             break
@@ -142,6 +148,9 @@ def ask_gemini(cands, bankroll, used, ctx):
             errors.append(f"{model}: HTTP {e.code} {detail[:140]}")
         except Exception as e:
             errors.append(f"{model}: {type(e).__name__}: {e}")
+    for e in errors:
+        print("[ia] scartato:", e[:200])
+    print("[ia] modello usato:", model if data is not None else "nessuno")
     if data is None:
         db.set_meta("ai_status", "Errore Gemini (riprovo al prossimo giro). " + " | ".join(errors)[:900])
         db.set_meta("ai_model", None)
