@@ -1,0 +1,338 @@
+"""Partite REALI di tutto il mondo dall'API pubblica di ESPN (gratuita, senza chiave).
+
+- calendario e risultati di ~220 competizioni (campionati, coppe, nazionali)
+- quote reali DraftKings: 1X2, Under/Over, handicap
+- con una chiave The Odds API: quote di molti bookmaker europei per i campionati principali
+- tutti gli altri mercati: quote STIMATE dal modello (bookmaker "Stima (modello)")
+
+Nota: e' un'API pubblica ma non documentata ufficialmente: puo' cambiare senza preavviso.
+"""
+import gzip
+import json
+import re
+import time
+import urllib.request
+from datetime import datetime, timedelta
+
+from ..markets import add_estimated_markets, consensus_probabilities, fit_lambdas
+from . import oddsapi
+
+SCOREBOARD = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard"
+LEAGUES = "https://site.api.espn.com/apis/site/v2/leagues/dropdown?sport=soccer&limit=1000"
+
+COUNTRY = {
+    "ita": "Italia", "eng": "Inghilterra", "esp": "Spagna", "ger": "Germania", "fra": "Francia",
+    "por": "Portogallo", "ned": "Olanda", "bel": "Belgio", "tur": "Turchia", "sco": "Scozia",
+    "usa": "USA", "mex": "Messico", "bra": "Brasile", "arg": "Argentina", "chi": "Cile",
+    "col": "Colombia", "uru": "Uruguay", "per": "Peru'", "ecu": "Ecuador", "par": "Paraguay",
+    "bol": "Bolivia", "ven": "Venezuela", "jpn": "Giappone", "kor": "Corea del Sud", "chn": "Cina",
+    "aus": "Australia", "ksa": "Arabia Saudita", "rsa": "Sudafrica", "rus": "Russia", "gre": "Grecia",
+    "aut": "Austria", "sui": "Svizzera", "den": "Danimarca", "nor": "Norvegia", "swe": "Svezia",
+    "uefa": "Europa", "fifa": "Mondo", "conmebol": "Sudamerica", "concacaf": "Nord America",
+    "caf": "Africa", "afc": "Asia", "ind": "India", "irl": "Irlanda", "wal": "Galles",
+    "cyp": "Cipro", "isr": "Israele", "egy": "Egitto", "mar": "Marocco", "nga": "Nigeria",
+    "crc": "Costa Rica", "hon": "Honduras", "gua": "Guatemala", "slv": "El Salvador", "can": "Canada",
+}
+FINAL = {"STATUS_FULL_TIME", "STATUS_FINAL"}
+EXTRA = {"STATUS_FINAL_AET", "STATUS_FINAL_PEN", "STATUS_END_OF_EXTRATIME"}
+DEAD = {"STATUS_POSTPONED", "STATUS_CANCELED", "STATUS_ABANDONED", "STATUS_FORFEIT", "STATUS_SUSPENDED"}
+
+
+def _fetch(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 schedine-demo/2.0",
+                                               "Accept-Encoding": "gzip"})
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                raw = r.read()
+                if r.headers.get("Content-Encoding") == "gzip" or raw[:2] == b"\x1f\x8b":
+                    raw = gzip.decompress(raw)
+                return json.loads(raw.decode("utf-8"))
+        except Exception as e:
+            if attempt == 2:
+                print(f"[espn] errore su {url}: {type(e).__name__}: {e}")
+                return None
+            time.sleep(2 + attempt * 3)
+
+
+def american_to_decimal(v):
+    if v is None:
+        return None
+    s = str(v).strip().upper()
+    if s in ("EVEN", "EV"):
+        return 2.0
+    try:
+        x = float(s.replace("+", ""))
+    except ValueError:
+        return None
+    if x == 0:
+        return None
+    return round(1 + x / 100, 2) if x > 0 else round(1 + 100 / abs(x), 2)
+
+
+def _close(side):
+    """Quota attuale ('close') o, se manca, d'apertura."""
+    if not side:
+        return None, None
+    for k in ("close", "current", "open"):
+        d = side.get(k)
+        if d and d.get("odds") is not None:
+            return d.get("line"), d.get("odds")
+    return None, None
+
+
+def _line(txt):
+    if txt is None:
+        return None
+    m = re.search(r"[-+]?\d+(\.\d+)?", str(txt))
+    return float(m.group()) if m else None
+
+
+def parse_odds(comp):
+    odds = {}
+    for o in comp.get("odds") or []:
+        if not isinstance(o, dict):
+            continue
+        book = (o.get("provider") or {}).get("displayName") or (o.get("provider") or {}).get("name") or "ESPN"
+        ml = o.get("moneyline") or {}
+        vals = {}
+        for sel, side in (("1", "home"), ("X", "draw"), ("2", "away")):
+            _, v = _close(ml.get(side))
+            vals[sel] = american_to_decimal(v)
+        if not all(vals.values()):  # formato vecchio
+            vals = {"1": american_to_decimal((o.get("homeTeamOdds") or {}).get("moneyLine")),
+                    "X": american_to_decimal((o.get("drawOdds") or {}).get("moneyLine")),
+                    "2": american_to_decimal((o.get("awayTeamOdds") or {}).get("moneyLine"))}
+        if all(vals.values()):
+            for sel, v in vals.items():
+                odds.setdefault("1X2", {}).setdefault(sel, {})[book] = v
+        tot = o.get("total") or {}
+        lo, vo = _close(tot.get("over"))
+        lu, vu = _close(tot.get("under"))
+        line = _line(lo) if lo else o.get("overUnder")
+        if line is not None and (line * 2) % 2 == 1 and vo and vu:
+            line = abs(line)
+            odds.setdefault(f"OU{line:g}", {}).setdefault("Over", {})[book] = american_to_decimal(vo)
+            odds[f"OU{line:g}"].setdefault("Under", {})[book] = american_to_decimal(vu)
+        ps = o.get("pointSpread") or {}
+        lh, vh = _close(ps.get("home"))
+        _, va = _close(ps.get("away"))
+        hl = _line(lh)
+        if hl is not None and (hl * 2) % 2 == 1 and abs(hl) <= 3.5 and vh and va:
+            key = f"AH{hl:+g}"
+            odds.setdefault(key, {}).setdefault("1", {})[book] = american_to_decimal(vh)
+            odds[key].setdefault("2", {})[book] = american_to_decimal(va)
+    # pulizia: niente quote assurde
+    for mkt in list(odds):
+        for sel in list(odds[mkt]):
+            odds[mkt][sel] = {b: p for b, p in odds[mkt][sel].items() if p and 1.0 < p < 500}
+    return odds
+
+
+def _minute(disp):
+    m = re.match(r"\s*(\d+)", str(disp or ""))
+    return int(m.group(1)) if m else None
+
+
+def parse_score(comp, status_name):
+    """Punteggio a fine 90' e primo tempo dai dettagli dei gol. None se non affidabile."""
+    teams = {t["team"]["id"]: t["homeAway"] for t in comp["competitors"]}
+    final = {t["homeAway"]: int(t.get("score") or 0) for t in comp["competitors"]}
+    goals = []
+    for d in comp.get("details") or []:
+        if not d.get("scoringPlay") or d.get("shootout"):
+            continue
+        side = teams.get((d.get("team") or {}).get("id"))
+        mnt = _minute((d.get("clock") or {}).get("displayValue"))
+        if side is None or mnt is None:
+            continue
+        goals.append((side, mnt, bool(d.get("ownGoal"))))
+
+    def count(flip_own, upto):
+        c = {"home": 0, "away": 0}
+        for side, mnt, own in goals:
+            if mnt > upto:
+                continue
+            if own and flip_own:
+                side = "away" if side == "home" else "home"
+            c[side] += 1
+        return c
+
+    def consistent(flip):
+        c = count(flip, 999)
+        return c["home"] == final["home"] and c["away"] == final["away"]
+
+    flip = None
+    if consistent(False):
+        flip = False
+    elif consistent(True):
+        flip = True
+    if status_name in FINAL:
+        score = {"h": final["home"], "a": final["away"], "hth": None, "hta": None}
+        if flip is not None:
+            ht = count(flip, 45)
+            score["hth"], score["hta"] = ht["home"], ht["away"]
+        return score
+    # supplementari / rigori: le scommesse valgono sui 90'
+    if flip is None:
+        return None
+    ft, ht = count(flip, 90), count(flip, 45)
+    return {"h": ft["home"], "a": ft["away"], "hth": ht["home"], "hta": ht["away"]}
+
+
+class EspnProvider:
+    name = "real"
+    label = "Partite reali (ESPN)"
+
+    def __init__(self, db, cfg):
+        self.db = db
+        self.cfg = cfg
+        self.horizon_h = cfg.get("horizon_hours", 24)
+        self.odds_key = (cfg.get("odds_api") or {}).get("key", "")
+        self.last_error = None
+
+    def now(self):
+        return datetime.utcnow()
+
+    def clock_label(self):
+        last = self.db.get_meta("espn_last")
+        when = datetime.utcfromtimestamp(last).strftime("%d/%m %H:%M UTC") if last else "mai"
+        rem = self.db.get_meta("api_remaining")
+        extra = f" - richieste The Odds API rimaste: {rem}" if rem is not None else ""
+        return f"Ultimo aggiornamento: {when}{extra}"
+
+    def _leagues(self):
+        cache = self.db.get_meta("espn_leagues")
+        if cache and time.time() - cache["t"] < 7 * 86400:
+            return cache["map"]
+        data = _fetch(LEAGUES)
+        if not data:
+            return cache["map"] if cache else {}
+        m = {l["id"]: {"name": l.get("name", ""), "slug": l.get("slug", "")} for l in data.get("leagues", [])}
+        self.db.set_meta("espn_leagues", {"t": time.time(), "map": m})
+        return m
+
+    def _scoreboard(self, day):
+        data = _fetch(f"{SCOREBOARD}?dates={day:%Y%m%d}&limit=1000")
+        return (data or {}).get("events", []) if data else None
+
+    # --- interfaccia provider ---------------------------------------------------
+    def prepare(self):
+        leagues = self._leagues()
+        now = self.now()
+        seen = []
+        ok = False
+        for d in range(0, 3):
+            events = self._scoreboard(now + timedelta(days=d))
+            if events is None:
+                continue
+            ok = True
+            for e in events:
+                try:
+                    ev = self._event(e, leagues, now)
+                except Exception as ex:  # un evento strano non blocca gli altri
+                    print(f"[espn] evento {e.get('id')} ignorato: {type(ex).__name__}: {ex}")
+                    ev = None
+                if ev:
+                    seen.append(ev)
+        if not ok:
+            self.last_error = "ESPN non raggiungibile"
+            return False
+        return self._store(seen)
+
+    def _event(self, e, leagues, now):
+        comp = e["competitions"][0]
+        if e["status"]["type"].get("state") != "pre":
+            return None
+        kick = datetime.strptime(e["date"][:16], "%Y-%m-%dT%H:%M")
+        if kick <= now or kick > now + timedelta(hours=self.horizon_h + 12):
+            return None
+        odds = parse_odds(comp)
+        if "1X2" not in odds:
+            return None
+        lid = e["uid"].split("~")[1].replace("l:", "") if "~" in e["uid"] else ""
+        lg = leagues.get(lid, {})
+        slug = lg.get("slug", "")
+        home = next(t for t in comp["competitors"] if t["homeAway"] == "home")["team"]["displayName"]
+        away = next(t for t in comp["competitors"] if t["homeAway"] == "away")["team"]["displayName"]
+        return {
+            "id": "espn-" + e["id"], "provider": "real", "league_key": lid,
+            "league": lg.get("name") or (e.get("season") or {}).get("slug", "Calcio"),
+            "country": COUNTRY.get(slug.split(".")[0], slug.split(".")[0].upper()),
+            "home": home, "away": away,
+            "kickoff": kick.strftime("%Y-%m-%dT%H:%M:00Z"), "odds": odds,
+            "extra": {"espn_id": e["id"], "date": e["date"][:10]},
+        }
+
+    def _store(self, seen):
+        self.last_error = None
+        extra_odds = oddsapi.fetch_daily(self.db, self.odds_key, seen) if self.odds_key else {}
+        for ev in seen:
+            for mkt, sels in extra_odds.get(ev["id"], {}).items():
+                for sel, books in sels.items():
+                    ev["odds"].setdefault(mkt, {}).setdefault(sel, {}).update(books)
+            fair = consensus_probabilities(ev["odds"])
+            f1 = fair.get("1X2", {})
+            if len(f1) != 3:
+                continue
+            ou_key = "OU2.5" if "OU2.5" in fair else next((k for k in fair if k.startswith("OU")), None)
+            p_over = fair[ou_key].get("Over") if ou_key else None
+            lh, la = fit_lambdas(f1["1"], f1["X"], f1["2"],
+                                 float(ou_key[2:]) if p_over else None, p_over)
+            ev["extra"].update({"lh": round(lh, 3), "la": round(la, 3)})
+            add_estimated_markets(ev["odds"], lh, la)
+            self.db.upsert_event(ev, commit=False)
+        self.db.commit()
+        self.db.set_meta("espn_last", time.time())
+        print(f"[espn] partite in programma con quote: {len(seen)}")
+        return True
+
+    def bettable(self, events):
+        now = self.now()
+        lo, hi = now + timedelta(minutes=10), now + timedelta(hours=self.horizon_h)
+        out = []
+        for e in events:
+            k = datetime.strptime(e["kickoff"][:16], "%Y-%m-%dT%H:%M")
+            if lo < k < hi:
+                out.append(e)
+        return out
+
+    def resolve(self):
+        now = self.now()
+        due = {}
+        for ev in self.db.open_events():
+            if ev["provider"] != "real":
+                continue
+            kick = datetime.strptime(ev["kickoff"][:16], "%Y-%m-%dT%H:%M")
+            if kick + timedelta(days=4) < now:
+                self.db.finish_event(ev["id"], None, status="cancelled", commit=False)
+            elif kick + timedelta(minutes=110) < now:
+                due[ev["extra"].get("espn_id") or ev["id"].replace("espn-", "")] = ev["id"]
+        self.db.commit()
+        if not due:
+            return
+        days = set()
+        for ev in self.db.open_events():
+            if ev["id"] in due.values():
+                k = datetime.strptime(ev["kickoff"][:10], "%Y-%m-%d")
+                days.update({k - timedelta(days=1), k, k + timedelta(days=1)})
+        done = 0
+        for day in sorted(days):
+            for e in self._scoreboard(day) or []:
+                if e["id"] not in due:
+                    continue
+                st = e["status"]["type"]
+                name = st.get("name", "")
+                if name in DEAD:
+                    self.db.finish_event(due[e["id"]], None, status="cancelled", commit=False)
+                elif st.get("completed") and (name in FINAL or name in EXTRA):
+                    score = parse_score(e["competitions"][0], name)
+                    self.db.finish_event(due[e["id"]], score, status="finished" if score else "cancelled",
+                                         commit=False)
+                    done += 1
+        self.db.commit()
+        print(f"[espn] partite refertate: {done}")
+
+    def status(self):
+        return {"leagues": len(self.db.get_meta("espn_leagues", {}).get("map", {})) if self.db.get_meta("espn_leagues") else 0,
+                "bookmakers": [], "error": self.last_error}

@@ -1,0 +1,122 @@
+"""Archivio SQLite: eventi, schedine, selezioni, storico del saldo."""
+import json
+import sqlite3
+import threading
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS bots (
+    id TEXT PRIMARY KEY, name TEXT, description TEXT,
+    bankroll REAL, start_bankroll REAL
+);
+CREATE TABLE IF NOT EXISTS events (
+    id TEXT PRIMARY KEY, provider TEXT, league_key TEXT, league TEXT, country TEXT,
+    home TEXT, away TEXT, kickoff TEXT, status TEXT, score_json TEXT, extra_json TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_events_status ON events(status);
+CREATE TABLE IF NOT EXISTS event_odds (event_id TEXT PRIMARY KEY, odds_json TEXT);
+CREATE TABLE IF NOT EXISTS slips (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id TEXT, created_at TEXT,
+    stake REAL, total_odds REAL, status TEXT, payout REAL, settled_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_slips_bot ON slips(bot_id, status);
+CREATE TABLE IF NOT EXISTS legs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, slip_id INTEGER, event_id TEXT,
+    market TEXT, selection TEXT, odds REAL, bookmaker TEXT, prob REAL, status TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_legs_slip ON legs(slip_id);
+CREATE INDEX IF NOT EXISTS ix_legs_event ON legs(event_id, status);
+CREATE TABLE IF NOT EXISTS history (bot_id TEXT, ts TEXT, equity REAL);
+CREATE INDEX IF NOT EXISTS ix_history_bot ON history(bot_id);
+"""
+
+
+class DB:
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.RLock()
+        self.conn = sqlite3.connect(path, check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.executescript(SCHEMA)
+        cols = {r[1] for r in self.conn.execute("PRAGMA table_info(slips)")}
+        if "note" not in cols:
+            self.conn.execute("ALTER TABLE slips ADD COLUMN note TEXT")
+        self.conn.commit()
+
+    # --- helpers -------------------------------------------------------
+    def q(self, sql, args=()):
+        with self.lock:
+            return [dict(r) for r in self.conn.execute(sql, args).fetchall()]
+
+    def one(self, sql, args=()):
+        rows = self.q(sql, args)
+        return rows[0] if rows else None
+
+    def x(self, sql, args=()):
+        with self.lock:
+            cur = self.conn.execute(sql, args)
+            self.conn.commit()
+            return cur.lastrowid
+
+    def get_meta(self, key, default=None):
+        r = self.one("SELECT value FROM meta WHERE key=?", (key,))
+        return json.loads(r["value"]) if r else default
+
+    def set_meta(self, key, value):
+        self.x("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)", (key, json.dumps(value)))
+
+    def wipe(self):
+        with self.lock:
+            for t in ("meta", "bots", "events", "event_odds", "slips", "legs", "history"):
+                self.conn.execute(f"DELETE FROM {t}")
+            self.conn.commit()
+            self.conn.execute("VACUUM")
+
+    # --- eventi ----------------------------------------------------------
+    def upsert_event(self, ev, commit=True):
+        with self.lock:
+            cur = self.conn.execute(
+                """INSERT INTO events(id, provider, league_key, league, country, home, away,
+                       kickoff, status, score_json, extra_json)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(id) DO UPDATE SET kickoff=excluded.kickoff
+                   WHERE events.status='open'""",
+                (ev["id"], ev["provider"], ev.get("league_key", ""), ev["league"],
+                 ev.get("country", ""), ev["home"], ev["away"], ev["kickoff"], "open",
+                 None, json.dumps(ev.get("extra") or {})))
+            if cur.rowcount:  # evento nuovo o ancora aperto: aggiorna le quote
+                self.conn.execute("INSERT OR REPLACE INTO event_odds VALUES(?, ?)",
+                                  (ev["id"], json.dumps(ev["odds"], separators=(",", ":"))))
+            if commit:
+                self.conn.commit()
+
+    def commit(self):
+        with self.lock:
+            self.conn.commit()
+
+    def open_events(self):
+        rows = self.q("""SELECT e.*, o.odds_json FROM events e
+                         LEFT JOIN event_odds o ON o.event_id=e.id WHERE e.status='open'""")
+        for r in rows:
+            r["odds"] = json.loads(r.pop("odds_json") or "{}")
+            r["extra"] = json.loads(r.pop("extra_json") or "{}")
+        return rows
+
+    def finish_event(self, event_id, score, status="finished", commit=True):
+        with self.lock:
+            self.conn.execute("UPDATE events SET status=?, score_json=? WHERE id=?",
+                              (status, json.dumps(score) if score else None, event_id))
+            if commit:
+                self.conn.commit()
+
+    def prune_events(self):
+        """Libera spazio: le quote degli eventi chiusi non servono piu'."""
+        with self.lock:
+            self.conn.execute(
+                """DELETE FROM events WHERE status!='open'
+                   AND id NOT IN (SELECT DISTINCT event_id FROM legs)""")
+            self.conn.execute(
+                "DELETE FROM event_odds WHERE event_id NOT IN "
+                "(SELECT id FROM events WHERE status='open')")
+            self.conn.commit()

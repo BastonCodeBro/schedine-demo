@@ -1,0 +1,191 @@
+"""Motore: pubblica le partite, fa giocare i bot, referta le schedine."""
+import json
+import random
+import threading
+import time
+import traceback
+
+from .db import DB
+from .markets import settle_leg
+from .strategies import ALL_BOTS, build_candidates
+
+
+class Engine:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.db = DB(cfg["db_path"])
+        self.tick_seconds = float(cfg.get("tick_seconds", 3))
+        self.running = cfg.get("mode", "sim") == "sim"
+        self.lock = threading.RLock()
+        self.wake = threading.Event()
+        self.ticks = 0
+        self.last_error = None
+        self._setup()
+
+    def _setup(self):
+        mode = self.cfg.get("mode", "sim")
+        if mode == "real":
+            from .providers.espn import EspnProvider
+            self.provider = EspnProvider(self.db, self.cfg)
+            self.running = True
+            self.tick_seconds = float(self.cfg.get("real_tick_seconds", 1800))
+        else:
+            from .providers.sim import SimProvider
+            self.provider = SimProvider(self.db, self.cfg.get("seed"))
+        self.rng = random.Random()
+        start = float(self.cfg.get("start_bankroll", 1000))
+        # portafogli non piu' usati: rimossi con le loro schedine
+        ids = [b.id for b in ALL_BOTS]
+        marks = ",".join("?" * len(ids))
+        old = [r["id"] for r in self.db.q(f"SELECT id FROM bots WHERE id NOT IN ({marks})", ids)]
+        for oid in old:
+            self.db.x("DELETE FROM legs WHERE slip_id IN (SELECT id FROM slips WHERE bot_id=?)", (oid,))
+            self.db.x("DELETE FROM slips WHERE bot_id=?", (oid,))
+            self.db.x("DELETE FROM history WHERE bot_id=?", (oid,))
+            self.db.x("DELETE FROM bots WHERE id=?", (oid,))
+        for b in ALL_BOTS:
+            if not self.db.one("SELECT 1 FROM bots WHERE id=?", (b.id,)):
+                self.db.x("INSERT INTO bots VALUES(?,?,?,?,?)", (b.id, b.name, b.description, start, start))
+                self.db.x("INSERT INTO history VALUES(?,?,?)", (b.id, self._now(), start))
+            else:
+                self.db.x("UPDATE bots SET name=?, description=? WHERE id=?", (b.name, b.description, b.id))
+
+    def _now(self):
+        return self.provider.now().strftime("%Y-%m-%dT%H:%M:%S")
+
+    # --- un passo del ciclo --------------------------------------------------
+    def tick(self):
+        with self.lock:
+            changed = False
+            if self.provider.prepare():
+                changed |= self._place_bets()
+            self.provider.resolve()
+            changed |= self._settle()
+            self.db.prune_events()
+            if changed:
+                self._snapshot()
+            self.ticks += 1
+
+    def _place_bets(self):
+        events = self.provider.bettable(self.db.open_events())
+        if not events:
+            return False
+        cands = build_candidates(events)
+        now = self._now()
+        placed = False
+        for bot in ALL_BOTS:
+            row = self.db.one("SELECT bankroll FROM bots WHERE id=?", (bot.id,))
+            bankroll = row["bankroll"]
+            if bankroll < 1:
+                continue  # bot al verde
+            used = {r["event_id"] for r in self.db.q(
+                """SELECT DISTINCT l.event_id FROM legs l JOIN slips s ON s.id=l.slip_id
+                   WHERE s.bot_id=? AND l.status='pending'""", (bot.id,))}
+            today = self.db.one("SELECT COUNT(*) AS n FROM slips WHERE bot_id=? AND substr(created_at,1,10)=?",
+                                (bot.id, now[:10]))["n"]
+            left = bot.daily_max - today
+            if left <= 0:
+                continue
+            ctx = {"db": self.db, "cfg": self.cfg, "left": left}
+            try:
+                slips = bot.make_slips(cands, bankroll, self.rng, used, ctx)[:left]
+            except Exception as e:  # un portafoglio con problemi non blocca gli altri
+                print(f"[{bot.id}] errore: {type(e).__name__}: {e}")
+                continue
+            for stake, legs, note in slips:
+                stake = round(min(stake, bankroll), 2)
+                if stake < 1 or not legs:
+                    continue
+                total = 1.0
+                for c in legs:
+                    total *= c.odds
+                with self.db.lock:
+                    cur = self.db.conn.execute(
+                        "INSERT INTO slips(bot_id, created_at, stake, total_odds, status, payout, note) "
+                        "VALUES(?,?,?,?, 'pending', 0, ?)", (bot.id, now, stake, round(total, 2), note or None))
+                    sid = cur.lastrowid
+                    self.db.conn.executemany(
+                        "INSERT INTO legs(slip_id, event_id, market, selection, odds, bookmaker, prob, status) "
+                        "VALUES(?,?,?,?,?,?,?, 'pending')",
+                        [(sid, c.event["id"], c.market, c.sel, c.odds, c.book, round(c.prob, 4)) for c in legs])
+                    self.db.conn.execute("UPDATE bots SET bankroll=bankroll-? WHERE id=?", (stake, bot.id))
+                    self.db.conn.commit()
+                bankroll -= stake
+                placed = True
+                for c in legs:
+                    used.add(c.event["id"])
+        return placed
+
+    def _settle(self):
+        legs = self.db.q(
+            """SELECT l.id, l.market, l.selection, e.status AS est, e.score_json
+               FROM legs l JOIN events e ON e.id=l.event_id
+               WHERE l.status='pending' AND e.status!='open'""")
+        if not legs:
+            return False
+        with self.db.lock:
+            for l in legs:
+                if l["est"] == "cancelled":
+                    res = "void"
+                else:
+                    res = settle_leg(l["market"], l["selection"], json.loads(l["score_json"] or "null"))
+                self.db.conn.execute("UPDATE legs SET status=? WHERE id=?", (res, l["id"]))
+            self.db.conn.commit()
+        now = self._now()
+        slips = self.db.q(
+            """SELECT s.id, s.bot_id, s.stake,
+                      SUM(l.status='pending') AS pend, SUM(l.status='lost') AS lost,
+                      SUM(l.status='void') AS voids, COUNT(*) AS n,
+                      GROUP_CONCAT(CASE WHEN l.status='won' THEN l.odds END) AS wodds
+               FROM slips s JOIN legs l ON l.slip_id=s.id
+               WHERE s.status='pending' GROUP BY s.id HAVING pend=0""")
+        with self.db.lock:
+            for s in slips:
+                if s["lost"]:
+                    status, payout = "lost", 0.0
+                elif s["voids"] == s["n"]:
+                    status, payout = "void", s["stake"]
+                else:
+                    mult = 1.0
+                    for o in (s["wodds"] or "").split(","):
+                        if o:
+                            mult *= float(o)
+                    status, payout = "won", round(s["stake"] * mult, 2)
+                self.db.conn.execute("UPDATE slips SET status=?, payout=?, settled_at=? WHERE id=?",
+                                     (status, payout, now, s["id"]))
+                if payout:
+                    self.db.conn.execute("UPDATE bots SET bankroll=bankroll+? WHERE id=?", (payout, s["bot_id"]))
+            self.db.conn.commit()
+        return True
+
+    def _snapshot(self):
+        now = self._now()
+        rows = self.db.q(
+            """SELECT b.id, b.bankroll + COALESCE((SELECT SUM(stake) FROM slips
+                   WHERE bot_id=b.id AND status='pending'), 0) AS equity FROM bots b""")
+        with self.db.lock:
+            self.db.conn.executemany("INSERT INTO history VALUES(?,?,?)",
+                                     [(r["id"], now, round(r["equity"], 2)) for r in rows])
+            self.db.conn.commit()
+
+    # --- controllo -------------------------------------------------------------
+    def reset(self):
+        with self.lock:
+            self.db.wipe()
+            self.ticks = 0
+            self._setup()
+
+    def loop(self):
+        while True:
+            if self.running:
+                try:
+                    self.tick()
+                    self.last_error = None
+                except Exception as e:
+                    self.last_error = f"{type(e).__name__}: {e}"
+                    traceback.print_exc()
+            self.wake.wait(self.tick_seconds)
+            self.wake.clear()
+
+    def start(self):
+        threading.Thread(target=self.loop, daemon=True).start()

@@ -1,0 +1,48 @@
+"""Un giro completo nel cloud (GitHub Actions, ogni ora):
+scarica partite e quote reali, i 5 portafogli giocano, referta i risultati,
+esporta i dati per la dashboard pubblicata su GitHub Pages.
+
+    python cloud_run.py --db state/schedine.db --site site
+Chiavi facoltative (variabili d'ambiente): GEMINI_API_KEY, ODDS_API_KEY.
+"""
+import argparse
+import os
+import shutil
+import traceback
+
+from schedine import api
+from schedine.engine import Engine
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--db", default=os.path.join(ROOT, "state", "schedine.db"))
+    p.add_argument("--site", default=os.path.join(ROOT, "site"))
+    args = p.parse_args()
+    os.makedirs(os.path.dirname(os.path.abspath(args.db)), exist_ok=True)
+    cfg = {
+        "mode": "real", "db_path": args.db, "start_bankroll": 1000, "horizon_hours": 24,
+        "gemini_model": os.environ.get("GEMINI_MODEL", "gemini-2.5-flash"),
+        "odds_api": {"key": os.environ.get("ODDS_API_KEY", "")},
+    }
+    engine = Engine(cfg)
+    try:
+        engine.tick()
+    except Exception as e:
+        engine.last_error = f"{type(e).__name__}: {e}"
+        traceback.print_exc()
+    with engine.db.lock:
+        engine.db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        engine.db.conn.execute("VACUUM")
+    api.export_static(engine, os.path.join(args.site, "data"))
+    shutil.copy(os.path.join(ROOT, "schedine", "static", "index.html"), os.path.join(args.site, "index.html"))
+    s = api.state(engine)
+    print("Portafogli:", ", ".join(f"{b['name']} {b['equity']:.2f}" for b in s["bots"]))
+    print("Partite aperte:", s["open_events"], "- schedine totali:", s["slips"])
+    engine.db.conn.close()
+
+
+if __name__ == "__main__":
+    main()

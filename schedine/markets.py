@@ -1,0 +1,246 @@
+"""Mercati di scommessa: definizioni, probabilita' (modello di Poisson) e refertazione.
+
+Ogni mercato ha un insieme di esiti; ogni esito e' un predicato sul punteggio
+(gol casa, gol trasferta) che restituisce True (vinto), False (perso) o None (rimborso).
+Lo stesso predicato serve sia a calcolare le probabilita' sia a refertare le giocate.
+"""
+import math
+from collections import defaultdict
+
+MAX_G = 8  # gol massimi per squadra considerati nella matrice dei punteggi
+
+
+class Market:
+    def __init__(self, key, label, scope, sels, exclusive=True):
+        self.key = key
+        self.label = label
+        self.scope = scope          # "ft" = finale, "ht" = primo tempo
+        self.sels = sels            # {esito: predicato(h, a) -> True/False/None}
+        self.exclusive = exclusive  # esiti mutuamente esclusivi (somma prob = 1)
+
+
+def _ou(line):
+    return {"Over": lambda h, a, l=line: h + a > l, "Under": lambda h, a, l=line: h + a < l}
+
+
+def _build():
+    m = {}
+
+    def add(key, label, scope, sels, exclusive=True):
+        m[key] = Market(key, label, scope, sels, exclusive)
+
+    add("1X2", "Esito finale 1X2", "ft",
+        {"1": lambda h, a: h > a, "X": lambda h, a: h == a, "2": lambda h, a: h < a})
+    add("DC", "Doppia chance", "ft",
+        {"1X": lambda h, a: h >= a, "12": lambda h, a: h != a, "X2": lambda h, a: h <= a},
+        exclusive=False)
+    add("DNB", "Draw No Bet", "ft",
+        {"1": lambda h, a: None if h == a else h > a, "2": lambda h, a: None if h == a else a > h})
+    for line in (0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5):
+        add(f"OU{line:g}", f"Under/Over {line:g}", "ft", _ou(line))
+    add("GGNG", "Goal / No Goal", "ft",
+        {"GG": lambda h, a: h > 0 and a > 0, "NG": lambda h, a: not (h > 0 and a > 0)})
+    add("PD", "Pari / Dispari", "ft",
+        {"Pari": lambda h, a: (h + a) % 2 == 0, "Dispari": lambda h, a: (h + a) % 2 == 1})
+    for line in (0.5, 1.5, 2.5):
+        add(f"HOU{line:g}", f"Gol squadra casa U/O {line:g}", "ft",
+            {"Over": lambda h, a, l=line: h > l, "Under": lambda h, a, l=line: h < l})
+        add(f"AOU{line:g}", f"Gol squadra ospite U/O {line:g}", "ft",
+            {"Over": lambda h, a, l=line: a > l, "Under": lambda h, a, l=line: a < l})
+    mg = {}
+    for lo, hi in ((1, 2), (1, 3), (2, 3), (2, 4), (3, 5), (4, 6)):
+        mg[f"{lo}-{hi}"] = lambda h, a, lo=lo, hi=hi: lo <= h + a <= hi
+    add("MG", "Multigol", "ft", mg, exclusive=False)
+    cs = {}
+    for i in range(4):
+        for j in range(4):
+            cs[f"{i}-{j}"] = lambda h, a, i=i, j=j: h == i and a == j
+    cs["Altro"] = lambda h, a: h > 3 or a > 3
+    add("CS", "Risultato esatto", "ft", cs)
+    combo = {}
+    for s, f in (("1", lambda h, a: h > a), ("X", lambda h, a: h == a), ("2", lambda h, a: h < a)):
+        combo[f"{s}+Over"] = lambda h, a, f=f: f(h, a) and h + a > 2.5
+        combo[f"{s}+Under"] = lambda h, a, f=f: f(h, a) and h + a < 2.5
+    add("COMBO", "Combo 1X2 + U/O 2.5", "ft", combo)
+    for line in (-3.5, -2.5, -1.5, -0.5, 0.5, 1.5, 2.5, 3.5):
+        add(f"AH{line:+g}", f"Handicap casa {line:+g}", "ft",
+            {"1": lambda h, a, l=line: h + l > a, "2": lambda h, a, l=line: h + l < a})
+    add("HT1X2", "1X2 primo tempo", "ht",
+        {"1": lambda h, a: h > a, "X": lambda h, a: h == a, "2": lambda h, a: h < a})
+    for line in (0.5, 1.5):
+        add(f"HTOU{line:g}", f"U/O {line:g} primo tempo", "ht", _ou(line))
+    return m
+
+
+MARKETS = _build()
+
+# Precalcolo: per ogni (mercato, esito) gli indici delle celle della matrice dei punteggi.
+# Si somma la lista piu' corta (vinte o perse) e si ricava l'altra per differenza.
+_N = MAX_G + 1
+_CELLS = {}
+for _k, _m in MARKETS.items():
+    for _s, _pred in _m.sels.items():
+        win, lose, void = [], [], []
+        for _i in range(_N):
+            for _j in range(_N):
+                r = _pred(_i, _j)
+                (void if r is None else win if r else lose).append(_i * _N + _j)
+        if len(win) <= len(lose):
+            _CELLS[(_k, _s)] = (True, win, void)
+        else:
+            _CELLS[(_k, _s)] = (False, lose, void)
+
+
+def market_label(key):
+    m = MARKETS.get(key)
+    return m.label if m else key
+
+
+def is_exclusive(key):
+    m = MARKETS.get(key)
+    return True if m is None else m.exclusive
+
+
+def _pmf(lam):
+    p = [math.exp(-lam)]
+    for k in range(1, _N):
+        p.append(p[-1] * lam / k)
+    return p
+
+
+def _matrix(lh, la):
+    ph, pa = _pmf(lh), _pmf(la)
+    return [ph[i] * pa[j] for i in range(_N) for j in range(_N)]
+
+
+def market_probabilities(lh, la, ht_share=0.45):
+    """Probabilita' di ogni esito dati i gol attesi casa/ospite (lambda)."""
+    ft = _matrix(lh, la)
+    ht = _matrix(lh * ht_share, la * ht_share)
+    tot = {"ft": sum(ft), "ht": sum(ht)}
+    out = {}
+    for key, m in MARKETS.items():
+        mat = ft if m.scope == "ft" else ht
+        get = mat.__getitem__
+        sels = {}
+        for sel in m.sels:
+            is_win, cells, void = _CELLS[(key, sel)]
+            live = tot[m.scope] - (sum(map(get, void)) if void else 0.0)
+            part = sum(map(get, cells))
+            pw = part if is_win else live - part
+            sels[sel] = pw / live if live > 0 else 0.0
+        out[key] = sels
+    return out
+
+
+EST_BOOK = "Stima (modello)"   # quote calcolate da noi, non offerte da un bookmaker
+EST_MARGIN = 0.07
+
+
+def _quick_probs(lh, la, ou_line):
+    ph, pa = _pmf(lh), _pmf(la)
+    p1 = px = pov = 0.0
+    tot = 0.0
+    for i in range(_N):
+        for j in range(_N):
+            p = ph[i] * pa[j]
+            tot += p
+            if i > j:
+                p1 += p
+            elif i == j:
+                px += p
+            if ou_line is not None and i + j > ou_line:
+                pov += p
+    return p1 / tot, px / tot, 1 - (p1 + px) / tot, (pov / tot if ou_line is not None else None)
+
+
+def fit_lambdas(p1, px, p2, ou_line=None, p_over=None):
+    """Trova i gol attesi (casa, ospite) che riproducono le probabilita' delle quote reali."""
+    def err(lh, la):
+        a, b, c, o = _quick_probs(lh, la, ou_line if p_over is not None else None)
+        e = (a - p1) ** 2 + (b - px) ** 2 + (c - p2) ** 2
+        if p_over is not None:
+            e += (o - p_over) ** 2
+        return e
+
+    lh, la, step = 1.4, 1.1, 0.4
+    best = err(lh, la)
+    while step > 0.004:
+        moved = False
+        for dh, da in ((step, 0), (-step, 0), (0, step), (0, -step), (step, step), (-step, -step)):
+            nh, na = lh + dh, la + da
+            if 0.05 < nh < 6 and 0.05 < na < 6:
+                e = err(nh, na)
+                if e < best:
+                    lh, la, best, moved = nh, na, e, True
+        if not moved:
+            step /= 2
+    return lh, la
+
+
+def add_estimated_markets(odds, lh, la):
+    """Aggiunge le quote stimate per tutti i mercati che i bookmaker reali non quotano."""
+    probs = market_probabilities(lh, la)
+    for mkt, sels in probs.items():
+        if mkt in odds:
+            continue
+        for sel, p in sels.items():
+            if p < 0.01:
+                continue
+            price = round(max(1.01, min(150.0, 1 / (p * (1 + EST_MARGIN)))), 2)
+            odds.setdefault(mkt, {}).setdefault(sel, {})[EST_BOOK] = price
+    return odds
+
+
+def consensus_probabilities(odds):
+    """Probabilita' 'eque' stimate dalla media dei bookmaker, togliendo il margine.
+
+    odds: {mercato: {esito: {bookmaker: quota}}}
+    """
+    overround = {}
+    if "1X2" in odds:
+        books = set()
+        for bp in odds["1X2"].values():
+            books.update(bp)
+        for b in books:
+            vals = [odds["1X2"].get(s, {}).get(b) for s in ("1", "X", "2")]
+            if all(vals):
+                overround[b] = sum(1 / v for v in vals)
+    fair = {}
+    for mkt, sels in odds.items():
+        per_book = defaultdict(dict)
+        for sel, bp in sels.items():
+            for b, price in bp.items():
+                if price and price > 1:
+                    per_book[b][sel] = price
+        acc = defaultdict(list)
+        for b, d in per_book.items():
+            if is_exclusive(mkt):
+                if len(d) != len(sels):
+                    continue
+                s = sum(1 / x for x in d.values())
+                for sel, x in d.items():
+                    acc[sel].append((1 / x) / s)
+            else:
+                o = 1 + EST_MARGIN if b == EST_BOOK else overround.get(b, 1.06)
+                for sel, x in d.items():
+                    acc[sel].append(min(0.99, (1 / x) / o))
+        fair[mkt] = {sel: sum(v) / len(v) for sel, v in acc.items() if v}
+    return fair
+
+
+def settle_leg(mkt, sel, score):
+    """Esito di una selezione dato il punteggio: 'won', 'lost' o 'void'."""
+    m = MARKETS.get(mkt)
+    if m is None or sel not in m.sels or not score:
+        return "void"
+    if m.scope == "ht":
+        if score.get("hth") is None:
+            return "void"
+        h, a = score["hth"], score["hta"]
+    else:
+        h, a = score["h"], score["a"]
+    r = m.sels[sel](h, a)
+    if r is None:
+        return "void"
+    return "won" if r else "lost"

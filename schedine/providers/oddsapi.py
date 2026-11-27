@@ -1,0 +1,118 @@
+"""Arricchimento facoltativo con The Odds API (https://the-odds-api.com).
+
+Aggiunge le quote di molti bookmaker europei (1X2 e Under/Over) ai campionati principali,
+cosi' le strategie "value" possono confrontare piu' bookmaker. Piano gratuito: 500 richieste
+al mese; qui si fa un aggiornamento al giorno (2 richieste per campionato).
+"""
+import difflib
+import json
+import re
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime
+
+BASE = "https://api.the-odds-api.com/v4"
+
+# id campionato ESPN -> chiave The Odds API
+LEAGUE_MAP = {
+    "700": "soccer_epl",
+    "740": "soccer_spain_la_liga",
+    "730": "soccer_italy_serie_a",
+    "720": "soccer_germany_bundesliga",
+    "710": "soccer_france_ligue_one",
+    "775": "soccer_uefa_champs_league",
+}
+
+_STOP = {"fc", "cf", "ac", "sc", "afc", "club", "calcio", "de", "the", "cd", "ssc", "as", "us", "sv", "vfb", "vfl", "1."}
+
+
+def _norm(name):
+    s = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    words = [w for w in re.split(r"[^a-z0-9.]+", s) if w and w not in _STOP]
+    return " ".join(words)
+
+
+def _sim(a, b):
+    a, b = _norm(a), _norm(b)
+    if not a or not b:
+        return 0.0
+    if a in b or b in a:
+        return 1.0
+    return difflib.SequenceMatcher(None, a, b).ratio()
+
+
+def _get(path, key, **params):
+    params["apiKey"] = key
+    url = f"{BASE}{path}?{urllib.parse.urlencode(params)}"
+    req = urllib.request.Request(url, headers={"User-Agent": "schedine-demo/2.0"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.loads(r.read().decode("utf-8")), r.headers.get("x-requests-remaining")
+
+
+def _convert(ev):
+    home, away = ev["home_team"], ev["away_team"]
+    odds = {}
+    for bk in ev.get("bookmakers", []):
+        book = bk.get("title", bk.get("key"))
+        for m in bk.get("markets", []):
+            for o in m.get("outcomes", []):
+                price = o.get("price")
+                if not price or price <= 1:
+                    continue
+                if m["key"] == "h2h":
+                    sel, mkt = {home: "1", away: "2", "Draw": "X"}.get(o["name"]), "1X2"
+                elif m["key"] == "totals":
+                    pt = o.get("point")
+                    if pt is None or (pt * 2) % 2 != 1:
+                        continue
+                    sel, mkt = o["name"], f"OU{pt:g}"
+                else:
+                    continue
+                if sel:
+                    odds.setdefault(mkt, {}).setdefault(sel, {})[book] = price
+    return odds
+
+
+def fetch_daily(db, key, espn_events, log=print):
+    """Scarica (una volta al giorno) le quote dei campionati principali e le abbina agli eventi ESPN.
+
+    Restituisce {id_evento_espn: odds} da unire alle quote ESPN.
+    """
+    today = datetime.utcnow().strftime("%Y-%m-%d")
+    cache = db.get_meta("oa_cache") or {}
+    if cache.get("date") != today and key:
+        matched = {}
+        by_league = {}
+        for ev in espn_events:
+            by_league.setdefault(ev["league_key"], []).append(ev)
+        for lid, sport in LEAGUE_MAP.items():
+            if lid not in by_league:
+                continue
+            try:
+                data, remaining = _get(f"/sports/{sport}/odds", key, regions="eu",
+                                       markets="h2h,totals", oddsFormat="decimal", dateFormat="iso")
+            except urllib.error.HTTPError as e:
+                log(f"[odds-api] HTTP {e.code} per {sport}")
+                continue
+            except Exception as e:
+                log(f"[odds-api] errore {type(e).__name__}: {e}")
+                continue
+            db.set_meta("api_remaining", remaining)
+            for oe in data:
+                t = datetime.strptime(oe["commence_time"][:19], "%Y-%m-%dT%H:%M:%S")
+                best, score = None, 0.0
+                for ev in by_league[lid]:
+                    k = datetime.strptime(ev["kickoff"][:19], "%Y-%m-%dT%H:%M:%S")
+                    if abs((k - t).total_seconds()) > 5400:
+                        continue
+                    s = _sim(oe["home_team"], ev["home"]) + _sim(oe["away_team"], ev["away"])
+                    if s > score:
+                        best, score = ev, s
+                if best and score >= 1.0:
+                    matched[best["id"]] = _convert(oe)
+        cache = {"date": today, "odds": matched}
+        db.set_meta("oa_cache", cache)
+        log(f"[odds-api] quote multi-bookmaker abbinate: {len(matched)} partite")
+    return cache.get("odds", {})

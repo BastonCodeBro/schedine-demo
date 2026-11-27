@@ -1,0 +1,70 @@
+# Ogni ora, nel cloud di GitHub (gratis, anche a PC spento):
+# scarica partite e quote reali, i 5 portafogli giocano, referta i risultati,
+# pubblica la dashboard su GitHub Pages. Lo stato (database) vive nel ramo "data".
+name: Schedine
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+  actions: write
+
+concurrency:
+  group: schedine
+  cancel-in-progress: false
+
+jobs:
+  gioca:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Recupera lo stato
+        run: |
+          mkdir -p state
+          if git ls-remote --exit-code --heads origin data > /dev/null 2>&1; then
+            git fetch --depth=1 origin data
+            git show origin/data:schedine.db > state/schedine.db
+            echo "Stato recuperato: $(du -h state/schedine.db | cut -f1)"
+          else
+            echo "Primo avvio: si parte da zero"
+          fi
+
+      - name: Gioca le schedine
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+        run: python3 cloud_run.py --db state/schedine.db --site site
+
+      - name: Salva lo stato
+        run: |
+          cd state
+          git init -q -b data
+          git config user.name "schedine-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add schedine.db
+          git commit -q -m "stato $(date -u +%FT%TZ)"
+          git push -q --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" data
+
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v5
+
+      # GitHub sospende i workflow programmati dopo 60 giorni senza attività: lo riattiviamo a ogni giro
+      - name: Tieni attivo il programma orario
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/schedine.yml/enable" || true

@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Schedine Demo</title>
+<style>
+:root {
+  --bg: #f4f5f7; --panel: #ffffff; --ink: #17202a; --muted: #69737f; --line: #e3e6ea;
+  --accent: #0f7b5f; --won: #12925f; --lost: #c8323c; --pend: #b7791f; --void: #7a8694;
+  --chip: #eef1f4; --shadow: 0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.08);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0f1418; --panel: #172026; --ink: #e8edf1; --muted: #93a0ab; --line: #26323b;
+          --accent: #35c08f; --won: #35c08f; --lost: #f0646d; --pend: #e0a645; --void: #8996a3;
+          --chip: #1f2a32; --shadow: none; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+       font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header { position: sticky; top: 0; z-index: 5; background: var(--panel); border-bottom: 1px solid var(--line);
+         padding: 12px 20px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+h1 { font-size: 18px; margin: 0; letter-spacing: -.01em; }
+h1 span { color: var(--accent); }
+h2 { font-size: 15px; margin: 0 0 12px; }
+.badge { padding: 3px 9px; border-radius: 99px; background: var(--chip); font-size: 12px; font-weight: 600; }
+.clock { color: var(--muted); font-size: 13px; }
+.spacer { flex: 1; }
+button, select { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+                 padding: 6px 12px; border-radius: 8px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.danger:hover { border-color: var(--lost); color: var(--lost); }
+main { max-width: 1320px; margin: 0 auto; padding: 18px 20px 40px; display: grid; gap: 18px; }
+.notice { background: var(--chip); border-radius: 10px; padding: 10px 14px; color: var(--muted); font-size: 13px; }
+.notice b { color: var(--ink); }
+.err { background: color-mix(in srgb, var(--lost) 14%, var(--panel)); color: var(--ink); }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; box-shadow: var(--shadow); }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.stat .k { color: var(--muted); font-size: 12px; } .stat .v { font-size: 20px; font-weight: 650; }
+.bots { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; }
+.bot { cursor: pointer; position: relative; border-top: 4px solid var(--c); }
+.bot.sel { outline: 2px solid var(--c); }
+.bot .name { font-weight: 650; }
+.bot .eq { font-size: 26px; font-weight: 700; letter-spacing: -.02em; margin: 4px 0 2px; font-variant-numeric: tabular-nums; }
+.bot .row { display: flex; justify-content: space-between; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.bot .desc { color: var(--muted); font-size: 12px; margin-top: 8px; }
+.pos { color: var(--won); } .neg { color: var(--lost); }
+.chart svg { width: 100%; height: 280px; display: block; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12.5px; color: var(--muted); margin-top: 6px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; background: var(--c); margin-right: 5px; }
+.cols { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 18px; align-items: start; }
+@media (max-width: 960px) { .cols { grid-template-columns: 1fr; } }
+.filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.slip { border: 1px solid var(--line); border-radius: 10px; margin-bottom: 8px; overflow: hidden; }
+.slip > .top { display: flex; gap: 10px; align-items: center; padding: 9px 12px; cursor: pointer; flex-wrap: wrap; }
+.slip .who { font-weight: 600; } .slip .meta { color: var(--muted); font-size: 12.5px; }
+.st { font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 99px; text-transform: uppercase; letter-spacing: .03em; }
+.st.won { background: color-mix(in srgb, var(--won) 16%, transparent); color: var(--won); }
+.st.lost { background: color-mix(in srgb, var(--lost) 14%, transparent); color: var(--lost); }
+.st.pending { background: color-mix(in srgb, var(--pend) 16%, transparent); color: var(--pend); }
+.st.void { background: var(--chip); color: var(--void); }
+.money { margin-left: auto; text-align: right; font-variant-numeric: tabular-nums; }
+.legs { display: none; border-top: 1px solid var(--line); }
+.slip.open .legs { display: block; }
+.leg { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; padding: 7px 12px; border-bottom: 1px dashed var(--line); font-size: 13px; }
+.leg:last-child { border-bottom: 0; }
+.leg .m { color: var(--muted); font-size: 12px; }
+.leg .o { text-align: right; font-variant-numeric: tabular-nums; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
+.dot.won { background: var(--won); } .dot.lost { background: var(--lost); } .dot.pending { background: var(--pend); } .dot.void { background: var(--void); }
+table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+th { text-align: left; color: var(--muted); font-weight: 600; font-size: 12px; border-bottom: 1px solid var(--line); padding: 6px 6px; }
+td { padding: 6px; border-bottom: 1px solid var(--line); }
+td.r, th.r { text-align: right; }
+.scroll { max-height: 420px; overflow: auto; }
+.empty { color: var(--muted); padding: 20px 0; text-align: center; }
+.help { color: var(--muted); font-size: 12px; margin: -6px 0 10px; }
+.est { font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 99px; background: var(--chip); color: var(--muted); margin-left: 4px; }
+.note { padding: 0 12px 9px 12px; color: var(--muted); font-size: 12.5px; font-style: italic; }
+.ctrl[hidden] { display: none; }
+@media (max-width: 600px) { header { padding: 10px 16px; } main { padding: 14px 16px 32px; } .bot .eq { font-size: 22px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Schedine <span>Demo</span></h1>
+  <span class="badge" id="mode">…</span>
+  <span class="clock" id="clock"></span>
+  <span class="spacer"></span>
+  <button id="toggle" class="primary ctrl">Pausa</button>
+  <button id="step" class="ctrl" title="Gioca una giornata">+1 giornata</button>
+  <select id="speed" class="ctrl" title="Velocità">
+    <option value="0.5">Velocissimo</option><option value="1">Veloce</option>
+    <option value="3" selected>Normale</option><option value="10">Lento</option>
+  </select>
+  <button id="reset" class="danger ctrl">Ricomincia</button>
+</header>
+<main>
+  <div class="notice"><b>Modalità demo.</b> Nessun denaro reale e nessun collegamento a siti di scommesse: le schedine sono giocate con saldi virtuali, per studio e divertimento. Le quote con l'etichetta <b>stima</b> sono calcolate da un modello a partire dalle quote reali.</div>
+  <div class="notice err" id="error" hidden></div>
+  <div class="notice" id="ai" hidden></div>
+
+  <section class="panel stats" id="stats"></section>
+
+  <section class="bots" id="bots"></section>
+
+  <section class="panel chart">
+    <h2>Andamento del saldo</h2>
+    <svg id="chart" viewBox="0 0 1000 280" preserveAspectRatio="none"></svg>
+    <div class="legend" id="legend"></div>
+  </section>
+
+  <div class="cols">
+    <section class="panel">
+      <h2>Ultime schedine</h2>
+      <div class="filters">
+        <select id="fbot"><option value="">Tutti i portafogli</option></select>
+        <select id="fstatus">
+          <option value="">Tutti gli esiti</option><option value="pending">In corso</option>
+          <option value="won">Vinte</option><option value="lost">Perse</option><option value="void">Rimborsate</option>
+        </select>
+      </div>
+      <div id="slips"></div>
+    </section>
+    <div style="display:grid; gap:18px">
+      <section class="panel">
+        <h2>Rendimento per mercato</h2>
+        <p class="help">"Prese" = % di selezioni indovinate, "attese" = quanto prevedevano le quote. ROI = guadagno se ogni selezione fosse stata una singola da 1 €.</p>
+        <div class="scroll"><table id="markets"></table></div>
+      </section>
+      <section class="panel">
+        <h2>Campionati giocati</h2>
+        <div class="scroll"><table id="leagues"></table></div>
+      </section>
+    </div>
+  </div>
+</main>
+<script>
+const COLORS = { value: "#0f9d74", favoriti: "#8a55d7", goal: "#e07b16", ia: "#2f6fdf", caos: "#7b8794",
+                 doppie: "#2f6fdf", sicura: "#8a55d7", sorpresa: "#d6336c" };
+const eur = v => (v < 0 ? "-" : "") + "€ " + Math.abs(v).toLocaleString("it-IT", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const pct = v => (v > 0 ? "+" : "") + v.toLocaleString("it-IT", { maximumFractionDigits: 1 }) + "%";
+const cls = v => v > 0 ? "pos" : v < 0 ? "neg" : "";
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const ST = { won: "Vinta", lost: "Persa", pending: "In corso", void: "Rimborsata" };
+const $ = id => document.getElementById(id);
+const when = k => {
+  if (!k) return "";
+  if (k.endsWith("Z")) return new Date(k).toLocaleString("it-IT", { weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  return k.replace("T", " ").slice(0, 16);
+};
+let S = null, openSlips = new Set(), selectedBot = "", STATIC = null, ALLSLIPS = [];
+
+// Sul PC il server risponde su api/...; pubblicata su GitHub Pages legge i file statici in data/
+async function detect() {
+  try {
+    const r = await fetch("api/state", { cache: "no-store" });
+    if (r.ok && (r.headers.get("content-type") || "").includes("json")) { STATIC = false; return; }
+  } catch (e) {}
+  STATIC = true;
+}
+async function api(path, body) {
+  if (STATIC) {
+    const name = path.split("?")[0].replace("api/", "");
+    const r = await fetch(`data/${name}.json?t=${Date.now()}`, { cache: "no-store" });
+    return r.json();
+  }
+  const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+  return r.json();
+}
+
+function renderState(s) {
+  S = s;
+  const sim = s.mode === "sim";
+  $("mode").textContent = s.mode_label;
+  $("clock").textContent = STATIC ? `Aggiornato: ${when(s.updated_at)} · si aggiorna da solo ogni ora` : s.clock;
+  document.querySelectorAll(".ctrl").forEach(el => el.hidden = STATIC);
+  if (!STATIC) {
+    $("toggle").textContent = s.running ? "Pausa" : "Avvia";
+    $("toggle").className = "ctrl " + (s.running ? "" : "primary");
+    $("speed").hidden = !sim;
+    if (document.activeElement !== $("speed")) $("speed").value = String(s.tick_seconds);
+    $("step").textContent = sim ? "+1 giornata" : "Aggiorna ora";
+  }
+  const err = s.error || (s.provider && s.provider.error);
+  $("error").hidden = !err; $("error").textContent = err ? "Errore: " + err : "";
+  $("ai").hidden = !s.ai_status; $("ai").innerHTML = s.ai_status ? `<b>Agente IA:</b> ${esc(s.ai_status)}` : "";
+  const staked = s.bots.reduce((a, b) => a + b.staked, 0), profit = s.bots.reduce((a, b) => a + b.profit, 0);
+  $("stats").innerHTML = [
+    ["Schedine giocate", s.slips.toLocaleString("it-IT")],
+    ["Selezioni", s.legs.toLocaleString("it-IT")],
+    [sim ? "Campionati simulati" : "Competizioni seguite", s.provider.leagues],
+    ["Partite in programma", (s.open_events ?? 0).toLocaleString("it-IT")],
+    ["Totale giocato", eur(staked)],
+    ["Risultato complessivo", `<span class="${cls(profit)}">${eur(profit)}</span>`],
+  ].map(([k, v]) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
+
+  $("bots").innerHTML = s.bots.map(b => {
+    const done = b.won + b.lost;
+    return `<div class="panel bot ${selectedBot === b.id ? "sel" : ""}" style="--c:${COLORS[b.id] || "#888"}" data-id="${b.id}">
+      <div class="name">${esc(b.name)}</div>
+      <div class="eq">${eur(b.equity)}</div>
+      <div class="row"><span class="${cls(b.profit)}">${eur(b.profit)} · ROI ${pct(b.roi)}</span><span>${b.bankroll < 1 && !b.pending ? "AL VERDE" : ""}</span></div>
+      <div class="row"><span>${b.n} schedine · ${done ? Math.round(100 * b.won / done) : 0}% vinte</span><span>${b.pending} in corso</span></div>
+      <div class="row"><span>Vincita max</span><span>${eur(b.best)}</span></div>
+      <div class="desc">${esc(b.description)}</div></div>`;
+  }).join("");
+  document.querySelectorAll(".bot").forEach(el => el.onclick = () => {
+    selectedBot = selectedBot === el.dataset.id ? "" : el.dataset.id;
+    $("fbot").value = selectedBot; renderState(S); loadSlips();
+  });
+  const f = $("fbot");
+  if (f.options.length === 1) s.bots.forEach(b => f.add(new Option(b.name, b.id)));
+}
+
+function renderChart(h) {
+  const svg = $("chart"), W = 1000, H = 280, P = { l: 56, r: 10, t: 10, b: 22 };
+  const series = Object.entries(h).filter(([, p]) => p.length);
+  if (!series.length) { svg.innerHTML = ""; return; }
+  let lo = Infinity, hi = -Infinity, n = 0;
+  series.forEach(([, p]) => { n = Math.max(n, p.length); p.forEach(([, v]) => { lo = Math.min(lo, v); hi = Math.max(hi, v); }); });
+  const pad = (hi - lo) * 0.08 || 50; lo -= pad; hi += pad;
+  const x = i => P.l + (W - P.l - P.r) * (n > 1 ? i / (n - 1) : 0);
+  const y = v => P.t + (H - P.t - P.b) * (1 - (v - lo) / (hi - lo));
+  const css = getComputedStyle(document.body), line = css.getPropertyValue("--line"), muted = css.getPropertyValue("--muted");
+  let out = "";
+  for (let k = 0; k <= 4; k++) {
+    const v = lo + (hi - lo) * k / 4;
+    out += `<line x1="${P.l}" x2="${W - P.r}" y1="${y(v)}" y2="${y(v)}" stroke="${line}" vector-effect="non-scaling-stroke"/>
+            <text x="${P.l - 6}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="${muted}">${Math.round(v)}</text>`;
+  }
+  const start = S ? S.bots[0]?.start_bankroll : null;
+  if (start && start > lo && start < hi) out += `<line x1="${P.l}" x2="${W - P.r}" y1="${y(start)}" y2="${y(start)}" stroke="${muted}" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>`;
+  series.forEach(([id, p]) => {
+    const off = n - p.length;
+    const d = p.map(([, v], i) => `${i ? "L" : "M"}${x(i + off).toFixed(1)},${y(v).toFixed(1)}`).join("");
+    const dim = selectedBot && selectedBot !== id;
+    out += `<path d="${d}" fill="none" stroke="${COLORS[id] || "#888"}" stroke-width="${dim ? 1 : 2.2}" opacity="${dim ? 0.3 : 1}" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>`;
+  });
+  svg.innerHTML = out;
+  $("legend").innerHTML = (S ? S.bots : []).map(b => `<span style="--c:${COLORS[b.id]}"><i></i>${esc(b.name)}</span>`).join("") + `<span>- - saldo iniziale</span>`;
+}
+
+function renderSlips(rows) {
+  if (!rows.length) { $("slips").innerHTML = `<div class="empty">Nessuna schedina ancora.</div>`; return; }
+  $("slips").innerHTML = rows.map(s => {
+    const legs = s.legs.map(l => {
+      const sc = l.score ? ` · <b>${l.score.h}-${l.score.a}</b>${l.score.hth != null ? ` (pt ${l.score.hth}-${l.score.hta})` : ""}` : "";
+      const book = l.estimated ? `<span class="est">stima</span>` : esc(l.bookmaker);
+      return `<div class="leg"><div><span class="dot ${l.status}"></span>${esc(l.home)} – ${esc(l.away)}${sc}
+          <div class="m">${esc(l.country)} · ${esc(l.league)} · ${esc(when(l.kickoff))}</div></div>
+        <div class="o"><b>${esc(l.selection)}</b> @ ${l.odds.toFixed(2)}<div class="m">${esc(l.market_label)} · ${book} · prob ${Math.round(l.prob * 100)}%</div></div></div>`;
+    }).join("");
+    const pay = s.status === "pending" ? `vincita pot. ${eur(s.stake * s.total_odds)}` : s.status === "lost" ? "" : `incasso ${eur(s.payout)}`;
+    return `<div class="slip ${openSlips.has(s.id) ? "open" : ""}" data-id="${s.id}">
+      <div class="top"><span class="st ${s.status}">${ST[s.status]}</span>
+        <span><span class="who" style="color:${COLORS[s.bot_id]}">${esc(s.bot_name)}</span>
+        <span class="meta"> · #${s.id} · ${s.legs.length === 1 ? "singola" : s.legs.length + " eventi"} · quota ${s.total_odds.toLocaleString("it-IT")}</span></span>
+        <span class="money">${eur(s.stake)}<div class="meta">${pay}</div></span></div>
+      ${s.note ? `<div class="note">“${esc(s.note)}”</div>` : ""}
+      <div class="legs">${legs}</div></div>`;
+  }).join("");
+  document.querySelectorAll(".slip > .top").forEach(el => el.onclick = () => {
+    const box = el.parentElement, id = +box.dataset.id;
+    box.classList.toggle("open"); box.classList.contains("open") ? openSlips.add(id) : openSlips.delete(id);
+  });
+}
+
+function renderMarkets(rows) {
+  $("markets").innerHTML = `<tr><th>Mercato</th><th class="r">Selezioni</th><th class="r">Prese</th><th class="r">Attese</th><th class="r">Quota media</th><th class="r">ROI</th></tr>` +
+    (rows.length ? rows.map(r => `<tr><td>${esc(r.label)}</td><td class="r">${r.n}</td><td class="r">${r.hit}%</td><td class="r">${r.exp_hit}%</td><td class="r">${r.avg_odds}</td><td class="r ${cls(r.flat_roi)}">${pct(r.flat_roi)}</td></tr>`).join("")
+      : `<tr><td colspan="6" class="empty">In attesa dei primi risultati…</td></tr>`);
+}
+
+function renderLeagues(rows) {
+  $("leagues").innerHTML = `<tr><th>Paese</th><th>Competizione</th><th class="r">Schedine</th><th class="r">Sel. vinte</th><th class="r">Sel. perse</th></tr>` +
+    (rows.length ? rows.map(r => `<tr><td>${esc(r.country)}</td><td>${esc(r.league)}</td><td class="r">${r.slips}</td><td class="r">${r.won || 0}</td><td class="r">${r.lost || 0}</td></tr>`).join("")
+      : `<tr><td colspan="5" class="empty">Nessun dato</td></tr>`);
+}
+
+async function loadSlips() {
+  const bot = $("fbot").value, status = $("fstatus").value;
+  if (STATIC) {
+    renderSlips(ALLSLIPS.filter(s => (!bot || s.bot_id === bot) && (!status || s.status === status)).slice(0, 60));
+    return;
+  }
+  renderSlips(await api("api/slips?" + new URLSearchParams({ bot, status, limit: 40 })));
+}
+async function refresh(full) {
+  try {
+    if (STATIC === null) await detect();
+    renderState(await api("api/state"));
+    if (full) {
+      const [h, m, l] = await Promise.all([api("api/history"), api("api/markets"), api("api/leagues")]);
+      if (STATIC) ALLSLIPS = await api("api/slips");
+      renderChart(h); renderMarkets(m); renderLeagues(l); await loadSlips();
+    }
+  } catch (e) { $("error").hidden = false; $("error").textContent = "Dati non raggiungibili, riprovo tra poco."; }
+}
+
+$("toggle").onclick = async () => { await api("api/control", { action: S && S.running ? "pause" : "resume" }); refresh(true); };
+$("step").onclick = async () => { $("step").disabled = true; await api("api/control", { action: "step" }); $("step").disabled = false; refresh(true); };
+$("speed").onchange = async e => { await api("api/control", { action: "speed", value: +e.target.value }); };
+$("reset").onclick = async () => {
+  if (!confirm("Ricominciare da zero? Saldi, schedine e storico verranno cancellati.")) return;
+  openSlips.clear(); await api("api/control", { action: "reset" }); refresh(true);
+};
+$("fbot").onchange = e => { selectedBot = e.target.value; renderState(S); loadSlips(); };
+$("fstatus").onchange = loadSlips;
+
+let n = 0;
+refresh(true).then(() => setInterval(() => refresh(STATIC || ++n % 2 === 0), STATIC ? 60000 : 1500));
+</script>
+</body>
+</html>
