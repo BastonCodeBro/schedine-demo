@@ -106,29 +106,54 @@ h2 small { font-size: 13px; color: var(--muted); font-weight: 500; }
 .filters { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
 .seg { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 6px 12px; font-size: 13px; font-weight: 600; cursor: pointer; color: var(--muted); }
 .seg.on { background: var(--ink); color: var(--card); border-color: var(--ink); }
-.slip { border-radius: var(--r-lg); background: var(--card); border: 1px solid var(--line); margin-bottom: 10px; overflow: hidden; transition: box-shadow .15s; }
-.slip:hover { box-shadow: var(--shadow); }
-.slip .row1 { display: flex; align-items: center; gap: 10px; padding: 12px 14px; cursor: pointer; }
-.mini { width: 32px; height: 32px; border-radius: 11px; font-size: 14px; box-shadow: none; }
-.slip .who { font-weight: 700; font-size: 14px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.slip .meta { color: var(--muted); font-size: 12.5px; }
-.st { font-size: 11px; font-weight: 800; padding: 3px 9px; border-radius: 999px; text-transform: uppercase; letter-spacing: .04em; white-space: nowrap; }
+.slip { border-radius: var(--r-lg); background: var(--card); border: 1px solid var(--line); border-top: 4px solid var(--c, var(--accent));
+        box-shadow: var(--shadow); margin-bottom: 14px; overflow: hidden; transition: transform .15s ease, box-shadow .15s ease; }
+.slip:hover { box-shadow: var(--shadow-lg); }
+.slip.won { border-color: color-mix(in srgb, var(--won) 40%, var(--line)); }
+.slip.lost { border-color: color-mix(in srgb, var(--lost) 22%, var(--line)); }
+.slip-hd { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line);
+           background: color-mix(in srgb, var(--c, var(--accent)) 7%, var(--card)); }
+.mini { width: 34px; height: 34px; border-radius: 11px; font-size: 14px; box-shadow: none; }
+.slip-hd .hd-info { min-width: 0; }
+.slip-hd .who { font-weight: 700; font-size: 14px; display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }
+.slip-hd .kind { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--chip); color: var(--ink2); }
+.slip-hd .meta { color: var(--muted); font-size: 12px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 1px; }
+.tno { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight: 700; font-size: 11.5px; color: var(--ink2); }
+.st { margin-left: auto; font-size: 11px; font-weight: 800; padding: 4px 10px; border-radius: 999px; text-transform: uppercase; letter-spacing: .04em; white-space: nowrap; }
 .st.won { background: color-mix(in srgb, var(--won) 15%, transparent); color: var(--won); }
 .st.lost { background: color-mix(in srgb, var(--lost) 13%, transparent); color: var(--lost); }
 .st.pending { background: color-mix(in srgb, var(--pend) 16%, transparent); color: var(--pend); }
 .st.void { background: var(--chip); color: var(--void); }
-.money { margin-left: auto; text-align: right; font-variant-numeric: tabular-nums; font-weight: 700; white-space: nowrap; }
-.money .meta { font-weight: 500; }
-.note { margin: 0 14px 12px; padding: 10px 12px; border-radius: var(--r-sm); background: var(--chip); color: var(--ink2); font-size: 13px; }
-.legs { display: none; padding: 0 8px 8px; }
-.slip.open .legs { display: block; }
-.leg { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 10px 12px; border-radius: var(--r-sm); font-size: 13.5px; }
-.leg:nth-child(odd) { background: color-mix(in srgb, var(--chip) 60%, transparent); }
-.leg .m { color: var(--muted); font-size: 12px; }
-.leg .o { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.leg .news { grid-column: 1 / -1; font-size: 12.5px; color: var(--ink2); }
-.leg .news::before { content: "📰 "; }
-.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
+.slip-legs { padding: 2px 16px; }
+.leg { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 14px; padding: 12px 0; align-items: center; }
+.leg + .leg { border-top: 1px dashed var(--line); }
+.leg-info { min-width: 0; }
+.leg-meta { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.leg-match { font-size: 14.5px; font-weight: 700; line-height: 1.3; margin: 2px 0 6px; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; }
+.score-badge { font-size: 12px; font-weight: 800; padding: 1px 8px; border-radius: 999px; background: var(--chip); color: var(--ink); font-variant-numeric: tabular-nums; }
+.score-badge small { font-weight: 500; color: var(--muted); }
+.leg-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink2); }
+.pick { font-weight: 800; padding: 2px 9px; border-radius: 999px; background: color-mix(in srgb, var(--c, var(--accent)) 15%, var(--chip)); color: var(--ink); }
+.leg-odd { min-width: 72px; text-align: center; padding: 7px 10px; border-radius: var(--r-sm); background: var(--chip); border: 1px solid var(--line); }
+.leg-odd .olbl { display: block; font-size: 9.5px; font-weight: 700; letter-spacing: .06em; color: var(--muted); text-transform: uppercase; }
+.leg-odd .oval { display: block; font-size: 17px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.15; color: var(--ink); }
+.leg-news { grid-column: 1 / -1; font-size: 12px; line-height: 1.4; color: var(--ink2); padding: 6px 10px; border-radius: 10px; background: color-mix(in srgb, var(--chip) 70%, transparent); }
+.slip-cut { position: relative; border-top: 1.5px dashed var(--line); margin: 2px 0; }
+.slip-cut::before, .slip-cut::after { content: ""; position: absolute; top: -9px; width: 18px; height: 18px; border-radius: 50%; background: var(--bg); border: 1px solid var(--line); }
+.slip-cut::before { left: -9px; }
+.slip-cut::after { right: -9px; }
+.slip-ft { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; padding: 12px 16px 14px;
+           background: color-mix(in srgb, var(--chip) 45%, var(--card)); font-variant-numeric: tabular-nums; }
+.slip-ft .fcol.c { text-align: center; }
+.slip-ft .fcol.r { text-align: right; }
+.slip-ft .fk { font-size: 10.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.slip-ft .fv { font-size: 16px; font-weight: 800; color: var(--ink); margin-top: 1px; }
+.slip-ft .fv.pot { color: var(--accent); }
+.slip-ft .fv.pos { color: var(--won); }
+.slip-ft .fv.neg { color: var(--lost); }
+.slip-note { padding: 10px 16px 12px; border-top: 1px solid var(--line); font-size: 12.5px; line-height: 1.45; color: var(--ink2);
+             display: flex; gap: 8px; align-items: flex-start; background: color-mix(in srgb, var(--chip) 22%, var(--card)); }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 2px; flex: none; }
 .dot.won { background: var(--won); } .dot.lost { background: var(--lost); } .dot.pending { background: var(--pend); } .dot.void { background: var(--void); }
 .est { font-size: 10.5px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
 .empty { color: var(--muted); padding: 28px 0; text-align: center; }
@@ -180,6 +205,14 @@ footer { color: var(--muted); font-size: 12.5px; text-align: center; padding: 40
   .drawer { top: auto; left: 0; right: 0; bottom: 0; width: 100%; height: 92vh; border-radius: var(--r-xl) var(--r-xl) 0 0; transform: translateY(105%); }
   .drawer .dh { padding: 20px 18px 16px; } .drawer .db { padding: 16px 16px 28px; }
   .bar { grid-template-columns: 52px 1fr 80px; }
+  .slip-hd, .slip-ft, .slip-note { padding-left: 12px; padding-right: 12px; }
+  .slip-legs { padding: 2px 12px; }
+  .leg { gap: 6px 10px; }
+  .leg-match { font-size: 14px; }
+  .leg-odd { min-width: 62px; padding: 6px 8px; }
+  .leg-odd .oval { font-size: 15.5px; }
+  .slip-ft { gap: 6px; }
+  .slip-ft .fv { font-size: 14.5px; }
 }
 </style>
 </head>
@@ -250,6 +283,8 @@ const COLORS = { value: "#10b981", favoriti: "#8b5cf6", goal: "#f97316", ia: "#3
 const col = id => COLORS[id] || "#64748b";
 const eur = v => (v < 0 ? "−" : "") + "€ " + Math.abs(v).toLocaleString("it-IT", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const pct = v => (v > 0 ? "+" : "") + v.toLocaleString("it-IT", { maximumFractionDigits: 1 }) + "%";
+const odd = v => Number(v || 0).toLocaleString("it-IT", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const ticketNo = id => "#" + String(id).padStart(4, "0");
 const sgn = v => v > 0.004 ? "pos" : v < -0.004 ? "neg" : "zero";
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const ST = { won: "Vinta", lost: "Persa", pending: "In corso", void: "Rimborsata" };
@@ -260,7 +295,7 @@ const when = k => {
   if (isNaN(d)) return k;
   return d.toLocaleString("it-IT", { weekday: "short", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
 };
-let S = null, H = {}, STATIC = null, ALLSLIPS = [], feedFilter = "", openSlips = new Set(), drawerBot = null, drawerTab = "slips", drawerFilter = "", D = null;
+let S = null, H = {}, STATIC = null, ALLSLIPS = [], feedFilter = "", drawerBot = null, drawerTab = "slips", drawerFilter = "", D = null;
 
 // Sul PC risponde il server (api/...); pubblicata su GitHub Pages legge i file statici in data/
 async function detect() {
@@ -378,36 +413,50 @@ function renderChart(h) {
 }
 
 function slipHTML(s, compact) {
+  const noteTxt = s.note || "";
   const legs = s.legs.map(l => {
-    const sc = l.score ? ` · <b>${l.score.h}-${l.score.a}</b>${l.score.hth != null ? ` <span class="m">(pt ${l.score.hth}-${l.score.hta})</span>` : ""}` : "";
+    const sc = l.score ? `<span class="score-badge">${l.score.h}–${l.score.a}${l.score.hth != null ? ` <small>(pt ${l.score.hth}–${l.score.hta})</small>` : ""}</span>` : "";
     const book = l.estimated ? `<span class="est">stima</span>` : esc(l.bookmaker);
-    return `<div class="leg"><div><span class="dot ${l.status}"></span><b>${esc(l.home)}</b> – <b>${esc(l.away)}</b>${sc}
-        <div class="m">${esc(l.country)} · ${esc(l.league)} · ${esc(when(l.kickoff))}</div></div>
-      <div class="o"><b>${esc(l.selection)}</b> @ ${l.odds.toFixed(2)}<div class="m">${esc(l.market_label)} · ${book} · ${Math.round(l.prob * 100)}%</div></div>
-      ${l.news ? `<div class="news">${esc(l.news)}</div>` : ""}</div>`;
+    const showNews = l.news && !noteTxt.includes(l.news.slice(0, 40));
+    return `<div class="leg">
+      <div class="leg-info">
+        <div class="leg-meta">${esc(l.country)} · ${esc(l.league)} · ${esc(when(l.kickoff))}</div>
+        <div class="leg-match"><span class="dot ${l.status}"></span><span>${esc(l.home)} – ${esc(l.away)}</span>${sc}</div>
+        <div class="leg-pick"><span>${esc(l.market_label)}</span><span class="pick">${esc(l.selection)}</span><span>${book} · ${Math.round(l.prob * 100)}%</span></div>
+      </div>
+      <div class="leg-odd"><span class="olbl">Quota</span><span class="oval">${odd(l.odds)}</span></div>
+      ${showNews ? `<div class="leg-news">📰 ${esc(l.news)}</div>` : ""}
+    </div>`;
   }).join("");
-  const kind = s.legs.length === 1 ? "Singola" : `Multipla da ${s.legs.length}`;
-  const pay = s.status === "pending" ? `vincita pot. ${eur(s.stake * s.total_odds)}` : s.status === "lost" ? "persa" : `incasso ${eur(s.payout)}`;
+  const kind = s.legs.length === 1 ? "Singola" : `Multipla · ${s.legs.length}`;
   const c = col(s.bot_id);
-  return `<div class="slip ${openSlips.has(s.id) ? "open" : ""}" data-id="${s.id}">
-    <div class="row1">${compact ? "" : `<div class="avatar mini" style="--c:${c}">${esc((s.bot_name || "?")[0])}</div>`}
-      <div style="min-width:0"><div class="who">${compact ? kind : esc(s.bot_name)} <span class="st ${s.status}">${ST[s.status]}</span></div>
-        <div class="meta">${compact ? "" : kind + " · "}quota ${s.total_odds.toLocaleString("it-IT")} · ${esc(when(s.created_at))}</div></div>
-      <div class="money">${eur(s.stake)}<div class="meta">${pay}</div></div></div>
-    ${s.note ? `<div class="note">${esc(s.note)}</div>` : ""}
-    <div class="legs">${legs}</div></div>`;
-}
-function bindSlips(root) {
-  root.querySelectorAll(".slip .row1").forEach(el => el.onclick = () => {
-    const box = el.parentElement, id = +box.dataset.id;
-    box.classList.toggle("open"); box.classList.contains("open") ? openSlips.add(id) : openSlips.delete(id);
-  });
+  let outLabel = "Vincita pot.", outVal = eur(s.stake * s.total_odds), outCls = "pot";
+  if (s.status === "won") { outLabel = "Vincita"; outVal = eur(s.payout); outCls = "pos"; }
+  else if (s.status === "lost") { outLabel = "Vincita"; outVal = eur(0); outCls = "neg"; }
+  else if (s.status === "void") { outLabel = "Rimborso"; outVal = eur(s.payout); outCls = ""; }
+  return `<article class="slip ${s.status}" style="--c:${c}">
+    <div class="slip-hd">
+      ${compact ? "" : `<div class="avatar mini" style="--c:${c}">${esc((s.bot_name || "?")[0])}</div>`}
+      <div class="hd-info">
+        <div class="who">${compact ? kind : `${esc(s.bot_name)} <span class="kind">${kind}</span>`}</div>
+        <div class="meta"><span class="tno">${ticketNo(s.id)}</span><span>·</span><span>${esc(when(s.created_at))}</span></div>
+      </div>
+      <span class="st ${s.status}">${ST[s.status]}</span>
+    </div>
+    <div class="slip-legs">${legs}</div>
+    <div class="slip-cut"></div>
+    <div class="slip-ft">
+      <div class="fcol"><div class="fk">Importo</div><div class="fv">${eur(s.stake)}</div></div>
+      <div class="fcol c"><div class="fk">Quota totale</div><div class="fv">${odd(s.total_odds)}</div></div>
+      <div class="fcol r"><div class="fk">${outLabel}</div><div class="fv ${outCls}">${outVal}</div></div>
+    </div>
+    ${s.note ? `<div class="slip-note"><span>💬</span><span>${esc(s.note)}</span></div>` : ""}
+  </article>`;
 }
 async function loadFeed() {
   let rows = STATIC ? ALLSLIPS : await api("api/slips?" + new URLSearchParams({ status: feedFilter, limit: 40 }));
   if (STATIC) rows = rows.filter(s => !feedFilter || s.status === feedFilter).slice(0, 40);
   $("feed").innerHTML = rows.length ? rows.map(s => slipHTML(s)).join("") : `<div class="card empty">Nessuna schedina qui.</div>`;
-  bindSlips($("feed"));
 }
 function renderMarkets(rows) {
   $("markets").innerHTML = `<tr><th>Mercato</th><th class="r">Sel.</th><th class="r">Prese</th><th class="r">Attese</th><th class="r">ROI</th></tr>` +
@@ -473,7 +522,6 @@ function renderDrawer(d) {
     <div>${drawerTab === "slips" ? (rows.length ? rows.map(s => slipHTML(s, true)).join("") : `<div class="card empty">Nessuna schedina.</div>`) : `<div class="card">${mk}</div>`}</div>`;
   $("db").querySelectorAll(".tabs button").forEach(x => x.onclick = () => { drawerTab = x.dataset.t; renderDrawer(D); });
   $("db").querySelectorAll("[data-f]").forEach(x => x.onclick = () => { drawerFilter = x.dataset.f; renderDrawer(D); });
-  bindSlips($("db"));
 }
 $("overlay").onclick = closeDrawer;
 document.addEventListener("keydown", e => { if (e.key === "Escape" && drawerBot) closeDrawer(); });
@@ -499,7 +547,7 @@ $("step").onclick = async () => {
 $("speed").onchange = async e => { await api("api/control", { action: "speed", value: +e.target.value }); };
 $("reset").onclick = async () => {
   if (!confirm("Ricominciare da zero? Saldi, schedine e storico verranno cancellati.")) return;
-  openSlips.clear(); await api("api/control", { action: "reset" }); refresh(true);
+  await api("api/control", { action: "reset" }); refresh(true);
 };
 let n = 0;
 refresh(true).then(() => setInterval(() => refresh(STATIC || ++n % 4 === 0), STATIC ? 60000 : 2000));
