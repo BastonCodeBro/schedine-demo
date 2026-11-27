@@ -103,8 +103,17 @@ def news_adj(c, ctx):
     item = (ctx.get("intel") or {}).get(c.event["id"])
     if not item:
         return 0.0, None
-    d = news_delta(c.event, item, ctx.setdefault("news_cache", {})).get(c.market, {}).get(c.sel, 0.0)
+    scale = (ctx.get("intel_cal") or {}).get("scale", 1.0)
+    d = news_delta(c.event, item, ctx.setdefault("news_cache", {}), scale=scale).get(c.market, {}).get(c.sel, 0.0)
     return d, item
+
+
+def _learn(ctx, bot_id, c):
+    prof = (ctx.get("profiles") or {}).get(bot_id)
+    if not prof:
+        return True, 0.0, 1.0
+    ok, ev_pen, mult, _ = prof.evaluate(c)
+    return ok, ev_pen, mult
 
 
 def _news_note(item, d):
@@ -133,7 +142,7 @@ def _surebets(cands, bankroll, used, left):
         if len(picks) != n_sels:
             continue
         s = sum(1 / p for _, p, _ in picks)
-        if s < 0.995:
+        if s < 0.99:
             arbs.append((s, picks))
     arbs.sort(key=lambda x: x[0])
     out, seen = [], set()
@@ -172,22 +181,25 @@ class Marco(Bot):
             if not c.sharp or c.market.startswith("HT") or c.event["id"] in seen:
                 continue
             price, book = c.best(exclude=SHARP_BOOKS + (DK,))
-            if not price or not 1.3 <= price <= 10:
+            if not price or not 1.30 <= price <= 5.50:
+                continue
+            ok, ev_pen, sm = _learn(ctx, self.id, c.priced(price, book))
+            if not ok:
                 continue
             d, item = news_adj(c, ctx)
             if age > 8 and d < 0.015:
                 continue
             p = c.sharp + d
             ev = p * price - 1
-            if ev >= (0.035 if age > 8 else 0.025) and p >= 0.10:
-                pool.append((ev, p, d, item, price, book, c))
+            if ev >= (0.035 if age > 8 else 0.025) + ev_pen and p >= 0.10:
+                pool.append((ev, p, d, item, price, book, sm, c))
         pool.sort(key=lambda x: x[0], reverse=True)
-        for ev, p, d, item, price, book, c in pool:
+        for ev, p, d, item, price, book, sm, c in pool:
             if c.event["id"] in seen or len(out) >= ctx["left"]:
                 continue
             seen.add(c.event["id"])
             kelly = ev / (price - 1)
-            out.append((_round_stake(bankroll * min(0.02, 0.25 * kelly)), [c.priced(price, book)],
+            out.append((_round_stake(bankroll * min(0.02, 0.25 * kelly) * sm), [c.priced(price, book)],
                         f"Quota {price:.2f} su {book}: {ev * 100:+.1f}% di valore rispetto al prezzo giusto di "
                         f"{c.sharp_src} ({1 / c.sharp:.2f}).{_news_note(item, d)}"))
         return out
@@ -195,40 +207,43 @@ class Marco(Bot):
 
 class Giulia(Bot):
     id, name, nick = "favoriti", "Giulia", "la Prudente"
-    description = ("Singole sulle favorite (55-85%) solo se notizie e social sono a loro favore o neutri: scarta "
-                   "le favorite con assenze o problemi. Sceglie il bookmaker che paga di più. "
-                   "Puntata fissa 1,5% del saldo, max 4 al giorno.")
+    description = ("Singole sulle favorite (58-84%) solo se notizie e social sono a loro favore o neutri: scarta "
+                   "le favorite con assenze o problemi e adatta le puntate dallo storico. Sceglie il bookmaker "
+                   "che paga di più. Puntata base 1,5% del saldo, max 4 al giorno.")
     daily_max = 4
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
         pool = []
         for c in cands:
-            if not c.real or c.market not in ("1X2", "DNB"):
+            if not c.real or c.market not in ("1X2", "DNB", "OU2.5"):
+                continue
+            ok, ev_pen, sm = _learn(ctx, self.id, c)
+            if not ok:
                 continue
             d, item = news_adj(c, ctx)
             if d < -0.005:
                 continue  # notizie negative: meglio lasciar perdere
             p = (c.sharp or c.prob) + d
+            lo_p = 0.62 if c.market == "OU2.5" else 0.58
             ev = p * c.odds - 1
-            if 0.55 <= p <= 0.85 and ev >= -0.01:
-                pool.append((ev + (0.01 if item else 0), p, d, item, c))
+            if lo_p <= p <= 0.84 and ev >= -0.01 + ev_pen:
+                pool.append((ev + (0.01 if item else 0), p, d, item, sm, c))
         pool.sort(key=lambda x: (x[0], x[1]), reverse=True)
         out, seen = [], set(used)
-        for ev, p, d, item, c in pool:
+        for ev, p, d, item, sm, c in pool:
             if c.event["id"] in seen or len(out) >= ctx["left"]:
                 continue
             seen.add(c.event["id"])
-            out.append((_round_stake(bankroll * 0.015), [c],
+            out.append((_round_stake(bankroll * 0.015 * sm), [c],
                         f"Favorita al {p * 100:.0f}%, quota migliore {c.odds:.2f} su {c.book}.{_news_note(item, d)}"))
         return out
 
 
 class Luca(Bot):
     id, name, nick = "goal", "Luca", "il Matematico"
-    description = ("Ha un suo modello statistico: attacco e difesa di ogni squadra calcolati dai risultati reali "
-                   "degli ultimi 8 mesi, corretti con le notizie (assenze, turnover). Quando il suo modello vede la "
-                   "partita diversamente dal mercato (4-15 punti) e il valore supera il 3%, scommette. "
-                   "Singole, 1/8 di Kelly (max 1,5%).")
+    description = ("Modello statistico (Poisson pesato su 8 mesi di risultati reali, 100+ gare per campionato) "
+                   "corretto con le notizie e calibrato sullo storico. Gioca su mercati principali (quote 1.50-3.40) "
+                   "quando vede 3,5-12 punti di valore rispetto al mercato. Singole, 1/8 di Kelly (max 1,5%).")
     daily_max = 8
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
@@ -237,7 +252,13 @@ class Luca(Bot):
             return []
         model_cache, pool = {}, []
         for c in cands:
-            if not c.real or not 1.4 <= c.odds <= 6:
+            if not c.real or c.market not in ("1X2", "DNB", "OU1.5", "OU2.5", "OU3.5") or not 1.50 <= c.odds <= 3.40:
+                continue
+            fit = ratings.leagues.get(c.event.get("league_key"))
+            if not fit or fit["n"] < 100:
+                continue
+            ok, ev_pen, sm = _learn(ctx, self.id, c)
+            if not ok:
                 continue
             eid = c.event["id"]
             if eid not in model_cache:
@@ -248,21 +269,23 @@ class Luca(Bot):
                 continue
             market_p = c.sharp or c.prob
             d, item = news_adj(c, ctx)
-            gap = mp - market_p
-            if not 0.04 <= gap <= 0.15:   # oltre 15 punti di differenza e' quasi sempre un errore del modello
+            if c.odds > 2.60 and d < 0:
                 continue
-            p = 0.75 * market_p + 0.25 * mp + d
+            gap = mp - market_p
+            if not 0.035 <= gap <= 0.12:   # oltre 12 punti di differenza e' quasi sempre un errore del modello
+                continue
+            p = 0.78 * market_p + 0.22 * mp + d
             ev = p * c.odds - 1
-            if ev >= 0.03 and d > -0.01:
-                pool.append((ev, p, mp, market_p, d, item, c))
+            if ev >= 0.025 + ev_pen and d > -0.01:
+                pool.append((ev, p, mp, market_p, d, item, sm, c))
         pool.sort(key=lambda x: x[0], reverse=True)
         out, seen = [], set(used)
-        for ev, p, mp, market_p, d, item, c in pool:
+        for ev, p, mp, market_p, d, item, sm, c in pool:
             if c.event["id"] in seen or len(out) >= ctx["left"]:
                 continue
             seen.add(c.event["id"])
             kelly = ev / (c.odds - 1)
-            out.append((_round_stake(bankroll * min(0.015, kelly / 8)), [c],
+            out.append((_round_stake(bankroll * min(0.015, kelly / 8) * sm), [c],
                         f"Modello {mp * 100:.0f}% contro mercato {market_p * 100:.0f}%: stima finale {p * 100:.0f}% "
                         f"a quota {c.odds:.2f}.{_news_note(item, d)}"))
         return out
@@ -282,20 +305,23 @@ class Sofia(Bot):
 
 class Andrea(Bot):
     id, name, nick = "caos", "Andrea", "il Segugio"
-    description = ("Segue le notizie e i soldi: quando una notizia importante (assenza, formazione, crisi) non è "
-                   "ancora nelle quote, o quando le quote si muovono forte nella direzione della notizia, "
-                   "anticipa il mercato. Singole, puntata 1-2% del saldo in base alla fiducia.")
+    description = ("Segue le notizie, i gol attesi e i soldi: quando una notizia importante non è ancora nelle "
+                   "quote (o le quote si muovono nella direzione della notizia) anticipa il mercato su 1X2, DNB e "
+                   "Over/Under 2.5 (quote 1.45-4.20). Singole, puntata adattata allo storico.")
     daily_max = 6
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
         intel = ctx.get("intel") or {}
         pool = []
         for c in cands:
-            if not c.real or c.market not in ("1X2", "DNB") or c.event["id"] not in intel:
+            if not c.real or c.market not in ("1X2", "DNB", "OU2.5") or not 1.45 <= c.odds <= 4.20 or c.event["id"] not in intel:
                 continue
             item = intel[c.event["id"]]
             d, _ = news_adj(c, ctx)
-            if d < 0.025 or item.get("fiducia", 0) < 0.5:
+            if d < 0.025 or item.get("fiducia", 0) < 0.55:
+                continue
+            ok, ev_pen, sm = _learn(ctx, self.id, c)
+            if not ok:
                 continue
             # movimento del mercato da quando sono uscite le quote (DraftKings apertura -> ora)
             ex = c.event.get("extra") or {}
@@ -309,18 +335,18 @@ class Andrea(Bot):
             # notizia non ancora prezzata (quota ferma) oppure mercato che si muove nella stessa direzione
             p = (c.sharp or c.prob) + d * (0.6 if move > 0.02 else 1.0)
             ev = p * c.odds - 1
-            if ev >= 0.03:
-                pool.append((ev, d, move, item, p, c))
+            if ev >= 0.03 + ev_pen:
+                pool.append((ev, d, move, item, p, sm, c))
         pool.sort(key=lambda x: (x[0], x[1]), reverse=True)
         out, seen = [], set(used)
-        for ev, d, move, item, p, c in pool:
+        for ev, d, move, item, p, sm, c in pool:
             if c.event["id"] in seen or len(out) >= ctx["left"]:
                 continue
             seen.add(c.event["id"])
             pct = 0.01 + 0.01 * item.get("fiducia", 0.5)
             trend = (f" Le quote si stanno già muovendo ({move * 100:+.1f} punti)." if move > 0.02
                      else " Le quote non si sono ancora mosse.")
-            out.append((_round_stake(bankroll * pct), [c],
+            out.append((_round_stake(bankroll * pct * sm), [c],
                         f"{item.get('sintesi', '')} Stima {p * 100:.0f}% contro quota {c.odds:.2f}.{trend}"))
         return out
 

@@ -148,6 +148,11 @@ h2 small { font-size: 13px; color: var(--muted); font-weight: 500; }
 .clv { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px; font-variant-numeric: tabular-nums; background: var(--chip); color: var(--ink2); }
 .clv.pos { background: color-mix(in srgb, var(--won) 14%, transparent); color: var(--won); }
 .clv.neg { background: color-mix(in srgb, var(--lost) 14%, transparent); color: var(--lost); }
+.sure { font-size: 10.5px; font-weight: 800; padding: 2px 8px; border-radius: 999px; letter-spacing: .04em;
+        background: color-mix(in srgb, var(--won) 16%, transparent); color: var(--won); }
+.learn { display: grid; gap: 8px; }
+.learn-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.learn-tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .slip { border-radius: var(--r-lg); background: var(--card); border: 1px solid var(--line); border-top: 4px solid var(--c, var(--accent));
         box-shadow: var(--shadow); margin-bottom: 14px; overflow: hidden; transition: transform .15s ease, box-shadow .15s ease; }
 .slip:hover { box-shadow: var(--shadow-lg); }
@@ -589,6 +594,7 @@ function slipHTML(s, compact) {
     </div>`;
   }).join("");
   const kind = s.legs.length === 1 ? "Singola" : `Multipla · ${s.legs.length}`;
+  const sure = (s.note || "").startsWith("Surebet") ? ` <span class="sure">SUREBET</span>` : "";
   const c = col(s.bot_id);
   let outLabel = "Vincita pot.", outVal = eur(s.stake * s.total_odds), outCls = "pot";
   if (s.status === "won") { outLabel = "Vincita"; outVal = eur(s.payout); outCls = "pos"; }
@@ -598,7 +604,7 @@ function slipHTML(s, compact) {
     <div class="slip-hd">
       ${compact ? "" : `<div class="avatar mini" style="--c:${c}">${esc((s.bot_name || "?")[0])}</div>`}
       <div class="hd-info">
-        <div class="who">${compact ? kind : `${esc(s.bot_name)} <span class="kind">${kind}</span>`}</div>
+        <div class="who">${compact ? `${kind}${sure}` : `${esc(s.bot_name)} <span class="kind">${kind}</span>${sure}`}</div>
         <div class="meta"><span class="tno">${ticketNo(s.id)}</span><span>·</span><span>${esc(when(s.created_at))}</span></div>
       </div>
       <span class="st ${s.status}">${ST[s.status]}</span>
@@ -670,8 +676,16 @@ function renderDrawer(d) {
   const mk = d.markets.length ? `<table class="tbl"><tr><th>Mercato</th><th class="r">Selezioni</th><th class="r">Prese</th><th class="r">Quota media</th></tr>
       ${d.markets.map(r => `<tr><td>${esc(r.label)}</td><td class="r">${r.n}</td><td class="r">${r.hit}%</td><td class="r">${r.avg_odds}</td></tr>`).join("")}</table>`
       : `<div class="empty">Nessuna selezione refertata ancora.</div>`;
+  const lr = d.learning;
+  const learnCard = lr ? `<div class="card learn" style="padding:16px">
+      <div class="learn-head"><h3 style="margin:0; font-size:15px">Apprendimento dai dati</h3>
+        <span class="rpill ${lr.active ? "pos" : ""}">${lr.active ? "Attivo" : "In raccolta dati"}${lr.stake_mult && lr.stake_mult !== 1 ? ` · puntate ${Math.round(lr.stake_mult * 100)}%` : ""}</span></div>
+      <div style="font-size:13px; color:var(--ink2)">${esc(lr.note)}</div>
+      ${(lr.favored?.length || lr.avoided?.length) ? `<div class="learn-tags">${(lr.favored || []).map(t => `<span class="rpill pos">▲ ${esc(t)}</span>`).join("")}${(lr.avoided || []).map(t => `<span class="rpill neg">▼ ${esc(t)}</span>`).join("")}</div>` : ""}
+    </div>` : "";
   $("db").innerHTML = `
     <div class="dkpis">${kp.map(([k, v]) => `<div class="kpi"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("")}</div>
+    ${learnCard}
     <div class="card" style="padding:16px 16px 10px"><h3 style="margin:0 0 6px; font-size:15px">Saldo nel tempo</h3>
       <div class="chart-box" id="dChartBox"><svg id="dChart" viewBox="0 0 1000 240" preserveAspectRatio="none" style="width:100%;height:200px;display:block"></svg><div class="chart-tip" id="dChartTip" hidden></div></div></div>
     <div class="card" style="padding:16px"><h3 style="margin:0 0 10px; font-size:15px">Giorno per giorno</h3><div class="bars">${bars}</div></div>

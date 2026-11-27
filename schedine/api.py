@@ -2,6 +2,7 @@
 import json
 import time
 
+from . import learning
 from .markets import EST_BOOK, market_label
 
 
@@ -35,6 +36,7 @@ def state(engine):
         "ai_status": db.get_meta("ai_status"),
         "intel_status": db.get_meta("intel_status"),
         "intel_count": db.one("SELECT COUNT(*) AS n FROM intel")["n"] if _has(db, "intel") else 0,
+        "intel_cal": learning.intel_calibration(db) if _has(db, "intel") else {"samples": 0, "hits": 0, "hit_rate": None, "scale": 1.0},
         "open_events": db.one("SELECT COUNT(*) AS n FROM events WHERE status='open'")["n"],
         "bots": bots,
         "slips": db.one("SELECT COUNT(*) AS n FROM slips")["n"],
@@ -145,6 +147,7 @@ def bot_detail(engine, bot_id):
     return {"bot": st, "equity": [[r["ts"], r["equity"]] for r in eq], "daily": daily, "markets": mk,
             "streak": {"n": streak, "kind": kind}, "avg_odds": round(agg["avg_odds"] or 0, 2),
             "avg_stake": round(agg["avg_stake"] or 0, 2), "worst": round(agg["worst"] or 0, 2),
+            "learning": learning.BotProfile(db, bot_id).report(),
             "slips": slips(engine, bot=bot_id, limit=500)}
 
 

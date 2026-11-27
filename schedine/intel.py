@@ -31,7 +31,7 @@ Valuta per ogni partita: assenze di giocatori importanti (infortuni, squalifiche
 per impegni di coppa, motivazioni (salvezza, titolo, derby, partita inutile), cambi di allenatore,
 crisi societarie, clima tra i tifosi, meteo estremo.
 ATTENZIONE: le quote incorporano già le notizie note da giorni. Segnala solo ciò che il mercato
-potrebbe NON aver ancora prezzato del tutto. Se non c'è nulla di rilevante metti 0.
+potrebbe NON aver ancora prezzato del tutto. Se non c'è nulla di rilevante metti 0.{calibration}
 
 {matches}
 
@@ -102,11 +102,13 @@ def update(db, events, cfg=None, priority_ids=None):
         except Exception as e:
             print(f"[intel] notizie non disponibili per {ev['home']}-{ev['away']}: {e}")
             infos[ev["id"]] = {}
+    from .learning import intel_calibration
+    cal_note = intel_calibration(db).get("prompt_note", "")
     saved, model_used = 0, None
     for i in range(0, len(chosen), BATCH):
         batch = chosen[i:i + BATCH]
         text = "\n\n".join(_describe(n, ev, infos.get(ev["id"], {})) for n, ev in enumerate(batch, 1))
-        data, info = gemini_json(PROMPT.format(matches=text), db, cfg, search=True, label="intel", budget_s=300)
+        data, info = gemini_json(PROMPT.format(matches=text, calibration=cal_note), db, cfg, search=True, label="intel", budget_s=300)
         if data is None:
             db.set_meta("intel_status", f"Analisi notizie non riuscita: {info[:300]}")
             continue
@@ -134,7 +136,7 @@ def update(db, events, cfg=None, priority_ids=None):
     return load(db)
 
 
-def news_delta(event, item, cache):
+def news_delta(event, item, cache, scale=1.0):
     """Di quanto le notizie spostano la probabilita' di ogni esito: {mercato: {esito: delta}}."""
     if not item or not item.get("fiducia"):
         return {}
@@ -147,8 +149,8 @@ def news_delta(event, item, cache):
         cache[eid] = {}
         return {}
     f = item["fiducia"]
-    shift = item["impatto_casa"] / 100 * f * 3.0          # ~ +1 punto % = +3% di gol attesi casa
-    goals = item["impatto_gol"] * f
+    shift = item["impatto_casa"] / 100 * f * 3.0 * scale  # ~ +1 punto % = +3% di gol attesi casa
+    goals = item["impatto_gol"] * f * scale
     nh, na = lh * (1 + shift), la * (1 - shift)
     k = max(0.2, (nh + na + goals)) / (nh + na)
     base = market_probabilities(lh, la)

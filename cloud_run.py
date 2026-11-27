@@ -20,6 +20,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--db", default=os.path.join(ROOT, "state", "schedine.db"))
     p.add_argument("--site", default=os.path.join(ROOT, "site"))
+    p.add_argument("--reset-bets", action="store_true")
     args = p.parse_args()
     os.makedirs(os.path.dirname(os.path.abspath(args.db)), exist_ok=True)
     cfg = {
@@ -28,6 +29,9 @@ def main():
         "odds_api": {"key": os.environ.get("ODDS_API_KEY", "")},
     }
     engine = Engine(cfg)
+    if args.reset_bets or os.environ.get("RESET_BETS", "").lower() == "true":
+        engine.reset_bets()
+        print("[reset] schedine azzerate (risultati storici, notizie e cache quote conservati)")
     try:
         engine.tick()
     except Exception as e:

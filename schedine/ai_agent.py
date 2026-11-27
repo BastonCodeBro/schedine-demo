@@ -141,21 +141,9 @@ MENU = [("1X2", None), ("DC", None), ("DNB", None), ("OU1.5", None), ("OU2.5", N
         ("GGNG", None), ("MG", "2-4"), ("COMBO", None), ("HT1X2", None)]
 
 
-def _track_record(db, bot_id="ia", n=40):
-    rows = db.q("""SELECT s.status, s.stake, s.payout, s.total_odds,
-                          (SELECT GROUP_CONCAT(l.market || ':' || l.selection || '@' || l.odds || '=' || l.status, ', ')
-                           FROM legs l WHERE l.slip_id=s.id) AS legs
-                   FROM slips s WHERE s.bot_id=? AND s.status IN ('won','lost','void')
-                   ORDER BY s.id DESC LIMIT ?""", (bot_id, n))
-    if not rows:
-        return "Nessuna schedina ancora refertata."
-    staked = sum(r["stake"] for r in rows)
-    ret = sum(r["payout"] for r in rows)
-    won = sum(1 for r in rows if r["status"] == "won")
-    lines = [f"Ultime {len(rows)} schedine: {won} vinte, ROI {100 * (ret - staked) / staked:+.1f}%."]
-    for r in rows[:8]:
-        lines.append(f"- {r['status'].upper()} quota {r['total_odds']}: {r['legs']}")
-    return "\n".join(lines)
+def _track_record(db, bot_id="ia"):
+    from .learning import summary_for_ai
+    return summary_for_ai(db, bot_id)
 
 
 def _menu(cands, used, ctx, max_events=25):
@@ -210,7 +198,9 @@ MG multigol, COMBO esito+U/O 2.5, HT1X2 primo tempo.
 
 Cerca le situazioni in cui le informazioni (assenze, forma, motivazioni, notizie dell'ultima ora che
 puoi verificare anche con la ricerca Google) rendono una quota più alta del dovuto. Evita le multiple
-lunghe: il margine del bookmaker si moltiplica. Se non trovi valore, gioca meno o niente.
+lunghe: il margine del bookmaker si moltiplica. Evita quote sopra 4.00 salvo notizie fortissime e confermate;
+preferisci quote reali ai mercati "(stima)"; evita di ripetere fasce di quota o mercati dove lo storico
+mostra ROI e CLV negativi. Se non trovi valore, gioca meno o niente.
 Componi da 0 a {left} schedine (1-3 selezioni ciascuna, max una selezione per partita).
 Puntata per schedina tra 0.5 e 3 (percentuale del saldo), più alta quando sei più sicura del valore.
 Rispondi SOLO con JSON:

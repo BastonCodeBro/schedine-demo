@@ -12,6 +12,10 @@ on:
         description: "Interpella subito l'agente IA (ignora l'attesa di 4 ore)"
         type: boolean
         default: false
+      azzera_schedine:
+        description: "Azzera solo le schedine e riparte da 1000 EUR (conserva risultati storici, notizie e cache)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -49,6 +53,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           AI_FORCE: ${{ inputs.forza_ia }}
+          RESET_BETS: ${{ inputs.azzera_schedine }}
         run: python3 cloud_run.py --db state/schedine.db --site site
 
       - name: Salva lo stato

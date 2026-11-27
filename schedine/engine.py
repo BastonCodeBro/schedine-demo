@@ -157,8 +157,11 @@ class Engine:
                 self.db.conn.commit()
 
     def _shared_context(self, events, cands=None):
-        """Informazioni comuni a tutti i portafogli: modello statistico, notizie, eta' delle quote."""
-        ctx = {"db": self.db, "cfg": self.cfg, "ratings": None, "intel": {}, "oa_age_h": 0.0, "news_cache": {}}
+        """Informazioni comuni a tutti i portafogli: modello statistico, notizie, apprendimento, eta' quote."""
+        from . import learning
+        ctx = {"db": self.db, "cfg": self.cfg, "ratings": None, "intel": {}, "oa_age_h": 0.0, "news_cache": {},
+               "intel_cal": learning.intel_calibration(self.db),
+               "profiles": {b.id: learning.BotProfile(self.db, b.id) for b in ALL_BOTS}}
         if self.provider.name != "real":
             return ctx
         cache = self.db.get_meta("oa_cache") or {}
@@ -257,6 +260,21 @@ class Engine:
             self.db.wipe()
             self.ticks = 0
             self._setup()
+
+    def reset_bets(self):
+        """Azzera solo schedine, giocate e storico dei saldi, preservando risultati, notizie e cache quote."""
+        with self.lock:
+            now = self._now()
+            with self.db.lock:
+                for t in ("legs", "slips", "history"):
+                    self.db.conn.execute(f"DELETE FROM {t}")
+                self.db.conn.execute("DELETE FROM meta WHERE key='ai_next_call'")
+                self.db.conn.execute("UPDATE bots SET bankroll=start_bankroll")
+                for b in ALL_BOTS:
+                    row = self.db.conn.execute("SELECT start_bankroll FROM bots WHERE id=?", (b.id,)).fetchone()
+                    if row:
+                        self.db.conn.execute("INSERT INTO history VALUES(?,?,?)", (b.id, now, row["start_bankroll"]))
+                self.db.conn.commit()
 
     def loop(self):
         while True:
