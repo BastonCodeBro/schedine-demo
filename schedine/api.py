@@ -201,13 +201,54 @@ def intel_feed(engine, limit=40):
     return out[:int(limit)]
 
 
+PLAY_MARKETS = ("1X2", "DC", "DNB", "OU1.5", "OU2.5", "OU3.5", "GGNG", "MG", "HT1X2")
+TOP_LEAGUES = {"700", "740", "730", "720", "710", "775", "776", "20296", "715", "725", "3907", "3911",
+               "770", "760", "630"}
+
+
+def events_catalog(engine):
+    """Palinsesto delle partite future giocabili con migliore quota per esito."""
+    from datetime import datetime, timedelta
+    db = engine.db
+    intel_ids = {r["event_id"] for r in db.q("SELECT event_id FROM intel")} if _has(db, "intel") else set()
+    cutoff = (datetime.utcnow() + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M")
+    events = [ev for ev in db.open_events() if (ev.get("kickoff") or "")[:16] > cutoff and "1X2" in (ev.get("odds") or {})]
+    events.sort(key=lambda ev: (0 if ev.get("league_key") in TOP_LEAGUES else 1, ev.get("kickoff") or ""))
+    out = []
+    for ev in events:
+        mkts = {}
+        for mkt in PLAY_MARKETS:
+            sels = (ev.get("odds") or {}).get(mkt)
+            if not sels:
+                continue
+            packed = {}
+            for sel, books in sels.items():
+                if not books:
+                    continue
+                book, price = max(books.items(), key=lambda kv: kv[1])
+                if price and price > 1.0:
+                    packed[sel] = {"o": round(float(price), 2), "b": book, "e": (book == EST_BOOK)}
+            if packed:
+                mkts[mkt] = packed
+        if "1X2" not in mkts:
+            continue
+        out.append({
+            "id": ev["id"], "league_key": ev.get("league_key", ""),
+            "league": ev["league"], "country": ev.get("country", ""),
+            "home": ev["home"], "away": ev["away"], "kickoff": ev["kickoff"],
+            "has_intel": ev["id"] in intel_ids, "odds": mkts,
+        })
+    return {"labels": {m: market_label(m) for m in PLAY_MARKETS}, "events": out}
+
+
 def export_static(engine, out_dir, slips_limit=300):
     """Scrive i file JSON letti dalla dashboard pubblicata (GitHub Pages)."""
     import os
     os.makedirs(out_dir, exist_ok=True)
     files = {"state.json": state(engine), "history.json": history(engine),
              "slips.json": slips(engine, limit=slips_limit), "markets.json": markets(engine),
-             "leagues.json": leagues(engine), "intel.json": intel_feed(engine)}
+             "leagues.json": leagues(engine), "intel.json": intel_feed(engine),
+             "events.json": events_catalog(engine)}
     for b in engine.db.q("SELECT id FROM bots"):
         files[f"bot_{b['id']}.json"] = bot_detail(engine, b["id"])
     for name, data in files.items():

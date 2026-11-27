@@ -79,3 +79,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/schedine.yml/enable" || true
+
+      - name: Referta schedine utenti
+        if: success()
+        run: curl -fsS -X POST "https://xhlhsiltxykujgsvewlj.supabase.co/functions/v1/settle-slips" || true
