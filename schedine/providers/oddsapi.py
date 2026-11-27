@@ -89,10 +89,18 @@ def fetch_daily(db, key, espn_events, log=print):
 
     Restituisce {id_evento_espn: odds} da unire alle quote ESPN.
     """
-    today = datetime.utcnow().strftime("%Y-%m-%d")
+    now_dt = datetime.utcnow()
+    today = now_dt.strftime("%Y-%m-%d")
     cache = db.get_meta("oa_cache") or {}
-    hour = datetime.utcnow().hour
-    if (cache.get("v") != 3 or (cache.get("date") != today and hour >= 9)) and key:
+    hour, wd = now_dt.hour, now_dt.weekday()
+    try:
+        rem = int(db.get_meta("api_remaining") or 500)
+    except (TypeError, ValueError):
+        rem = 500
+    slot = "pm" if (wd in (4, 5, 6) and hour >= 15 and rem >= 120) else "am"
+    need = (cache.get("v") != 3) or (cache.get("date") != today and hour >= 9) or (
+        cache.get("date") == today and slot == "pm" and cache.get("slot") != "pm")
+    if need and key:
         matched = {}
         by_league = {}
         for ev in espn_events:
@@ -122,7 +130,7 @@ def fetch_daily(db, key, espn_events, log=print):
                         best, score = ev, s
                 if best and score >= 1.0:
                     matched[best["id"]] = _convert(oe)
-        cache = {"date": today, "v": 3, "t": time.time(), "odds": matched}
+        cache = {"date": today, "slot": slot, "v": 3, "t": time.time(), "odds": matched}
         db.set_meta("oa_cache", cache)
         log(f"[odds-api] quote multi-bookmaker abbinate: {len(matched)} partite")
     return cache.get("odds", {})

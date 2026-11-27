@@ -16,12 +16,17 @@ def state(engine):
              (SELECT COALESCE(SUM(stake),0) FROM slips WHERE bot_id=b.id AND status='pending') AS at_risk,
              (SELECT COALESCE(SUM(stake),0) FROM slips WHERE bot_id=b.id AND status!='pending') AS staked,
              (SELECT COALESCE(SUM(payout),0) FROM slips WHERE bot_id=b.id AND status!='pending') AS returned,
-             (SELECT COALESCE(MAX(payout),0) FROM slips WHERE bot_id=b.id) AS best
+             (SELECT COALESCE(MAX(payout),0) FROM slips WHERE bot_id=b.id) AS best,
+             (SELECT AVG((l.odds * l.close_prob - 1.0) * 100.0) FROM legs l JOIN slips s ON s.id=l.slip_id
+              WHERE s.bot_id=b.id AND l.close_prob IS NOT NULL AND l.close_prob > 0) AS clv,
+             (SELECT COUNT(*) FROM legs l JOIN slips s ON s.id=l.slip_id
+              WHERE s.bot_id=b.id AND l.close_prob IS NOT NULL AND l.close_prob > 0) AS clv_n
            FROM bots b ORDER BY rowid""")
     for b in bots:
         b["equity"] = round(b["bankroll"] + b["at_risk"], 2)
         b["profit"] = round(b["returned"] - b["staked"], 2)
         b["roi"] = round(100 * b["profit"] / b["staked"], 2) if b["staked"] else 0.0
+        b["clv"] = round(b["clv"], 2) if b["clv"] is not None else None
     return {
         "mode": engine.provider.name, "mode_label": engine.provider.label,
         "clock": engine.provider.clock_label(), "running": engine.running,
@@ -75,6 +80,7 @@ def slips(engine, bot="", status="", limit=40):
             l["market_label"] = market_label(l["market"])
             l["estimated"] = l["bookmaker"] == EST_BOOK
             l["score"] = json.loads(l.pop("score_json") or "null")
+            l["clv"] = round((l["odds"] * l["close_prob"] - 1) * 100, 1) if l.get("close_prob") else None
             it = json.loads(l.pop("intel") or "null")
             l["news"] = it.get("sintesi") if it and abs(it.get("impatto_casa", 0)) + abs(it.get("impatto_gol", 0)) > 0 else None
             by.setdefault(l["slip_id"], []).append(l)
@@ -142,13 +148,63 @@ def bot_detail(engine, bot_id):
             "slips": slips(engine, bot=bot_id, limit=500)}
 
 
+def intel_feed(engine, limit=40):
+    """Notizie e social analizzati per le partite ancora aperte, con eventuali giocate collegate."""
+    db = engine.db
+    if not _has(db, "intel"):
+        return []
+    rows = db.q(
+        """SELECT i.event_id, i.at, i.data, e.home, e.away, e.league, e.country, e.kickoff
+           FROM intel i JOIN events e ON e.id=i.event_id
+           WHERE e.status='open'""")
+    if not rows:
+        return []
+    marks = ",".join("?" * len(rows))
+    bets_rows = db.q(
+        f"""SELECT l.event_id, s.bot_id, b.name AS bot_name, l.market, l.selection, l.odds
+            FROM legs l JOIN slips s ON s.id=l.slip_id JOIN bots b ON b.id=s.bot_id
+            WHERE l.event_id IN ({marks}) ORDER BY s.id DESC""",
+        [r["event_id"] for r in rows])
+    by_ev, seen = {}, set()
+    for br in bets_rows:
+        k = (br["event_id"], br["bot_id"], br["market"], br["selection"])
+        if k in seen:
+            continue
+        seen.add(k)
+        by_ev.setdefault(br["event_id"], []).append({
+            "bot_id": br["bot_id"], "bot_name": br["bot_name"],
+            "market": br["market"], "selection": br["selection"], "odds": br["odds"],
+        })
+    out = []
+    for r in rows:
+        d = json.loads(r["data"] or "{}")
+        bets = by_ev.get(r["event_id"], [])
+        ic = float(d.get("impatto_casa") or 0)
+        ig = float(d.get("impatto_gol") or 0)
+        conf = float(d.get("fiducia") or 0)
+        score = abs(ic) + abs(ig) * 12.0 + (2.0 if bets else 0.0)
+        out.append({
+            "_score": score,
+            "event_id": r["event_id"], "home": r["home"], "away": r["away"],
+            "league": r["league"], "country": r["country"], "kickoff": r["kickoff"],
+            "analyzed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(r["at"])),
+            "impatto_casa": ic, "impatto_gol": ig, "fiducia": conf,
+            "sintesi": d.get("sintesi", ""), "notizie_chiave": d.get("notizie_chiave") or [],
+            "fonti": d.get("fonti", 0), "bets": bets,
+        })
+    out.sort(key=lambda x: (x["_score"], x["fiducia"]), reverse=True)
+    for x in out:
+        x.pop("_score", None)
+    return out[:int(limit)]
+
+
 def export_static(engine, out_dir, slips_limit=300):
     """Scrive i file JSON letti dalla dashboard pubblicata (GitHub Pages)."""
     import os
     os.makedirs(out_dir, exist_ok=True)
     files = {"state.json": state(engine), "history.json": history(engine),
              "slips.json": slips(engine, limit=slips_limit), "markets.json": markets(engine),
-             "leagues.json": leagues(engine)}
+             "leagues.json": leagues(engine), "intel.json": intel_feed(engine)}
     for b in engine.db.q("SELECT id FROM bots"):
         files[f"bot_{b['id']}.json"] = bot_detail(engine, b["id"])
     for name, data in files.items():

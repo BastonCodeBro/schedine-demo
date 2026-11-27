@@ -75,13 +75,14 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420):
     blocked = {m: t for m, t in (db.get_meta("ai_blocked") or {}).items() if t > time.time()}
     models = [m for m in models if m not in blocked]
     tried, started, data, model = [], time.time(), None, None
-    use_search = search
+    search_ok = search and time.time() >= db.get_meta("ai_search_blocked", 0)
+    use_search = search_ok
     while models and len(tried) < 8 and time.time() - started < budget_s:
         model = next((m for m in models if m not in tried), None)
         if model is None:
             break
         tried.append(model)
-        use_search = search
+        use_search = search_ok
         for attempt in range(4):
             gen = {"temperature": 0.3}
             body = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": gen}
@@ -105,8 +106,10 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420):
                 hint = re.search(r"use models/([\w.-]+)", detail)
                 if hint and hint.group(1) not in tried and hint.group(1) not in models:
                     models.insert(models.index(model) + 1, hint.group(1))
-                if use_search and e.code in (400, 429):   # ricerca non disponibile: si riprova senza
+                if use_search and e.code in (400, 429):   # ricerca non disponibile: si riprova senza per 24h
                     use_search = False
+                    search_ok = False
+                    db.set_meta("ai_search_blocked", time.time() + 24 * 3600)
                     continue
                 if e.code == 429:
                     blocked[model] = time.time() + 24 * 3600

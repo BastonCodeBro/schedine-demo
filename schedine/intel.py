@@ -17,10 +17,10 @@ from .ai_agent import gemini_json
 from .markets import market_probabilities
 
 EVERY = 4 * 3600
-MAX_MATCHES = 24
+MAX_MATCHES = 32
 BATCH = 8
 TOP_LEAGUES = {"700", "740", "730", "720", "710", "775", "776", "20296", "715", "725", "3907", "3911",
-               "770", "760", "630", "740"}
+               "770", "760", "630"}
 
 PROMPT = """Sei l'analista di notizie di una squadra di scommettitori (gioco DEMO con soldi virtuali).
 Per ogni partita qui sotto hai: probabilità attuali del mercato, movimento delle quote, forma,
@@ -73,7 +73,7 @@ def _describe(n, ev, info):
     return "\n".join(lines)
 
 
-def update(db, events, cfg=None):
+def update(db, events, cfg=None, priority_ids=None):
     """Aggiorna l'analisi se sono passate 4 ore. Restituisce {id_evento: analisi} per le partite aperte."""
     force = os.environ.get("AI_FORCE", "").lower() == "true"
     key = os.environ.get("GEMINI_API_KEY") or (cfg or {}).get("gemini_api_key", "")
@@ -81,15 +81,16 @@ def update(db, events, cfg=None):
         return load(db)
     now = datetime.utcnow()
     fresh = {r["event_id"] for r in db.q("SELECT event_id FROM intel WHERE at > ?", (time.time() - 6 * 3600,))}
+    prio = set(priority_ids or ())
     pool = []
     for ev in events:
         k = datetime.strptime(ev["kickoff"][:16], "%Y-%m-%dT%H:%M")
         if not now + timedelta(minutes=30) < k < now + timedelta(hours=30) or ev["id"] in fresh:
             continue
         books = len(set().union(*[set(b) for b in ev["odds"].get("1X2", {}).values()]) or [])
-        pool.append(((ev.get("league_key") in TOP_LEAGUES), books, -k.timestamp(), ev))
-    pool.sort(key=lambda x: x[:3], reverse=True)
-    chosen = [p[3] for p in pool[:MAX_MATCHES]]
+        pool.append(((ev["id"] in prio), (ev.get("league_key") in TOP_LEAGUES), books, -k.timestamp(), ev))
+    pool.sort(key=lambda x: x[:4], reverse=True)
+    chosen = [p[4] for p in pool[:MAX_MATCHES]]
     if not chosen:
         db.set_meta("intel_last", time.time())
         return load(db)

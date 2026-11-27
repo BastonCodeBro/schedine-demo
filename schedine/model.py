@@ -15,11 +15,18 @@ MIN_TEAM = 8        # partite minime per squadra
 
 
 def fit_league(rows, today=None):
+    ordered = sorted(rows, key=lambda r: r["day"])
+    season_start = None
+    for prev, cur in zip(ordered, ordered[1:]):
+        if (date.fromisoformat(cur["day"]) - date.fromisoformat(prev["day"])).days > 45:
+            season_start = cur["day"]
     today = today or date.today()
     data, games = [], defaultdict(float)
-    for r in rows:
+    for r in ordered:
         age = (today - date.fromisoformat(r["day"])).days
         w = 0.5 ** (max(age, 0) / HALF_LIFE)
+        if season_start and r["day"] < season_start:
+            w *= 0.5
         data.append((r["home_id"], r["away_id"], r["hg"], r["ag"], w))
         games[r["home_id"]] += 1
         games[r["away_id"]] += 1
@@ -47,6 +54,9 @@ def fit_league(rows, today=None):
         for t in teams:
             att[t] /= ga
             dfn[t] /= gd
+    for t in teams:
+        att[t] = max(0.35, min(2.8, att[t]))
+        dfn[t] = max(0.35, min(2.8, dfn[t]))
     return {"mu_h": mu_h, "mu_a": mu_a, "n": len(data),
             "teams": {t: (att[t], dfn[t]) for t in teams if games[t] >= MIN_TEAM}}
 

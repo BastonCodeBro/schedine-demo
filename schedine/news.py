@@ -16,6 +16,27 @@ from email.utils import parsedate_to_datetime
 
 UA = "Mozilla/5.0 (compatible; schedine-demo/2.0; hobby project)"
 
+NEWS_LOCALE = {
+    "Italia": ("it", "IT", "IT:it"),
+    "Spagna": ("es", "ES", "ES:es"),
+    "Argentina": ("es", "AR", "AR:es-419"),
+    "Messico": ("es", "MX", "MX:es-419"),
+    "Colombia": ("es", "CO", "CO:es-419"),
+    "Cile": ("es", "CL", "CL:es-419"),
+    "Uruguay": ("es", "UY", "UY:es-419"),
+    "Peru'": ("es", "PE", "PE:es-419"),
+    "Ecuador": ("es", "EC", "EC:es-419"),
+    "Germania": ("de", "DE", "DE:de"),
+    "Austria": ("de", "AT", "AT:de"),
+    "Svizzera": ("de", "CH", "CH:de"),
+    "Francia": ("fr", "FR", "FR:fr"),
+    "Belgio": ("fr", "BE", "BE:fr"),
+    "Portogallo": ("pt-PT", "PT", "PT:pt-150"),
+    "Brasile": ("pt-BR", "BR", "BR:pt-419"),
+    "Olanda": ("nl", "NL", "NL:nl"),
+    "Turchia": ("tr", "TR", "TR:tr"),
+}
+
 
 def _get(url, timeout=20):
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Encoding": "gzip"})
@@ -26,8 +47,9 @@ def _get(url, timeout=20):
         return raw.decode("utf-8", "replace")
 
 
-def google_news(query, lang="en", days=3, limit=8):
-    gl, ceid = ("IT", "IT:it") if lang == "it" else ("US", "US:en")
+def google_news(query, lang="en", gl=None, ceid=None, days=3, limit=8):
+    if gl is None or ceid is None:
+        gl, ceid = ("IT", "IT:it") if lang == "it" else ("US", "US:en")
     q = urllib.parse.quote(f"{query} when:{days}d")
     try:
         xml = _get(f"https://news.google.com/rss/search?q={q}&hl={lang}&gl={gl}&ceid={ceid}")
@@ -93,14 +115,18 @@ def espn_summary(espn_id):
 def gather(event):
     """Tutto quello che si sa di una partita, in forma di testo compatto."""
     home, away = event["home"], event["away"]
-    lang = "it" if event.get("country") == "Italia" else "en"
-    news = google_news(f"{home} {away}", lang)
+    hl, gl, ceid = NEWS_LOCALE.get(event.get("country"), ("en", "US", "US:en"))
+    news = google_news(f"{home} {away}", hl, gl, ceid)
     if len(news) < 4:
-        news += google_news(f"\"{home}\"", lang, days=2, limit=4) + google_news(f"\"{away}\"", lang, days=2, limit=4)
+        news += (google_news(f'"{home}"', hl, gl, ceid, days=2, limit=4)
+                 + google_news(f'"{away}"', hl, gl, ceid, days=2, limit=4))
+    if hl != "en" and len(news) < 5:
+        news += google_news(f"{home} {away}", "en", "US", "US:en", days=3, limit=4)
+    news = list(dict.fromkeys(news))
     time.sleep(0.4)
     posts = bluesky(f"{home} {away}")
     summ = espn_summary((event.get("extra") or {}).get("espn_id", ""))
     table = summ.get("classifica", [])
     pos = [r for r in table if home in r or away in r]
     return {"notizie": news[:12], "social": posts, "ultime5": summ.get("ultime5", {}),
-            "classifica": pos or table[:0], "notizie_espn": summ.get("notizie", [])}
+            "classifica": pos or [], "notizie_espn": summ.get("notizie", [])}

@@ -162,9 +162,10 @@ class Marco(Bot):
     daily_max = 15
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
-        if ctx.get("oa_age_h", 99) > 8:  # fotografia delle quote troppo vecchia: non si fida
+        age = ctx.get("oa_age_h", 99)
+        if age > 18:  # fotografia delle quote troppo vecchia: non si fida
             return []
-        out = _surebets(cands, bankroll, used, ctx["left"])
+        out = _surebets(cands, bankroll, used, ctx["left"]) if age <= 8 else []
         seen = set(used) | {legs[0].event["id"] for _, legs, _ in out}
         pool = []
         for c in cands:
@@ -174,9 +175,11 @@ class Marco(Bot):
             if not price or not 1.3 <= price <= 10:
                 continue
             d, item = news_adj(c, ctx)
+            if age > 8 and d < 0.015:
+                continue
             p = c.sharp + d
             ev = p * price - 1
-            if ev >= 0.025 and p >= 0.10:
+            if ev >= (0.035 if age > 8 else 0.025) and p >= 0.10:
                 pool.append((ev, p, d, item, price, book, c))
         pool.sort(key=lambda x: x[0], reverse=True)
         for ev, p, d, item, price, book, c in pool:
@@ -192,7 +195,7 @@ class Marco(Bot):
 
 class Giulia(Bot):
     id, name, nick = "favoriti", "Giulia", "la Prudente"
-    description = ("Singole sulle favorite (55-82%) solo se notizie e social sono a loro favore o neutri: scarta "
+    description = ("Singole sulle favorite (55-85%) solo se notizie e social sono a loro favore o neutri: scarta "
                    "le favorite con assenze o problemi. Sceglie il bookmaker che paga di più. "
                    "Puntata fissa 1,5% del saldo, max 4 al giorno.")
     daily_max = 4

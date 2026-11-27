@@ -68,6 +68,8 @@ select.btn { appearance: none; padding-right: 14px; }
 /* --- sezioni --- */
 h2 { font-size: 19px; letter-spacing: -.02em; margin: 34px 0 14px; display: flex; align-items: center; gap: 10px; }
 h2 small { font-size: 13px; color: var(--muted); font-weight: 500; }
+.sec-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 34px 0 14px; flex-wrap: wrap; }
+.sec-head h2 { margin: 0; }
 .card { background: var(--card); border-radius: var(--r-xl); box-shadow: var(--shadow); border: 1px solid var(--line); padding: 20px; }
 
 /* --- portafogli --- */
@@ -95,10 +97,42 @@ h2 small { font-size: 13px; color: var(--muted); font-weight: 500; }
 .player .more { margin-top: 12px; font-size: 13px; font-weight: 700; color: var(--c); display: inline-flex; gap: 6px; align-items: center; }
 
 /* --- grafico --- */
+.chart-box { position: relative; }
 .chart svg { width: 100%; height: 300px; display: block; }
+.chart-tip { position: absolute; top: 10px; pointer-events: none; z-index: 6; background: var(--card); border: 1px solid var(--line);
+             border-radius: var(--r-md); padding: 9px 12px; box-shadow: var(--shadow-lg); font-size: 12px; min-width: 168px;
+             font-variant-numeric: tabular-nums; }
+.chart-tip .th { font-weight: 700; color: var(--muted); font-size: 11px; margin-bottom: 4px; }
+.chart-tip .tr { display: flex; align-items: center; gap: 6px; padding: 1.5px 0; }
+.chart-tip .tr i { width: 8px; height: 8px; border-radius: 50%; background: var(--c); flex: none; }
+.chart-tip .tr b { margin-left: auto; }
 .legend { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-.legend span { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink2); padding: 4px 10px; border-radius: 999px; background: var(--chip); }
+.legend button { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink2); padding: 5px 11px;
+                 border-radius: 999px; background: var(--chip); border: 1px solid transparent; cursor: pointer;
+                 transition: opacity .15s, border-color .15s, background .15s; }
+.legend button:hover { border-color: var(--c); }
+.legend button.on { border-color: var(--c); background: color-mix(in srgb, var(--c) 14%, var(--card)); font-weight: 700; color: var(--ink); }
+.legend button.dim { opacity: .45; }
 .legend i { width: 10px; height: 10px; border-radius: 50%; background: var(--c); }
+
+/* --- radar notizie --- */
+.radar { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(310px, 100%), 1fr)); gap: 14px; }
+.radar[hidden], .sec-head[hidden] { display: none; }
+.rcard { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 16px;
+         box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 8px; }
+.rmeta { font-size: 11.5px; color: var(--muted); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.rmatch { font-weight: 800; font-size: 15px; line-height: 1.25; }
+.rimp { display: flex; flex-wrap: wrap; gap: 6px; }
+.rpill { font-size: 11.5px; font-weight: 700; padding: 2px 9px; border-radius: 999px; background: var(--chip); color: var(--ink2); }
+.rpill.pos { background: color-mix(in srgb, var(--won) 15%, transparent); color: var(--won); }
+.rpill.neg { background: color-mix(in srgb, var(--lost) 14%, transparent); color: var(--lost); }
+.rsint { font-size: 13px; color: var(--ink2); line-height: 1.45; }
+.rtags { margin: 0; padding-left: 16px; font-size: 12px; color: var(--muted); display: grid; gap: 3px; }
+.rbets { margin-top: auto; padding-top: 8px; border-top: 1px dashed var(--line); display: flex; flex-wrap: wrap; gap: 6px; }
+.rbet { border: 1px solid var(--line); background: color-mix(in srgb, var(--c) 10%, var(--card)); color: var(--ink);
+        border-radius: 999px; padding: 3px 10px; font-size: 11.5px; font-weight: 700; cursor: pointer;
+        display: inline-flex; align-items: center; gap: 5px; }
+.rbet i { width: 7px; height: 7px; border-radius: 50%; background: var(--c); }
 
 /* --- schedine --- */
 .cols { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 18px; align-items: start; }
@@ -106,6 +140,14 @@ h2 small { font-size: 13px; color: var(--muted); font-weight: 500; }
 .filters { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
 .seg { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 6px 12px; font-size: 13px; font-weight: 600; cursor: pointer; color: var(--muted); }
 .seg.on { background: var(--ink); color: var(--card); border-color: var(--ink); }
+.seg i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--c); margin-right: 6px; }
+.phase { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; padding: 1px 7px;
+         border-radius: 999px; background: var(--chip); color: var(--muted); white-space: nowrap; }
+.phase.live { background: color-mix(in srgb, var(--won) 16%, transparent); color: var(--won); }
+.phase.soon { background: color-mix(in srgb, var(--pend) 16%, transparent); color: var(--pend); }
+.clv { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px; font-variant-numeric: tabular-nums; background: var(--chip); color: var(--ink2); }
+.clv.pos { background: color-mix(in srgb, var(--won) 14%, transparent); color: var(--won); }
+.clv.neg { background: color-mix(in srgb, var(--lost) 14%, transparent); color: var(--lost); }
 .slip { border-radius: var(--r-lg); background: var(--card); border: 1px solid var(--line); border-top: 4px solid var(--c, var(--accent));
         box-shadow: var(--shadow); margin-bottom: 14px; overflow: hidden; transition: transform .15s ease, box-shadow .15s ease; }
 .slip:hover { box-shadow: var(--shadow-lg); }
@@ -128,7 +170,7 @@ h2 small { font-size: 13px; color: var(--muted); font-weight: 500; }
 .leg { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 14px; padding: 12px 0; align-items: center; }
 .leg + .leg { border-top: 1px dashed var(--line); }
 .leg-info { min-width: 0; }
-.leg-meta { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.leg-meta { font-size: 11.5px; color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
 .leg-match { font-size: 14.5px; font-weight: 700; line-height: 1.3; margin: 2px 0 6px; }
 .score-badge { display: inline-block; margin-left: 6px; font-size: 12px; font-weight: 800; padding: 1px 8px; border-radius: 999px; background: var(--chip); color: var(--ink); font-variant-numeric: tabular-nums; vertical-align: 1px; }
 .score-badge small { font-weight: 500; color: var(--muted); }
@@ -244,15 +286,25 @@ footer { color: var(--muted); font-size: 12.5px; text-align: center; padding: 40
   <h2>I portafogli <small>clicca per vedere lo storico</small></h2>
   <section class="players" id="players"></section>
 
-  <h2>Andamento</h2>
+  <h2>Andamento <small>clicca la legenda per mettere a fuoco</small></h2>
   <section class="card chart">
-    <svg id="chart" viewBox="0 0 1000 300" preserveAspectRatio="none"></svg>
+    <div class="chart-box" id="chartBox">
+      <svg id="chart" viewBox="0 0 1000 300" preserveAspectRatio="none"></svg>
+      <div class="chart-tip" id="chartTip" hidden></div>
+    </div>
     <div class="legend" id="legend"></div>
   </section>
+
+  <div class="sec-head" id="radarHead" hidden>
+    <h2>Radar notizie e social <small id="radarSub"></small></h2>
+    <button class="seg" id="radarToggle" hidden>Mostra tutte</button>
+  </div>
+  <section class="radar" id="radar" hidden></section>
 
   <div class="cols">
     <section>
       <h2>Ultime schedine</h2>
+      <div class="filters" id="feedBots" style="margin-bottom:8px"></div>
       <div class="filters" id="feedFilters"></div>
       <div id="feed"></div>
     </section>
@@ -289,13 +341,29 @@ const sgn = v => v > 0.004 ? "pos" : v < -0.004 ? "neg" : "zero";
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const ST = { won: "Vinta", lost: "Persa", pending: "In corso", void: "Rimborsata" };
 const $ = id => document.getElementById(id);
+const parseTS = k => {
+  if (!k) return NaN;
+  return new Date(/Z$/.test(k) ? k : k + "Z").getTime();
+};
 const when = k => {
   if (!k) return "";
-  const d = new Date(/Z$/.test(k) ? k : k + "Z");
+  const d = new Date(parseTS(k));
   if (isNaN(d)) return k;
   return d.toLocaleString("it-IT", { weekday: "short", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
 };
-let S = null, H = {}, STATIC = null, ALLSLIPS = [], feedFilter = "", drawerBot = null, drawerTab = "slips", drawerFilter = "", D = null;
+function phaseBadge(kickoff, status) {
+  if (status !== "pending" || !kickoff) return "";
+  const diff = (parseTS(kickoff) - Date.now()) / 60000;
+  if (isNaN(diff)) return "";
+  if (diff > 0 && diff <= 180) {
+    const lbl = diff >= 60 ? `${Math.floor(diff / 60)}h ${Math.round(diff % 60)}m` : `${Math.max(1, Math.round(diff))} min`;
+    return `<span class="phase soon">tra ${lbl}</span>`;
+  }
+  if (diff > -125 && diff <= 0) return `<span class="phase live">● In campo</span>`;
+  if (diff <= -125) return `<span class="phase">In attesa referto</span>`;
+  return "";
+}
+let S = null, H = {}, INTEL = [], STATIC = null, ALLSLIPS = [], feedBot = "", feedFilter = "", radarAll = false, chartFocus = null, drawerBot = null, drawerTab = "slips", drawerFilter = "", D = null;
 
 // Sul PC risponde il server (api/...); pubblicata su GitHub Pages legge i file statici in data/
 async function detect() {
@@ -317,14 +385,24 @@ async function api(path, body) {
 }
 
 /* ---------- grafici ---------- */
-function lineChart(series, { W = 1000, Hh = 300, pad = { l: 54, r: 14, t: 14, b: 22 }, start = null, focus = null } = {}) {
-  const list = series.filter(s => s.pts.length);
-  if (!list.length) return "";
-  let lo = Infinity, hi = -Infinity, n = 0;
-  list.forEach(s => { n = Math.max(n, s.pts.length); s.pts.forEach(v => { lo = Math.min(lo, v); hi = Math.max(hi, v); }); });
+function drawChart(svg, box, tip, series, { W = 1000, Hh = 300, pad = { l: 54, r: 16, t: 14, b: 28 }, start = null, focus = null } = {}) {
+  const list = series.map(s => ({
+    ...s,
+    items: (s.pts || []).map((p, i) => Array.isArray(p) ? { t: parseTS(p[0]), ts: p[0], v: p[1], i } : { t: NaN, ts: "", v: p, i }),
+  })).filter(s => s.items.length);
+  if (!list.length) { svg.innerHTML = ""; return; }
+  let lo = Infinity, hi = -Infinity, maxN = 0, tMin = Infinity, tMax = -Infinity;
+  list.forEach(s => {
+    maxN = Math.max(maxN, s.items.length);
+    s.items.forEach(p => {
+      lo = Math.min(lo, p.v); hi = Math.max(hi, p.v);
+      if (!isNaN(p.t)) { tMin = Math.min(tMin, p.t); tMax = Math.max(tMax, p.t); }
+    });
+  });
   if (start != null) { lo = Math.min(lo, start); hi = Math.max(hi, start); }
   const span = (hi - lo) || 40; lo -= span * .12; hi += span * .12;
-  const x = i => pad.l + (W - pad.l - pad.r) * (n > 1 ? i / (n - 1) : .5);
+  const useTime = isFinite(tMin) && isFinite(tMax) && tMax > tMin;
+  const xPos = (p, off) => pad.l + (W - pad.l - pad.r) * (useTime && !isNaN(p.t) ? (p.t - tMin) / (tMax - tMin) : (maxN > 1 ? (p.i + off) / (maxN - 1) : .5));
   const y = v => pad.t + (Hh - pad.t - pad.b) * (1 - (v - lo) / (hi - lo));
   const css = getComputedStyle(document.body), line = css.getPropertyValue("--line"), muted = css.getPropertyValue("--muted");
   let out = `<defs>${list.map(s => `<linearGradient id="g${s.id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${s.c}" stop-opacity=".22"/><stop offset="1" stop-color="${s.c}" stop-opacity="0"/></linearGradient>`).join("")}</defs>`;
@@ -333,16 +411,56 @@ function lineChart(series, { W = 1000, Hh = 300, pad = { l: 54, r: 14, t: 14, b:
     out += `<line x1="${pad.l}" x2="${W - pad.r}" y1="${y(v)}" y2="${y(v)}" stroke="${line}" stroke-dasharray="3 5" vector-effect="non-scaling-stroke"/>
             <text x="${pad.l - 10}" y="${y(v) + 4}" text-anchor="end" font-size="12" fill="${muted}">${Math.round(v)}</text>`;
   }
+  if (useTime) {
+    const multiDay = (tMax - tMin) > 36 * 3600 * 1000;
+    for (let k = 0; k <= 4; k++) {
+      const t = tMin + (tMax - tMin) * k / 4;
+      const px = pad.l + (W - pad.l - pad.r) * (k / 4);
+      const d = new Date(t);
+      const lbl = multiDay ? d.toLocaleDateString("it-IT", { day: "2-digit", month: "short" })
+                           : d.toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
+      const anc = k === 0 ? "start" : k === 4 ? "end" : "middle";
+      out += `<text x="${px.toFixed(1)}" y="${Hh - 6}" text-anchor="${anc}" font-size="11.5" fill="${muted}">${lbl}</text>`;
+    }
+  }
   if (start != null) out += `<line x1="${pad.l}" x2="${W - pad.r}" y1="${y(start)}" y2="${y(start)}" stroke="${muted}" stroke-opacity=".6" vector-effect="non-scaling-stroke"/>`;
+  const mapped = [];
   list.forEach(s => {
-    const off = n - s.pts.length;
-    const pts = s.pts.map((v, i) => [x(i + off), y(v)]);
-    const d = pts.map(([a, b], i) => `${i ? "L" : "M"}${a.toFixed(1)},${b.toFixed(1)}`).join("");
+    const off = maxN - s.items.length;
+    const pts = s.items.map(p => ({ x: xPos(p, off), y: y(p.v), v: p.v, t: p.t, ts: p.ts }));
+    mapped.push({ id: s.id, name: s.name || s.id, c: s.c, pts });
+    const d = pts.map((p, i) => `${i ? "L" : "M"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join("");
     const dim = focus && focus !== s.id;
-    if (list.length === 1) out += `<path d="${d}L${pts[pts.length - 1][0]},${Hh - pad.b}L${pts[0][0]},${Hh - pad.b}Z" fill="url(#g${s.id})"/>`;
-    out += `<path d="${d}" fill="none" stroke="${s.c}" stroke-width="${dim ? 1.4 : 2.6}" opacity="${dim ? .35 : 1}" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+    if (list.length === 1) out += `<path d="${d}L${pts[pts.length - 1].x},${Hh - pad.b}L${pts[0].x},${Hh - pad.b}Z" fill="url(#g${s.id})"/>`;
+    out += `<path d="${d}" fill="none" stroke="${s.c}" stroke-width="${dim ? 1.4 : 2.6}" opacity="${dim ? .3 : 1}" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
   });
-  return out;
+  out += `<line class="xhair" x1="0" x2="0" y1="${pad.t}" y2="${Hh - pad.b}" stroke="${muted}" stroke-dasharray="3 3" stroke-opacity=".8" vector-effect="non-scaling-stroke" style="display:none"/>`;
+  svg.innerHTML = out;
+  if (!box || !tip) return;
+  const xhair = svg.querySelector(".xhair");
+  const show = clientX => {
+    const rect = svg.getBoundingClientRect();
+    if (!rect.width) return;
+    const sx = Math.max(pad.l, Math.min(W - pad.r, (clientX - rect.left) / rect.width * W));
+    const picks = mapped.map(s => {
+      let best = s.pts[0], dist = Infinity;
+      s.pts.forEach(p => { const d = Math.abs(p.x - sx); if (d < dist) { dist = d; best = p; } });
+      return { id: s.id, name: s.name, c: s.c, ...best };
+    }).sort((a, b) => b.v - a.v);
+    if (!picks.length) return;
+    const cx = picks[0].x;
+    xhair.setAttribute("x1", cx.toFixed(1)); xhair.setAttribute("x2", cx.toFixed(1)); xhair.style.display = "";
+    const head = picks[0].ts ? when(picks[0].ts) : "";
+    tip.innerHTML = (head ? `<div class="th">${esc(head)}</div>` : "")
+      + picks.map(p => `<div class="tr" style="--c:${p.c}"><i></i><span>${esc(p.name)}</span><b>${eur(p.v)}</b></div>`).join("");
+    tip.hidden = false;
+    const leftPct = (cx / W) * 100;
+    if (leftPct > 60) { tip.style.left = "auto"; tip.style.right = (100 - leftPct + 2).toFixed(1) + "%"; }
+    else { tip.style.right = "auto"; tip.style.left = (leftPct + 2).toFixed(1) + "%"; }
+  };
+  box.onmousemove = e => show(e.clientX);
+  box.ontouchmove = e => { if (e.touches[0]) show(e.touches[0].clientX); };
+  box.onmouseleave = () => { xhair.style.display = "none"; tip.hidden = true; };
 }
 function spark(pts, c, start) {
   if (!pts || pts.length < 2) pts = [start, start];
@@ -393,13 +511,16 @@ function renderState(s) {
       <div class="eq">${eur(b.equity)}</div>
       <span class="pill ${sgn(b.profit)}">${b.profit > 0 ? "▲" : b.profit < 0 ? "▼" : "•"} ${eur(b.profit)} · ROI ${pct(b.roi)}</span>
       <div style="color:var(--muted)">${spark(pts, c, b.start_bankroll)}</div>
-      <div class="chips"><span class="chip">${b.n} schedine</span><span class="chip">${done ? Math.round(100 * b.won / done) : 0}% vinte</span><span class="chip">${b.pending} in corso</span></div>
+      <div class="chips"><span class="chip">${b.n} schedine</span><span class="chip">${done ? Math.round(100 * b.won / done) : 0}% vinte</span><span class="chip">${b.pending} in corso</span>${b.clv != null ? `<span class="chip clv ${sgn(b.clv)}">CLV ${pct(b.clv)}</span>` : ""}</div>
       <div class="more">Vedi lo storico →</div></article>`;
   }).join("");
   document.querySelectorAll(".player").forEach(el => {
     el.onclick = () => openDrawer(el.dataset.id);
     el.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openDrawer(el.dataset.id); } };
   });
+  $("feedBots").innerHTML = [["", "Tutti", ""], ...s.bots.map(b => [b.id, b.name, col(b.id)])]
+    .map(([v, l, c]) => `<button class="seg ${feedBot === v ? "on" : ""}" data-b="${v}" style="--c:${c || "var(--muted)"}">${c ? "<i></i>" : ""}${esc(l)}</button>`).join("");
+  document.querySelectorAll("#feedBots .seg").forEach(b => b.onclick = () => { feedBot = b.dataset.b; renderState(S); loadFeed(); });
   $("feedFilters").innerHTML = [["", "Tutte"], ["pending", "In corso"], ["won", "Vinte"], ["lost", "Perse"]]
     .map(([v, l]) => `<button class="seg ${feedFilter === v ? "on" : ""}" data-v="${v}">${l}</button>`).join("");
   document.querySelectorAll("#feedFilters .seg").forEach(b => b.onclick = () => { feedFilter = b.dataset.v; renderState(S); loadFeed(); });
@@ -407,22 +528,61 @@ function renderState(s) {
 
 function renderChart(h) {
   const bots = S ? S.bots : [];
-  $("chart").innerHTML = lineChart(bots.map(b => ({ id: b.id, c: col(b.id), pts: (h[b.id] || []).map(p => p[1]) })),
-                                   { start: bots[0]?.start_bankroll });
-  $("legend").innerHTML = bots.map(b => `<span style="--c:${col(b.id)}"><i></i>${esc(b.name)} · ${eur(b.equity)}</span>`).join("");
+  drawChart($("chart"), $("chartBox"), $("chartTip"),
+            bots.map(b => ({ id: b.id, name: b.name, c: col(b.id), pts: h[b.id] || [] })),
+            { start: bots[0]?.start_bankroll, focus: chartFocus });
+  $("legend").innerHTML = bots.map(b => {
+    const on = chartFocus === b.id, dim = chartFocus && !on;
+    return `<button type="button" class="${on ? "on" : dim ? "dim" : ""}" data-id="${b.id}" style="--c:${col(b.id)}"><i></i>${esc(b.name)} · ${eur(b.equity)}</button>`;
+  }).join("");
+  $("legend").querySelectorAll("button").forEach(btn => btn.onclick = () => {
+    chartFocus = chartFocus === btn.dataset.id ? null : btn.dataset.id;
+    renderChart(H);
+  });
 }
+
+function renderRadar() {
+  const has = INTEL && INTEL.length > 0;
+  $("radarHead").hidden = !has;
+  $("radar").hidden = !has;
+  if (!has) return;
+  $("radarSub").textContent = `${INTEL.length} partite analizzate da Gemini 4`;
+  $("radarToggle").hidden = INTEL.length <= 6;
+  $("radarToggle").textContent = radarAll ? "Mostra meno" : `Mostra tutte (${INTEL.length})`;
+  const rows = radarAll ? INTEL : INTEL.slice(0, 6);
+  $("radar").innerHTML = rows.map(r => {
+    const ic = r.impatto_casa || 0, ig = r.impatto_gol || 0;
+    const imps = [];
+    if (Math.abs(ic) >= 0.5) imps.push(`<span class="rpill ${ic > 0 ? "pos" : "neg"}">${esc(ic > 0 ? r.home : r.away)} +${Math.abs(ic).toFixed(0)}%</span>`);
+    if (Math.abs(ig) >= 0.05) imps.push(`<span class="rpill ${ig > 0 ? "pos" : "neg"}">Gol ${ig > 0 ? "+" : ""}${ig.toFixed(2).replace(".", ",")}</span>`);
+    imps.push(`<span class="rpill">Fiducia ${Math.round((r.fiducia || 0) * 100)}%</span>`);
+    if (r.fonti) imps.push(`<span class="rpill">${r.fonti} fonti</span>`);
+    const tags = (r.notizie_chiave || []).slice(0, 3);
+    return `<article class="rcard">
+      <div class="rmeta"><span>${esc(r.country)} · ${esc(r.league)} · ${esc(when(r.kickoff))}</span>${phaseBadge(r.kickoff, "pending")}</div>
+      <div class="rmatch">${esc(r.home)} – ${esc(r.away)}</div>
+      <div class="rimp">${imps.join("")}</div>
+      ${r.sintesi ? `<div class="rsint">${esc(r.sintesi)}</div>` : ""}
+      ${tags.length ? `<ul class="rtags">${tags.map(t => `<li>${esc(t)}</li>`).join("")}</ul>` : ""}
+      ${r.bets && r.bets.length ? `<div class="rbets">${r.bets.map(b => `<button class="rbet" type="button" data-bot="${b.bot_id}" style="--c:${col(b.bot_id)}"><i></i>${esc(b.bot_name)} · ${esc(b.selection)} @ ${odd(b.odds)}</button>`).join("")}</div>` : ""}
+    </article>`;
+  }).join("");
+  $("radar").querySelectorAll(".rbet").forEach(btn => btn.onclick = () => openDrawer(btn.dataset.bot));
+}
+$("radarToggle").onclick = () => { radarAll = !radarAll; renderRadar(); };
 
 function slipHTML(s, compact) {
   const noteTxt = s.note || "";
   const legs = s.legs.map(l => {
     const sc = l.score ? `<span class="score-badge">${l.score.h}–${l.score.a}${l.score.hth != null ? ` <small>(pt ${l.score.hth}–${l.score.hta})</small>` : ""}</span>` : "";
     const book = l.estimated ? `<span class="est">stima</span>` : esc(l.bookmaker);
+    const clv = l.clv != null ? `<span class="clv ${sgn(l.clv)}">CLV ${pct(l.clv)}</span>` : "";
     const showNews = l.news && !noteTxt.includes(l.news.slice(0, 40));
     return `<div class="leg">
       <div class="leg-info">
-        <div class="leg-meta">${esc(l.country)} · ${esc(l.league)} · ${esc(when(l.kickoff))}</div>
+        <div class="leg-meta"><span>${esc(l.country)} · ${esc(l.league)} · ${esc(when(l.kickoff))}</span>${phaseBadge(l.kickoff, l.status)}</div>
         <div class="leg-match"><span class="dot ${l.status}"></span><span>${esc(l.home)} – ${esc(l.away)}</span>${sc}</div>
-        <div class="leg-pick"><span>${esc(l.market_label)}</span><span class="pick">${esc(l.selection)}</span><span>${book} · ${Math.round(l.prob * 100)}%</span></div>
+        <div class="leg-pick"><span>${esc(l.market_label)}</span><span class="pick">${esc(l.selection)}</span><span>${book} · ${Math.round(l.prob * 100)}%</span>${clv}</div>
       </div>
       <div class="leg-odd"><span class="olbl">Quota</span><span class="oval">${odd(l.odds)}</span></div>
       ${showNews ? `<div class="leg-news">📰 ${esc(l.news)}</div>` : ""}
@@ -454,8 +614,8 @@ function slipHTML(s, compact) {
   </article>`;
 }
 async function loadFeed() {
-  let rows = STATIC ? ALLSLIPS : await api("api/slips?" + new URLSearchParams({ status: feedFilter, limit: 40 }));
-  if (STATIC) rows = rows.filter(s => !feedFilter || s.status === feedFilter).slice(0, 40);
+  let rows = STATIC ? ALLSLIPS : await api("api/slips?" + new URLSearchParams({ bot: feedBot, status: feedFilter, limit: 40 }));
+  if (STATIC) rows = rows.filter(s => (!feedBot || s.bot_id === feedBot) && (!feedFilter || s.status === feedFilter)).slice(0, 40);
   $("feed").innerHTML = rows.length ? rows.map(s => slipHTML(s)).join("") : `<div class="card empty">Nessuna schedina qui.</div>`;
 }
 function renderMarkets(rows) {
@@ -494,7 +654,8 @@ function renderDrawer(d) {
   $("close").onclick = closeDrawer;
   const streak = d.streak && d.streak.n ? `${d.streak.n} ${d.streak.kind === "won" ? (d.streak.n > 1 ? "vinte" : "vinta") : (d.streak.n > 1 ? "perse" : "persa")} di fila` : "—";
   const kp = [["Saldo", eur(b.equity)], ["Profitto", `<span class="${b.profit > 0 ? "pos" : b.profit < 0 ? "neg" : ""}">${eur(b.profit)}</span>`],
-              ["ROI", pct(b.roi)], ["Schedine vinte", `${done ? Math.round(100 * b.won / done) : 0}%`], ["Schedine", b.n],
+              ["ROI", pct(b.roi)], ["CLV medio", b.clv != null ? `<span class="${sgn(b.clv)}">${pct(b.clv)}</span>` : "—"],
+              ["Schedine vinte", `${done ? Math.round(100 * b.won / done) : 0}%`], ["Schedine", b.n],
               ["In gioco", eur(b.at_risk)], ["Quota media", d.avg_odds ? d.avg_odds.toLocaleString("it-IT") : "—"],
               ["Vincita più alta", eur(b.best)], ["Serie", streak]];
   const days = d.daily.slice(0, 30);
@@ -512,7 +673,7 @@ function renderDrawer(d) {
   $("db").innerHTML = `
     <div class="dkpis">${kp.map(([k, v]) => `<div class="kpi"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("")}</div>
     <div class="card" style="padding:16px 16px 10px"><h3 style="margin:0 0 6px; font-size:15px">Saldo nel tempo</h3>
-      <svg viewBox="0 0 1000 240" preserveAspectRatio="none" style="width:100%;height:200px;display:block">${lineChart([{ id: "d" + b.id, c, pts: d.equity.map(p => p[1]) }], { Hh: 240, start: b.start_bankroll })}</svg></div>
+      <div class="chart-box" id="dChartBox"><svg id="dChart" viewBox="0 0 1000 240" preserveAspectRatio="none" style="width:100%;height:200px;display:block"></svg><div class="chart-tip" id="dChartTip" hidden></div></div></div>
     <div class="card" style="padding:16px"><h3 style="margin:0 0 10px; font-size:15px">Giorno per giorno</h3><div class="bars">${bars}</div></div>
     <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap">
       <div class="tabs"><button data-t="slips" class="${drawerTab === "slips" ? "on" : ""}">Schedine (${d.slips.length})</button><button data-t="markets" class="${drawerTab === "markets" ? "on" : ""}">Per mercato</button></div>
@@ -520,6 +681,9 @@ function renderDrawer(d) {
         .map(([v, l]) => `<button class="seg ${drawerFilter === v ? "on" : ""}" data-f="${v}">${l}</button>`).join("")}</div>` : ""}
     </div>
     <div>${drawerTab === "slips" ? (rows.length ? rows.map(s => slipHTML(s, true)).join("") : `<div class="card empty">Nessuna schedina.</div>`) : `<div class="card">${mk}</div>`}</div>`;
+  drawChart($("dChart"), $("dChartBox"), $("dChartTip"),
+            [{ id: "d" + b.id, name: b.name, c, pts: d.equity || [] }],
+            { Hh: 240, start: b.start_bankroll });
   $("db").querySelectorAll(".tabs button").forEach(x => x.onclick = () => { drawerTab = x.dataset.t; renderDrawer(D); });
   $("db").querySelectorAll("[data-f]").forEach(x => x.onclick = () => { drawerFilter = x.dataset.f; renderDrawer(D); });
 }
@@ -532,8 +696,12 @@ async function refresh(full) {
     if (STATIC === null) await detect();
     const st = await api("api/state");
     if (full) {
-      const [h, m, l] = await Promise.all([api("api/history"), api("api/markets"), api("api/leagues")]);
-      H = h; renderState(st); renderChart(h); renderMarkets(m); renderLeagues(l);
+      const [h, m, l, intel] = await Promise.all([
+        api("api/history"), api("api/markets"), api("api/leagues"),
+        api("api/intel").catch(() => []),
+      ]);
+      H = h; INTEL = Array.isArray(intel) ? intel : [];
+      renderState(st); renderChart(h); renderRadar(); renderMarkets(m); renderLeagues(l);
       if (STATIC) ALLSLIPS = await api("api/slips");
       await loadFeed();
     } else renderState(st);

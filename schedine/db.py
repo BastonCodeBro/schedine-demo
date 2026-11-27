@@ -51,6 +51,11 @@ class DB:
         bcols = {r[1] for r in self.conn.execute("PRAGMA table_info(bots)")}
         if "nick" not in bcols:
             self.conn.execute("ALTER TABLE bots ADD COLUMN nick TEXT")
+        lcols = {r[1] for r in self.conn.execute("PRAGMA table_info(legs)")}
+        if "close_odds" not in lcols:
+            self.conn.execute("ALTER TABLE legs ADD COLUMN close_odds REAL")
+        if "close_prob" not in lcols:
+            self.conn.execute("ALTER TABLE legs ADD COLUMN close_prob REAL")
         self.conn.commit()
 
     # --- helpers -------------------------------------------------------

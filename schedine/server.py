@@ -31,7 +31,8 @@ def make_handler(engine):
                     with open(os.path.join(STATIC, "index.html"), "rb") as f:
                         return self._send(200, f.read(), "text/html; charset=utf-8")
                 routes = {"/api/state": api.state, "/api/history": api.history,
-                          "/api/markets": api.markets, "/api/leagues": api.leagues}
+                          "/api/markets": api.markets, "/api/leagues": api.leagues,
+                          "/api/intel": api.intel_feed}
                 if u.path in routes:
                     return self._send(200, routes[u.path](engine))
                 if u.path == "/api/bot":

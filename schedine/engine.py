@@ -5,6 +5,7 @@ import random
 import threading
 import time
 import traceback
+from datetime import datetime, timedelta
 
 from .db import DB
 from .markets import settle_leg
@@ -61,6 +62,7 @@ class Engine:
         with self.lock:
             changed = False
             if self.provider.prepare():
+                self._update_closing_lines()
                 changed |= self._place_bets()
             self.provider.resolve()
             changed |= self._settle()
@@ -76,7 +78,7 @@ class Engine:
         cands = build_candidates(events)
         now = self._now()
         placed = False
-        shared = self._shared_context(events)
+        shared = self._shared_context(events, cands)
         for bot in ALL_BOTS:
             row = self.db.one("SELECT bankroll FROM bots WHERE id=?", (bot.id,))
             bankroll = row["bankroll"]
@@ -122,7 +124,39 @@ class Engine:
                     used.add(c.event["id"])
         return placed
 
-    def _shared_context(self, events):
+    def _update_closing_lines(self):
+        """Aggiorna quote e probabilita' piu' recenti sulle giocate aperte prima del fischio d'inizio (CLV)."""
+        if self.provider.name != "real":
+            return
+        rows = self.db.q(
+            """SELECT l.id, l.event_id, l.market, l.selection FROM legs l
+               JOIN events e ON e.id=l.event_id
+               WHERE l.status='pending' AND e.status='open'""")
+        if not rows:
+            return
+        wanted = {r["event_id"] for r in rows}
+        now = self.provider.now()
+        events = []
+        for ev in self.db.open_events():
+            if ev["id"] not in wanted:
+                continue
+            k = datetime.strptime(ev["kickoff"][:16], "%Y-%m-%dT%H:%M")
+            if k >= now - timedelta(minutes=10):
+                events.append(ev)
+        if not events:
+            return
+        lookup = {(c.event["id"], c.market, c.sel): c for c in build_candidates(events)}
+        updates = []
+        for r in rows:
+            c = lookup.get((r["event_id"], r["market"], r["selection"]))
+            if c:
+                updates.append((round(c.odds, 2), round(c.sharp or c.prob, 4), r["id"]))
+        if updates:
+            with self.db.lock:
+                self.db.conn.executemany("UPDATE legs SET close_odds=?, close_prob=? WHERE id=?", updates)
+                self.db.conn.commit()
+
+    def _shared_context(self, events, cands=None):
         """Informazioni comuni a tutti i portafogli: modello statistico, notizie, eta' delle quote."""
         ctx = {"db": self.db, "cfg": self.cfg, "ratings": None, "intel": {}, "oa_age_h": 0.0, "news_cache": {}}
         if self.provider.name != "real":
@@ -135,9 +169,31 @@ class Engine:
             print(f"[modello] campionati con abbastanza dati: {len(ctx['ratings'].leagues)}")
         except Exception as e:
             print(f"[modello] non disponibile: {type(e).__name__}: {e}")
+        priority_ids = set()
+        if cands:
+            from .markets import market_probabilities
+            mcache = {}
+            for c in cands:
+                eid = c.event["id"]
+                if eid in priority_ids:
+                    continue
+                if c.sharp:
+                    priority_ids.add(eid)
+                    continue
+                mp_ref = c.sharp or c.prob
+                if c.real and c.market in ("1X2", "DNB") and 0.55 <= mp_ref <= 0.85:
+                    priority_ids.add(eid)
+                    continue
+                if ctx["ratings"] and c.real and 1.4 <= c.odds <= 6:
+                    if eid not in mcache:
+                        lam = ctx["ratings"].predict(c.event)
+                        mcache[eid] = market_probabilities(*lam) if lam else None
+                    mp = mcache[eid] and mcache[eid].get(c.market, {}).get(c.sel)
+                    if mp is not None and abs(mp - mp_ref) >= 0.035:
+                        priority_ids.add(eid)
         try:
             from . import intel
-            ctx["intel"] = intel.update(self.db, self.db.open_events(), self.cfg)
+            ctx["intel"] = intel.update(self.db, self.db.open_events(), self.cfg, priority_ids=priority_ids)
         except Exception as e:
             traceback.print_exc()
             print(f"[intel] non disponibile: {type(e).__name__}: {e}")
