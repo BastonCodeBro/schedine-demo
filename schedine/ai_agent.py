@@ -92,7 +92,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420):
             try:
                 resp = _post(f"{API}/models/{model}:generateContent", key, body)
                 parts = resp["candidates"][0]["content"]["parts"]
-                text = "".join(p.get("text", "") for p in parts)
+                text = "".join(p.get("text", "") for p in parts if not p.get("thought")) or "".join(p.get("text", "") for p in parts)
                 data = json.loads(text[text.find("{"): text.rfind("}") + 1])
                 break
             except urllib.error.HTTPError as e:

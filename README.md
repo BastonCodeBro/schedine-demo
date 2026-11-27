@@ -12,7 +12,8 @@ a siti di scommesse. Tutto gratuito.
 | Partite e risultati di ~220 competizioni (campionati di tutti i continenti, coppe, nazionali) | API pubblica ESPN | No |
 | Quote reali 1X2, Under/Over, handicap | DraftKings (tramite ESPN) | No |
 | Quote di molti bookmaker europei (Serie A, Premier, LaLiga, Bundesliga, Ligue 1, Champions) | [The Odds API](https://the-odds-api.com), piano gratuito | Sì, facoltativa |
-| Agente IA | [Google Gemini](https://aistudio.google.com/apikey), piano gratuito | Sì, facoltativa |
+| Notizie e social (titoli, post, ultime 5 gare, classifica) | Google News RSS, Bluesky API, riepilogo ESPN | No |
+| Analisi notizie e agente IA | [Google Gemini](https://aistudio.google.com/apikey), piano gratuito | Sì, facoltativa |
 
 **Mercati**: oltre a quelli quotati dai bookmaker, il programma calcola le quote di tutti gli altri
 mercati (doppia chance, Draw No Bet, Under/Over da 0.5 a 6.5, Goal/No Goal, Pari/Dispari, gol
@@ -27,11 +28,11 @@ L'API di ESPN è pubblica ma non documentata ufficialmente: se un giorno cambia,
 
 | Portafoglio | Strategia |
 |---|---|
-| **Value Hunter** | Singole solo su quote reali che superano di almeno il 3% la quota "giusta" (media dei bookmaker senza margine). Puntata: 1/4 di Kelly, max 2% del saldo. Ha bisogno della chiave The Odds API: con un solo bookmaker non c'è nulla da confrontare. |
-| **Multipla Favoriti** | Multiple da 4 esiti molto probabili (≥ 72%, quote 1.15-1.50). Max 2 al giorno. |
-| **Goal Hunter** | Multiple da 3 su Over 2.5, Goal o Multigol 2-4. Max 3 al giorno. |
-| **Agente IA (Gemini)** | L'IA riceve le partite del giorno con quote e probabilità, compone le schedine e spiega il perché. Ogni 4 ore, max 4 schedine al giorno. |
-| **Tutti i Mercati** | Schedine casuali su qualsiasi mercato e campionato: il termine di paragone. |
+| **Marco** (*lo Sharp*) | Parte dal prezzo "giusto" dei bookmaker più precisi (Pinnacle ed exchange), lo corregge con le notizie e scommette solo se un altro bookmaker paga almeno il 2,5% in più. Prende anche le surebet. Singole, 1/4 di Kelly (max 2% del saldo). |
+| **Giulia** (*la Prudente*) | Singole sulle favorite (55-85%) solo se notizie e social sono a loro favore o neutri: scarta quelle con assenze o problemi. Sceglie la quota migliore disponibile. Puntata fissa 1,5% del saldo, max 4 al giorno. |
+| **Luca** (*il Matematico*) | Modello statistico (Poisson pesato su 8 mesi di risultati reali) corretto con le notizie. Scommette quando il modello vede 4-15 punti di scarto rispetto al mercato e il valore supera il 3%. Singole, 1/8 di Kelly (max 1,5%). |
+| **Sofia** (*l'Analista IA*) | Google Gemini 4 (piano gratuito, con ricerca Google) legge notizie, social, forma, classifica, modello di Luca e i propri errori passati, poi compone 0-3 schedine e spiega il perché. Ogni 4 ore, max 4 schedine al giorno. |
+| **Andrea** (*il Segugio*) | Segue notizie e movimento delle quote: quando una notizia importante non è ancora prezzata o il mercato si muove nella stessa direzione, anticipa il mercato. Singole, puntata 1-2% in base alla fiducia. |
 
 ## Nel cloud (PC spento)
 
@@ -72,8 +73,11 @@ cloud_run.py                  un giro completo (usato da GitHub Actions)
 run.py                        versione locale con dashboard
 schedine/engine.py            ciclo: partite -> portafogli giocano -> refertazione
 schedine/markets.py           mercati, modello di Poisson, refertazione
-schedine/strategies.py        i 5 portafogli
-schedine/ai_agent.py          agente IA (Gemini)
+schedine/strategies.py        i 5 portafogli (Marco, Giulia, Luca, Sofia, Andrea)
+schedine/intel.py             analisi condivisa di notizie e social (Gemini 4)
+schedine/news.py              raccolta notizie e social (Google News, Bluesky, ESPN)
+schedine/model.py             modello statistico di Luca (Poisson su 8 mesi)
+schedine/ai_agent.py          client Gemini 4 e agente IA Sofia
 schedine/providers/espn.py    partite, quote e risultati reali
 schedine/providers/oddsapi.py quote multi-bookmaker (facoltativo)
 schedine/providers/sim.py     mondo simulato
