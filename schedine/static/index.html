@@ -129,8 +129,8 @@ h2 small { font-size: 13px; color: var(--muted); font-weight: 500; }
 .leg + .leg { border-top: 1px dashed var(--line); }
 .leg-info { min-width: 0; }
 .leg-meta { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.leg-match { font-size: 14.5px; font-weight: 700; line-height: 1.3; margin: 2px 0 6px; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; }
-.score-badge { font-size: 12px; font-weight: 800; padding: 1px 8px; border-radius: 999px; background: var(--chip); color: var(--ink); font-variant-numeric: tabular-nums; }
+.leg-match { font-size: 14.5px; font-weight: 700; line-height: 1.3; margin: 2px 0 6px; }
+.score-badge { display: inline-block; margin-left: 6px; font-size: 12px; font-weight: 800; padding: 1px 8px; border-radius: 999px; background: var(--chip); color: var(--ink); font-variant-numeric: tabular-nums; vertical-align: 1px; }
 .score-badge small { font-weight: 500; color: var(--muted); }
 .leg-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink2); }
 .pick { font-weight: 800; padding: 2px 9px; border-radius: 999px; background: color-mix(in srgb, var(--c, var(--accent)) 15%, var(--chip)); color: var(--ink); }
@@ -153,7 +153,7 @@ h2 small { font-size: 13px; color: var(--muted); font-weight: 500; }
 .slip-ft .fv.neg { color: var(--lost); }
 .slip-note { padding: 10px 16px 12px; border-top: 1px solid var(--line); font-size: 12.5px; line-height: 1.45; color: var(--ink2);
              display: flex; gap: 8px; align-items: flex-start; background: color-mix(in srgb, var(--chip) 22%, var(--card)); }
-.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 2px; flex: none; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
 .dot.won { background: var(--won); } .dot.lost { background: var(--lost); } .dot.pending { background: var(--pend); } .dot.void { background: var(--void); }
 .est { font-size: 10.5px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
 .empty { color: var(--muted); padding: 28px 0; text-align: center; }
