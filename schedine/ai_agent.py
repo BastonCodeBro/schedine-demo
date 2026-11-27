@@ -42,10 +42,17 @@ def _candidate_models(key, wanted, last_ok, hinted=()):
     names = [m["name"].split("/")[-1] for m in models
              if "generateContent" in m.get("supportedGenerationMethods", [])]
     print("[ia] modelli disponibili:", ", ".join(sorted(n for n in names if n.startswith("gemini"))))
+    top = max((_version(n) for n in names), default=(0, 0))
+    for m in models:
+        n = m["name"].split("/")[-1]
+        if _version(n) == top:
+            print(f"[ia]   {n}: {m.get('displayName', '')} - {(m.get('description') or '')[:160]}")
     bad = ("image", "tts", "live", "audio", "embedding", "computer", "robotics", "thinking", "omni")
     ok = [n for n in names if not any(b in n for b in bad)]
     tier = lambda n: 1 if "-pro" in n else 0
-    core = sorted([n for n in ok if re.fullmatch(r"gemini-\d+(\.\d+)?-(pro|flash)(-preview.*|-\d+|-latest)?", n)],
+    # tutti i "gemini-<versione>-<nome>" (pro, flash, ma anche i nomi in codice come gemini-4-neon)
+    core = sorted([n for n in ok if re.fullmatch(r"gemini-\d+(\.\d+)?-[a-z]+(-preview.*|-\d+|-latest)?", n)
+                   and "lite" not in n and "transcribe" not in n],
                   key=lambda n: (_version(n), tier(n), "preview" not in n), reverse=True)
     lite = sorted([n for n in ok if re.fullmatch(r"gemini-\d+(\.\d+)?-flash-lite(-preview.*|-\d+)?", n)],
                   key=lambda n: (_version(n), "preview" not in n), reverse=True)
