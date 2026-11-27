@@ -156,9 +156,9 @@ h2 small { font-size: 13px; color: var(--muted); font-weight: 500; }
 
 /* --- account, leaderboard, gioca schedina --- */
 .user-pill { display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px 4px 5px; border-radius: 999px;
-             border: 1px solid var(--line); background: var(--card); cursor: pointer; font-size: 13px; font-weight: 700; }
+             border: 1px solid var(--line); background: var(--card); cursor: pointer; font-size: 13px; font-weight: 700; white-space: nowrap; }
 .user-pill:hover { border-color: var(--accent); }
-.user-pill b { color: var(--won); font-variant-numeric: tabular-nums; }
+.user-pill b { color: var(--won); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .badge-type { font-size: 10.5px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: var(--chip); color: var(--muted); }
 .badge-type.bot { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); }
 .badge-type.me { background: color-mix(in srgb, var(--won) 15%, transparent); color: var(--won); }
@@ -323,9 +323,16 @@ footer { color: var(--muted); font-size: 12.5px; text-align: center; padding: 40
   .qrow { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .qrow .more-btn { grid-column: 1 / -1; }
   .stake-row { grid-template-columns: 1fr; }
+  .brand { font-size: 16px; gap: 7px; }
+  .logo { width: 30px; height: 30px; font-size: 15px; border-radius: 10px; }
+  .top .wrap { gap: 8px; }
   .top .btn { padding: 6px 10px; font-size: 12.5px; }
-  .user-pill { gap: 6px; padding: 3px 9px 3px 4px; font-size: 12px; }
-  .user-pill > span:nth-child(2) { max-width: 78px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .top .go-play { display: none; }
+  #authBar { gap: 6px !important; }
+  .user-pill { gap: 5px; padding: 3px 8px 3px 3px; font-size: 12px; }
+  .user-pill > span:nth-child(2) { max-width: 68px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lb-tbl th, .lb-tbl td { padding: 8px 6px; font-size: 12.5px; }
+  .lb-tbl td.r { white-space: nowrap; }
 }
 </style>
 </head>
@@ -545,7 +552,7 @@ function renderAuthBar() {
     el.innerHTML = `<button class="user-pill" id="meBtn" title="Vedi il tuo storico">
       <span class="avatar mini" style="--c:${c};width:26px;height:26px;font-size:12px;border-radius:8px">${esc((ME.username || "?")[0].toUpperCase())}</span>
       <span>${esc(ME.username)}</span><b>${eur(ME.bankroll)}</b></button>
-      <a class="btn primary" href="#gioca" style="text-decoration:none">Gioca</a>
+      <a class="btn primary go-play" href="#gioca" style="text-decoration:none">Gioca</a>
       <button class="btn" id="logoutBtn" title="Esci">Esci</button>`;
     $("meBtn").onclick = () => openUserDrawer(ME.id);
     $("logoutBtn").onclick = () => { clearAuth(); renderLeaderboard(); renderSlipBox(); };
