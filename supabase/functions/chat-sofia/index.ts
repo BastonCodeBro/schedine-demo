@@ -89,10 +89,15 @@ function extractInteractionText(resp: any): string {
   return resp?.output_text ? String(resp.output_text).trim() : "";
 }
 
-async function askInteractions(apiKey: string, model: string, prompt: string): Promise<string | null> {
+async function askInteractions(
+  apiKey: string,
+  model: string,
+  prompt: string,
+): Promise<{ text: string | null; skipFallback: boolean }> {
   try {
     const r = await fetch("https://generativelanguage.googleapis.com/v1/interactions", {
       method: "POST",
+      signal: AbortSignal.timeout(10_000),
       headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
       body: JSON.stringify({
         model,
@@ -103,14 +108,14 @@ async function askInteractions(apiKey: string, model: string, prompt: string): P
     if (!r.ok) {
       const errTxt = (await r.text()).slice(0, 220);
       console.error("chat-sofia gemini error (interactions):", model, r.status, errTxt);
-      return null;
+      return { text: null, skipFallback: r.status === 503 || r.status === 429 };
     }
     const d = await r.json();
     const txt = extractInteractionText(d);
-    return txt || null;
+    return { text: txt || null, skipFallback: false };
   } catch (e) {
     console.error("chat-sofia gemini exception (interactions):", model, String(e).slice(0, 200));
-    return null;
+    return { text: null, skipFallback: false };
   }
 }
 
@@ -125,18 +130,22 @@ async function askGemini(apiKey: string, prompt: string): Promise<{ text: string
   ];
   for (const model of models) {
     if (model.startsWith("gemini-4-")) {
-      const txt = await askInteractions(apiKey, model, prompt);
-      if (txt) return { text: txt, model };
+      const inter = await askInteractions(apiKey, model, prompt);
+      if (inter.text) return { text: inter.text, model };
+      if (inter.skipFallback) continue;
     }
     try {
+      const genCfg: Record<string, unknown> = { maxOutputTokens: 350 };
+      if (!model.startsWith("gemini-4-")) genCfg.temperature = 0.4;
       const r = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
         {
           method: "POST",
+          signal: AbortSignal.timeout(10_000),
           headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
           body: JSON.stringify({
             contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: model.startsWith("gemini-4-") ? {} : { temperature: 0.4 },
+            generationConfig: genCfg,
           }),
         },
       );
