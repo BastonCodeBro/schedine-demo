@@ -162,14 +162,94 @@ function renderAuthBar() {
 }
 function openAuthModal(mode = "login") {
   authMode = mode;
+  const profile = mode === "profile", signup = mode === "signup";
   $("authErr").hidden = true; $("authModal").hidden = false; document.body.classList.add("lock");
+  $("authTitle").textContent = profile ? "Benvenuto in CombiBet!" : "Area Giocatori";
+  $("authTabs").hidden = profile; $("googleWrap").hidden = profile;
+  $("authHint").hidden = !profile;
+  $("authHint").textContent = profile ? "Hai 1.000 € virtuali per giocare. Scegli il nickname e il colore che appariranno in classifica." : "";
   $("authTabs").querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.tab === mode));
-  $("fUserWrap").hidden = mode !== "signup"; $("fColorWrap").hidden = mode !== "signup"; $("fUser").required = mode === "signup";
-  $("fPass").minLength = mode === "signup" ? 8 : 6;
-  if ($("fPassLabel")) $("fPassLabel").textContent = mode === "signup" ? "Password (min 8 caratteri)" : "Password";
-  $("authSubmit").textContent = mode === "signup" ? "Crea account e inizia con 1.000 €" : "Accedi";
-  $("fColors").innerHTML = AV_COLORS.map(c => `<button type="button" class="sw ${authColor === c ? "on" : ""}" style="--c:${c}" data-c="${c}"></button>`).join("");
-  $("fColors").querySelectorAll(".sw").forEach(b => b.onclick = () => { authColor = b.dataset.c; openAuthModal(authMode); });
+  $("fUserWrap").hidden = !(signup || profile); $("fColorWrap").hidden = !(signup || profile); $("fUser").required = signup || profile;
+  $("fEmailWrap").hidden = profile; $("fPassWrap").hidden = profile;
+  $("fEmail").required = !profile; $("fPass").required = !profile;
+  $("fPass").minLength = signup ? 8 : 6;
+  if ($("fPassLabel")) $("fPassLabel").textContent = signup ? "Password (min 8 caratteri)" : "Password";
+  $("googleBtnTxt").textContent = signup ? "Registrati con Google" : "Continua con Google";
+  $("authSubmit").textContent = profile ? "Salva e inizia a giocare" : signup ? "Crea account e inizia con 1.000 €" : "Accedi";
+  $("fColors").innerHTML = AV_COLORS.map(c => `<button type="button" class="sw ${authColor === c ? "on" : ""}" style="--c:${c}" data-c="${c}" aria-label="Colore ${c}"></button>`).join("");
+  $("fColors").querySelectorAll(".sw").forEach(b => b.onclick = () => {
+    authColor = b.dataset.c;
+    $("fColors").querySelectorAll(".sw").forEach(x => x.classList.toggle("on", x === b));
+  });
+}
+function showAuthError(msg, mode = "login") {
+  if ($("authModal").hidden || authMode !== mode) openAuthModal(mode);
+  $("authErr").textContent = msg; $("authErr").hidden = false;
+}
+
+/* ---------- Accesso con Google (OAuth PKCE, senza librerie esterne) ---------- */
+const PKCE_KEY = "schedine_pkce";
+const NATIVE_OAUTH_REDIRECT = "combibet://auth-callback";
+const b64url = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const sessionFrom = d => ({ access_token: d.access_token, refresh_token: d.refresh_token,
+                            expires_at: Math.floor(Date.now() / 1000) + (d.expires_in || 3600), user: d.user });
+async function startGoogleLogin() {
+  const btn = $("googleBtn"), txt = $("googleBtnTxt"), label = txt.textContent;
+  $("authErr").hidden = true; btn.disabled = true; txt.textContent = "Apertura di Google…";
+  const reset = () => { btn.disabled = false; txt.textContent = label; };
+  try {
+    if (!window.crypto?.subtle) throw new Error("Questo browser non supporta l'accesso con Google: usa email e password.");
+    const st = await fetch(`${SB_URL}/auth/v1/settings`, { headers: sbHeaders(), cache: "no-store" }).then(r => r.json()).catch(() => null);
+    if (st && st.external && st.external.google === false) throw new Error("L'accesso con Google non è ancora attivo: riprova più tardi o usa email e password.");
+    const verifier = b64url(crypto.getRandomValues(new Uint8Array(48)));
+    const challenge = b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
+    localStorage.setItem(PKCE_KEY, JSON.stringify({ v: verifier, t: Date.now() }));
+    const redirect = IS_NATIVE_APP ? NATIVE_OAUTH_REDIRECT : location.origin + location.pathname;
+    const qs = new URLSearchParams({ provider: "google", redirect_to: redirect, code_challenge: challenge, code_challenge_method: "s256" });
+    location.assign(`${SB_URL}/auth/v1/authorize?${qs}`);
+    // Nelle app native il login si apre nel browser di sistema: la pagina resta qui.
+    setTimeout(reset, 5000);
+  } catch (err) {
+    reset();
+    $("authErr").textContent = err.message || "Accesso con Google non riuscito"; $("authErr").hidden = false;
+  }
+}
+$("googleBtn").onclick = startGoogleLogin;
+
+async function handleOAuthReturn() {
+  const url = new URL(location.href);
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const code = url.searchParams.get("code");
+  const oauthErr = url.searchParams.get("error_description") || hash.get("error_description");
+  if (!code && !oauthErr) return;
+  ["code", "error", "error_code", "error_description", "state"].forEach(k => url.searchParams.delete(k));
+  history.replaceState(null, "", url.pathname + url.search);
+  let pk = null;
+  try { pk = JSON.parse(localStorage.getItem(PKCE_KEY) || "null"); } catch (e) {}
+  localStorage.removeItem(PKCE_KEY);
+  if (oauthErr) { showAuthError("Accesso con Google annullato o non riuscito: " + oauthErr.replace(/\+/g, " ")); return; }
+  if (!pk || !pk.v || Date.now() - (pk.t || 0) > 30 * 60 * 1000) {
+    showAuthError("La richiesta di accesso è scaduta: premi di nuovo \"Continua con Google\".");
+    return;
+  }
+  try {
+    const r = await fetch(`${SB_URL}/auth/v1/token?grant_type=pkce`, {
+      method: "POST", headers: { ...sbHeaders(), "Content-Type": "application/json" },
+      body: JSON.stringify({ auth_code: code, code_verifier: pk.v }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.access_token) throw new Error(d.error_description || d.msg || "Accesso con Google non riuscito");
+    saveAuth(sessionFrom(d));
+    await Promise.all([loadMe(), loadLeaderboard()]);
+    renderSlipBox();
+    const created = Date.parse(d.user?.created_at || "");
+    if (ME && !isNaN(created) && Date.now() - created < 15 * 60 * 1000) {
+      $("fUser").value = ME.username || ""; authColor = safeColor(ME.color);
+      openAuthModal("profile");
+    }
+  } catch (err) {
+    showAuthError(err.message || "Accesso con Google non riuscito");
+  }
 }
 function closeAuthModal() { $("authModal").hidden = true; if (!drawerBot && !mmState && $("appModal").hidden) document.body.classList.remove("lock"); }
 $("authClose").onclick = closeAuthModal;
@@ -181,6 +261,19 @@ $("authForm").onsubmit = async e => {
   errBox.hidden = true; btn.disabled = true;
   const email = $("fEmail").value.trim(), password = $("fPass").value, username = $("fUser").value.trim();
   try {
+    if (authMode === "profile") {
+      const token = await ensureSession();
+      if (!token) throw new Error("Sessione scaduta: accedi di nuovo");
+      const pr = await fetch(`${SB_URL}/rest/v1/rpc/update_my_profile`, {
+        method: "POST", headers: { ...sbHeaders(token), "Content-Type": "application/json" },
+        body: JSON.stringify({ p_username: username, p_color: authColor }),
+      });
+      const pd = await pr.json().catch(() => ({}));
+      if (!pr.ok) throw new Error(pd.message || "Impossibile salvare il profilo");
+      await Promise.all([loadMe(), loadLeaderboard()]);
+      closeAuthModal();
+      return;
+    }
     if (authMode === "signup") {
       const sr = await fetch(`${SB_URL}/functions/v1/auth-signup`, {
         method: "POST", headers: { ...sbHeaders(), "Content-Type": "application/json" },
@@ -1509,6 +1602,7 @@ async function refresh(full) {
   } catch (e) { $("error").hidden = false; $("error").textContent = "Dati non raggiungibili, riprovo tra poco."; }
 }
 renderAuthBar(); renderSlipBox();
+handleOAuthReturn();
 $("toggle").onclick = async () => { await api("api/control", { action: S && S.running ? "pause" : "resume" }); refresh(true); };
 $("step").onclick = async () => {
   $("step").disabled = true; $("step").textContent = "Aggiorno…";

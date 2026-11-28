@@ -2,34 +2,122 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.IO.Pipes;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
+using Microsoft.Win32;
 
 namespace CombiBetDesktop;
 
 internal static class Program
 {
     private const string HomeUrl = "https://bastoncodebro.github.io/schedine-demo/";
+    private const string SupabaseHost = "xhlhsiltxykujgsvewlj.supabase.co";
+    private const string AuthScheme = "combibet";
+    private const string AuthHost = "auth-callback";
+    private const string MutexName = @"Local\CombiBetDesktop-SingleInstance";
+    private const string PipeName = "CombiBetDesktop-Pipe";
+    private static readonly string[] AuthParams = { "code", "error", "error_code", "error_description" };
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
+        string arg = args.Length > 0 ? args[0] : null;
+        using var mutex = new Mutex(true, MutexName, out bool isFirstInstance);
+        if (!isFirstInstance)
+        {
+            // CombiBet è già aperto: gli passiamo il ritorno dal login Google (o lo portiamo in primo piano).
+            SendToRunningInstance(arg ?? "activate");
+            return;
+        }
+
+        RegisterUrlScheme();
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        Application.Run(new MainForm());
+        Application.Run(new MainForm(AuthReturnUrl(arg) ?? HomeUrl));
+    }
+
+    /// <summary>combibet://auth-callback?code=... -> pagina CombiBet che completa il login (PKCE) nella WebView.</summary>
+    private static string AuthReturnUrl(string raw)
+    {
+        if (string.IsNullOrEmpty(raw) || raw.Length > 8192) return null;
+        if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri)) return null;
+        if (!uri.Scheme.Equals(AuthScheme, StringComparison.OrdinalIgnoreCase)
+            || !uri.Host.Equals(AuthHost, StringComparison.OrdinalIgnoreCase)) return null;
+
+        var found = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var part in (uri.Query.TrimStart('?') + "&" + uri.Fragment.TrimStart('#')).Split('&'))
+        {
+            int eq = part.IndexOf('=');
+            if (eq <= 0) continue;
+            string key = part.Substring(0, eq);
+            if (Array.IndexOf(AuthParams, key) < 0 || found.ContainsKey(key)) continue;
+            string value = Uri.UnescapeDataString(part.Substring(eq + 1).Replace('+', ' '));
+            if (value.Length <= 2048) found[key] = value;
+        }
+        if (found.Count == 0) return HomeUrl;
+
+        var sb = new StringBuilder(HomeUrl).Append('?');
+        bool first = true;
+        foreach (var kv in found)
+        {
+            if (!first) sb.Append('&');
+            sb.Append(kv.Key).Append('=').Append(Uri.EscapeDataString(kv.Value));
+            first = false;
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>Registra combibet:// per l'utente corrente (nessun permesso di amministratore richiesto).</summary>
+    private static void RegisterUrlScheme()
+    {
+        try
+        {
+            string exe = Application.ExecutablePath;
+            using var key = Registry.CurrentUser.CreateSubKey(@"Software\Classes\" + AuthScheme);
+            key.SetValue("", "URL:CombiBet");
+            key.SetValue("URL Protocol", "");
+            using (var icon = key.CreateSubKey("DefaultIcon")) icon.SetValue("", "\"" + exe + "\",0");
+            using (var cmd = key.CreateSubKey(@"shell\open\command")) cmd.SetValue("", "\"" + exe + "\" \"%1\"");
+        }
+        catch
+        {
+            // Senza registrazione il login con email resta comunque disponibile
+        }
+    }
+
+    private static void SendToRunningInstance(string message)
+    {
+        try
+        {
+            using var client = new NamedPipeClientStream(".", PipeName, PipeDirection.Out);
+            client.Connect(3000);
+            byte[] bytes = Encoding.UTF8.GetBytes(message);
+            client.Write(bytes, 0, bytes.Length);
+            client.Flush();
+        }
+        catch
+        {
+            // Istanza principale non raggiungibile
+        }
     }
 
     private sealed class MainForm : Form
     {
         private readonly WebView2 _webView = new() { Dock = DockStyle.Fill };
+        private readonly string _startUrl;
 
-        public MainForm()
+        public MainForm(string startUrl)
         {
+            _startUrl = startUrl;
             Text = "CombiBet";
             Width = 1280;
             Height = 840;
@@ -48,6 +136,43 @@ internal static class Program
 
             Controls.Add(_webView);
             Load += async (_, _) => await InitWebViewAsync();
+            StartPipeServer();
+        }
+
+        private void StartPipeServer()
+        {
+            var thread = new Thread(() =>
+            {
+                while (true)
+                {
+                    try
+                    {
+                        using var server = new NamedPipeServerStream(PipeName, PipeDirection.In, 1);
+                        server.WaitForConnection();
+                        using var ms = new MemoryStream();
+                        var buf = new byte[4096];
+                        int n;
+                        while (ms.Length < 16384 && (n = server.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, n);
+                        string message = Encoding.UTF8.GetString(ms.ToArray());
+                        if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(() => HandleExternalMessage(message)));
+                    }
+                    catch
+                    {
+                        Thread.Sleep(500);
+                    }
+                }
+            })
+            { IsBackground = true, Name = "CombiBetPipe" };
+            thread.Start();
+        }
+
+        private void HandleExternalMessage(string message)
+        {
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Activate();
+            BringToFront();
+            string url = AuthReturnUrl(message);
+            if (url != null && _webView.CoreWebView2 != null) _webView.CoreWebView2.Navigate(url);
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -91,6 +216,13 @@ internal static class Program
                     }
                     if (IsAllowedInApp(uri)) return;
                     args.Cancel = true;
+                    // Google non consente il login dentro le WebView: si apre nel browser predefinito
+                    // e si torna qui tramite combibet://auth-callback.
+                    if (IsOAuthStart(uri))
+                    {
+                        OpenExternal(uri);
+                        return;
+                    }
                     if (IsAllowedExternal(uri)) OpenExternal(uri);
                 };
 
@@ -103,7 +235,7 @@ internal static class Program
                     }
                 };
 
-                _webView.Source = new Uri(HomeUrl);
+                _webView.Source = new Uri(_startUrl);
             }
             catch (WebView2RuntimeNotFoundException)
             {
@@ -135,6 +267,11 @@ internal static class Program
             uri.Scheme == Uri.UriSchemeHttps
             && uri.Host.Equals("bastoncodebro.github.io", StringComparison.OrdinalIgnoreCase)
             && uri.AbsolutePath.StartsWith("/schedine-demo", StringComparison.OrdinalIgnoreCase);
+
+        private static bool IsOAuthStart(Uri uri) =>
+            uri.Scheme == Uri.UriSchemeHttps
+            && uri.Host.Equals(SupabaseHost, StringComparison.OrdinalIgnoreCase)
+            && uri.AbsolutePath.StartsWith("/auth/v1/authorize", StringComparison.Ordinal);
 
         private static bool IsAllowedExternal(Uri uri)
         {

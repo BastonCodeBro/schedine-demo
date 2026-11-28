@@ -20,12 +20,17 @@ import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
+import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
 public class MainActivity extends Activity {
     private static final String HOME_URL = "https://bastoncodebro.github.io/schedine-demo/";
     private static final String HOME_HOST = "bastoncodebro.github.io";
     private static final String HOME_PREFIX = "/schedine-demo";
+    private static final String SUPABASE_HOST = "xhlhsiltxykujgsvewlj.supabase.co";
+    private static final String AUTH_SCHEME = "combibet";
+    private static final String AUTH_HOST = "auth-callback";
+    private static final String[] AUTH_PARAMS = {"code", "error", "error_code", "error_description"};
 
     private WebView webView;
     private SwipeRefreshLayout swipeRefresh;
@@ -118,10 +123,54 @@ public class MainActivity extends Activity {
                     });
         }
 
-        if (savedInstanceState != null) {
+        String authUrl = authReturnUrl(getIntent());
+        if (authUrl != null) {
+            webView.loadUrl(authUrl);
+        } else if (savedInstanceState != null) {
             webView.restoreState(savedInstanceState);
         } else {
             webView.loadUrl(HOME_URL);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String authUrl = authReturnUrl(intent);
+        if (authUrl != null && webView != null) {
+            webView.loadUrl(authUrl);
+        }
+    }
+
+    /** combibet://auth-callback?code=... -> pagina CombiBet che completa il login (PKCE) dentro la WebView. */
+    private static String authReturnUrl(Intent intent) {
+        if (intent == null || intent.getData() == null) return null;
+        Uri data = intent.getData();
+        if (!AUTH_SCHEME.equals(data.getScheme()) || !AUTH_HOST.equals(data.getHost())) return null;
+        Uri.Builder out = Uri.parse(HOME_URL).buildUpon();
+        boolean any = false;
+        Uri fragment = data.getEncodedFragment() != null ? Uri.parse("x://f?" + data.getEncodedFragment()) : null;
+        for (String key : AUTH_PARAMS) {
+            String value = data.getQueryParameter(key);
+            if (value == null && fragment != null) value = fragment.getQueryParameter(key);
+            if (value != null && value.length() <= 2048) {
+                out.appendQueryParameter(key, value);
+                any = true;
+            }
+        }
+        return any ? out.build().toString() : HOME_URL;
+    }
+
+    private void openInBrowser(Uri uri) {
+        try {
+            new CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(this, uri);
+        } catch (ActivityNotFoundException e) {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, uri));
+            } catch (ActivityNotFoundException e2) {
+                Toast.makeText(this, "Nessun browser disponibile per accedere con Google", Toast.LENGTH_LONG).show();
+            }
         }
     }
 
@@ -133,6 +182,12 @@ public class MainActivity extends Activity {
 
         if ("https".equals(scheme) && HOME_HOST.equals(host) && path.startsWith(HOME_PREFIX)) {
             return false;
+        }
+        // Google non consente il login dentro le WebView: lo apriamo nel browser (Custom Tab)
+        // e torniamo nell'app tramite combibet://auth-callback.
+        if ("https".equals(scheme) && SUPABASE_HOST.equals(host) && path.startsWith("/auth/v1/authorize")) {
+            openInBrowser(uri);
+            return true;
         }
         if ("whatsapp".equals(scheme)
                 || ("https".equals(scheme) && ("wa.me".equals(host) || "api.whatsapp.com".equals(host)))

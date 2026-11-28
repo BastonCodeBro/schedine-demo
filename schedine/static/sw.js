@@ -1,4 +1,4 @@
-const CACHE_NAME = "combibet-shell-v1";
+const CACHE_NAME = "combibet-shell-v2";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -52,7 +52,7 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(
     fetch(req)
       .then((resp) => {
-        if (resp && resp.ok && !url.pathname.includes("/api/")) {
+        if (resp && resp.ok && !url.pathname.includes("/api/") && !url.searchParams.has("code")) {
           const copy = resp.clone();
           caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
         }

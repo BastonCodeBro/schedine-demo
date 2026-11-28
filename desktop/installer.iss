@@ -1,7 +1,7 @@
 [Setup]
 AppId={{8D6B2A1E-9C41-4A10-B3D8-90E1C2F407A1}
 AppName=CombiBet
-AppVersion=1.0.0
+AppVersion=1.1.0
 AppPublisher=BastonCodeBro
 AppPublisherURL=https://bastoncodebro.github.io/schedine-demo/
 DefaultDirName={localappdata}\CombiBet
@@ -32,6 +32,12 @@ Source: "bin\Release\net48\runtimes\win-x64\native\WebView2Loader.dll"; DestDir:
 Name: "{group}\CombiBet"; Filename: "{app}\CombiBet.exe"
 Name: "{group}\Disinstalla CombiBet"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\CombiBet"; Filename: "{app}\CombiBet.exe"; Tasks: desktopicon
+
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\combibet"; ValueType: string; ValueName: ""; ValueData: "URL:CombiBet"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\combibet"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\combibet\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\CombiBet.exe"",0"
+Root: HKCU; Subkey: "Software\Classes\combibet\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\CombiBet.exe"" ""%1"""
 
 [Run]
 Filename: "{app}\CombiBet.exe"; Description: "{cm:LaunchProgram,CombiBet}"; Flags: nowait postinstall skipifsilent
