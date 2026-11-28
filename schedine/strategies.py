@@ -996,10 +996,16 @@ class Davide(Bot):
 # Quattro portafogli che giocano col carattere invece che coi numeri: le loro schedine sono
 # strane quanto loro (ma sempre su partite e quote vere). Puntate piccole: si divertono.
 
+def _quirky_ok(ev, ctx):
+    """Come _eligible_event ma senza chiedere l'analisi delle notizie: gli stravaganti non le leggono,
+    cosi' giocano anche quando la quota gratuita di Gemini e' finita."""
+    return _eligible_event(ev, dict(ctx, has_gemini=False))
+
+
 def _quirky_pool(cands, used, ctx, odds=(1.30, 13.0), markets=None):
     out = []
     for c in cands:
-        if c.event["id"] in used or not _eligible_event(c.event, ctx):
+        if c.event["id"] in used or not _quirky_ok(c.event, ctx):
             continue
         if markets and c.market not in markets:
             continue
@@ -1205,7 +1211,7 @@ class BastianContrario(Bot):
         names = {b.id: b.name for b in ALL_BOTS}
         scored = []
         for eid, dirs in votes.items():
-            if eid in used or eid not in by_event or not _eligible_event(by_event[eid][0].event, ctx):
+            if eid in used or eid not in by_event or not _quirky_ok(by_event[eid][0].event, ctx):
                 continue
             d, who = max(dirs.items(), key=lambda kv: len(kv[1]))
             opts = [c for c in by_event[eid] if (c.market, c.sel) in AGAINST[d] and 1.50 <= c.odds <= 4.50]
