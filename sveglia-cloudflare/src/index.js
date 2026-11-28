@@ -1,9 +1,9 @@
-// Sveglia oraria di CombiBet: ogni ora chiede a GitHub di avviare il workflow "CombiBet"
+// Sveglia di CombiBet: ogni 15 minuti chiede a GitHub di avviare il workflow "CombiBet"
 // (schedine.yml), perché il programmatore orario di GitHub salta spesso i giri.
 // Il token GitHub sta nel segreto GH_TOKEN del Worker, mai nel codice.
 
 const GITHUB_API = "https://api.github.com";
-const DEFAULT_GAP_MIN = 40;
+const DEFAULT_GAP_MIN = 10;
 
 export default {
   // Nessuna pagina: il Worker lavora solo con l'orario.

@@ -7,8 +7,9 @@ workers_dev = false
 preview_urls = false
 
 [triggers]
-# Ogni ora al minuto 17 (ora UTC), come il giro orario di GitHub.
-crons = ["17 * * * *"]
+# Ogni 15 minuti (2, 17, 32, 47): giri frequenti per seguire le partite in diretta e far commentare gli agenti
+# a caldo. Il giro orario di GitHub (minuto 17) resta come riserva se la sveglia saltasse.
+crons = ["2,17,32,47 * * * *"]
 
 [vars]
 GH_REPO = "BastonCodeBro/schedine-demo"

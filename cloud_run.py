@@ -1,4 +1,4 @@
-"""Un giro completo nel cloud (GitHub Actions, ogni ora):
+"""Un giro completo nel cloud (GitHub Actions, ogni 15 minuti con la sveglia Cloudflare):
 scarica partite e quote reali, i 6 portafogli giocano, referta i risultati,
 esporta i dati per la dashboard pubblicata su GitHub Pages.
 
