@@ -3,9 +3,13 @@
 // Il token GitHub sta nel segreto GH_TOKEN del Worker, mai nel codice.
 
 const GITHUB_API = "https://api.github.com";
-const RECENT_MS = 40 * 60 * 1000;
+const DEFAULT_GAP_MIN = 40;
 
 export default {
+  // Nessuna pagina: il Worker lavora solo con l'orario.
+  async fetch() {
+    return new Response("Not found", { status: 404 });
+  },
   async scheduled(event, env, ctx) {
     ctx.waitUntil(sveglia(env));
   },
@@ -25,7 +29,10 @@ async function sveglia(env) {
   };
 
   // Se un giro è già partito da poco (da GitHub o a mano), non ne aggiungo un altro.
-  try {
+  // MIN_GAP_MINUTES=0 (solo per le prove) avvia comunque.
+  const gap = Number(env.MIN_GAP_MINUTES ?? DEFAULT_GAP_MIN);
+  const RECENT_MS = (Number.isFinite(gap) ? gap : DEFAULT_GAP_MIN) * 60 * 1000;
+  if (RECENT_MS > 0) try {
     const r = await fetch(`${base}/runs?per_page=1`, { headers });
     if (r.ok) {
       const run = (await r.json()).workflow_runs?.[0];
