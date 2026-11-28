@@ -583,7 +583,6 @@ async function toggleReaction(slipKey, emoji) {
   REACTIONS[slipKey] = REACTIONS[slipKey] || {};
   REACTIONS[slipKey][emoji] = Math.max(0, (REACTIONS[slipKey][emoji] || 0) + (had ? -1 : 1));
   loadFeed();
-  if (slipKey === podcastPostKey()) renderPodcast();
   try {
     if (had) {
       await fetch(`${SB_URL}/rest/v1/slip_reactions?slip_key=eq.${encodeURIComponent(slipKey)}&user_id=eq.${encodeURIComponent(ME.id)}&emoji=eq.${encodeURIComponent(emoji)}`,
@@ -641,9 +640,6 @@ function renderReloadNotice() {
     <button type="button" class="btn primary sm" id="claimReloadBtn">♻️ Ricarica +250 € gratis</button>`;
   $("claimReloadBtn").onclick = () => claimReload($("claimReloadBtn"));
 }
-function podcastPostKey() {
-  return `podcast:${String(PODCAST?.created_at || PODCAST?.daily_date || "latest").slice(0, 10)}`;
-}
 function reactBarHTML(key) {
   const rMap = REACTIONS[key] || {};
   return `<div class="reactions">${[["fire", "🔥"], ["clap", "👏"], ["clown", "🤡"]].map(([em, ic]) => {
@@ -651,86 +647,7 @@ function reactBarHTML(key) {
     return `<button type="button" class="react-btn ${on ? "on" : ""}" data-react-key="${esc(key)}" data-emoji="${em}">${ic}${cnt ? ` <span>${cnt}</span>` : ""}</button>`;
   }).join("")}</div>`;
 }
-function renderPodcast() {
-  const box = $("podcastBox");
-  if (!box) return;
-  if (!PODCAST || !PODCAST.audio_url) { box.hidden = true; return; }
-  box.hidden = false;
-  const podKey = podcastPostKey();
-  const curAud = $("podAudio");
-  const sameAudio = curAud && curAud.getAttribute("src") === PODCAST.audio_url;
-  if (sameAudio && (!curAud.paused || socialBusy())) {
-    const rEl = box.querySelector(".reactions");
-    if (rEl) {
-      const tmpR = document.createElement("div");
-      tmpR.innerHTML = reactBarHTML(podKey);
-      rEl.replaceWith(tmpR.firstElementChild);
-      wireDossierButtons(box);
-    }
-    const socEl = box.querySelector(".soc");
-    if (socEl && socEl.dataset.soc === podKey && !socialBusy()) rerenderSocial(podKey);
-    return;
-  }
-  const fmtT = s => {
-    if (!isFinite(s)) return "0:00";
-    const m = Math.floor(s / 60), sec = Math.floor(s % 60);
-    return `${m}:${String(sec).padStart(2, "0")}`;
-  };
-  const turnsHtml = (PODCAST.turns || []).length
-    ? `<details class="more-news"><summary>Leggi la trascrizione (Sofia &amp; Marco)</summary>
-        <div class="pod-turns">${PODCAST.turns.map(t => `<div class="pod-turn"><b>${esc(t.speaker)}:</b> ${esc(t.text)}</div>`).join("")}</div></details>`
-    : "";
-  box.innerHTML = `
-    <div class="pod-top">
-      <button type="button" class="pod-play" id="podPlayBtn" aria-label="Riproduci Il Bar dello Spogliatoio">▶</button>
-      <div class="pod-info">
-        <div class="pod-kicker">🎙️ Il Bar dello Spogliatoio · Audio IA</div>
-        <div class="pod-title">${esc(PODCAST.title || "Le partite del giorno")}</div>
-        <div class="pod-sub">${esc(PODCAST.subtitle || "")}${PODCAST.created_at ? " · " + esc(ago(PODCAST.created_at)) : ""}</div>
-      </div>
-      <button type="button" class="pod-speed" id="podSpeedBtn">1x</button>
-    </div>
-    <div class="pod-bar-wrap">
-      <span id="podCur">0:00</span>
-      <div class="pod-prog" id="podProg"><div class="pod-prog-fill" id="podFill"></div></div>
-      <span id="podDur">—</span>
-    </div>
-    <audio id="podAudio" preload="none" src="${esc(PODCAST.audio_url)}"></audio>
-    ${turnsHtml}
-    <div class="post-ft" style="margin-top:4px">${reactBarHTML(podKey)}</div>
-    ${socialBlock(podKey)}`;
-  wireDossierButtons(box);
-  const aud = $("podAudio"), playBtn = $("podPlayBtn"), fill = $("podFill"), cur = $("podCur"), dur = $("podDur"), spdBtn = $("podSpeedBtn");
-  const speeds = [1, 1.25, 1.5];
-  let spIdx = 0;
-  playBtn.onclick = () => {
-    stopAllAudio(aud);
-    if (aud.paused) { aud.play().catch(() => {}); playBtn.textContent = "❚❚"; }
-    else { aud.pause(); playBtn.textContent = "▶"; }
-  };
-  spdBtn.onclick = () => {
-    spIdx = (spIdx + 1) % speeds.length;
-    aud.playbackRate = speeds[spIdx];
-    spdBtn.textContent = speeds[spIdx] + "x";
-  };
-  aud.addEventListener("loadedmetadata", () => { dur.textContent = fmtT(aud.duration); });
-  aud.addEventListener("timeupdate", () => {
-    cur.textContent = fmtT(aud.currentTime);
-    if (aud.duration) fill.style.width = `${(100 * aud.currentTime / aud.duration).toFixed(1)}%`;
-  });
-  aud.addEventListener("ended", () => { playBtn.textContent = "▶"; fill.style.width = "0%"; });
-  $("podProg").onclick = e => {
-    if (!aud.duration) return;
-    const rect = $("podProg").getBoundingClientRect();
-    aud.currentTime = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) * aud.duration;
-  };
-}
 function stopAllAudio(exceptEl = null) {
-  const podAud = $("podAudio");
-  if (podAud && podAud !== exceptEl && !podAud.paused) {
-    podAud.pause();
-    if ($("podPlayBtn")) $("podPlayBtn").textContent = "▶";
-  }
   if (activeVoiceAudio && activeVoiceAudio !== exceptEl && !activeVoiceAudio.paused) {
     activeVoiceAudio.pause();
     if (activeVoiceBtn) {
@@ -772,14 +689,33 @@ function applyTheme(t, save) {
   document.documentElement.setAttribute("data-theme", t);
   const meta = $("themeColor");
   if (meta) meta.setAttribute("content", t === "dark" ? "#0e1116" : "#ffffff");
-  const b = $("themeBtn");
-  if (b) {
-    const next = t === "dark" ? "chiaro" : "scuro";
-    b.title = `Tema ${next}`; b.setAttribute("aria-label", `Passa al tema ${next}`);
-  }
   if (save) { try { localStorage.setItem("cb_theme", t); } catch (e) {} }
+  renderThemeOpts();
 }
-if ($("themeBtn")) $("themeBtn").onclick = () => applyTheme(currentTheme() === "dark" ? "light" : "dark", true);
+function savedTheme() {
+  let v = null; try { v = localStorage.getItem("cb_theme"); } catch (e) {}
+  return v === "light" || v === "dark" ? v : "auto";
+}
+function setThemeChoice(opt) {
+  if (opt === "auto") {
+    try { localStorage.removeItem("cb_theme"); } catch (e) {}
+    let dark = false; try { dark = matchMedia("(prefers-color-scheme: dark)").matches; } catch (e) {}
+    applyTheme(dark ? "dark" : "light", false);
+  } else applyTheme(opt, true);
+}
+function renderThemeOpts() {
+  const box = $("setTheme");
+  if (!box) return;
+  const cur = savedTheme();
+  box.querySelectorAll("[data-theme-opt]").forEach(b => {
+    const on = b.dataset.themeOpt === cur;
+    b.classList.toggle("on", on); b.setAttribute("aria-checked", on);
+  });
+}
+if ($("setTheme")) $("setTheme").onclick = e => {
+  const b = e.target.closest("[data-theme-opt]");
+  if (b) setThemeChoice(b.dataset.themeOpt);
+};
 applyTheme(currentTheme(), false);
 try {
   // finche' l'utente non sceglie, segue il tema del dispositivo
@@ -999,6 +935,7 @@ window.addEventListener("popstate", () => {
   if (skipPop > 0) { skipPop--; return; }
   if (navDepth > 0) navDepth--;
   if (storyState) closeStories(true);
+  else if ($("settingsModal") && !$("settingsModal").hidden) closeSettings(true);
   else if ($("notifModal") && !$("notifModal").hidden) closeNotifModal(true);
   else if ($("peopleModal") && !$("peopleModal").hidden) closePeopleModal(true);
   else if ($("sofiaModal") && !$("sofiaModal").hidden) closeSofiaModal(true);
@@ -1783,7 +1720,6 @@ async function fetchLiveScoreboard(manual = false) {
     const now = Date.now();
     if (liveDayOffset === 0) {
       let liveCount = 0;
-      const bMap = liveBetsIndex();
       const myLegsMap = myBetLegsByEvent();
       for (const m of list) {
         if (m.state === "in") liveCount++;
@@ -1812,9 +1748,8 @@ async function fetchLiveScoreboard(manual = false) {
               if ($("notifModal") && !$("notifModal").hidden) renderNotifModal();
               sendBrowserNotif(gItem.title, gItem.body, gid);
             }
-          } else if (FAV_MATCHES.has(m.id) || bMap.has(m.id)) {
-            sendBrowserNotif(`⚽ GOL! ${m.home} ${m.h}–${m.a} ${m.away}`, `${m.minute || "LIVE"}' · ${m.league}`, m.id);
           }
+          // niente avvisi per le partite che non hai giocato (quelle degli agenti o solo seguite)
         }
         if (m.h != null && m.a != null) PREV_SCORES[m.id] = { h: m.h, a: m.a };
         LIVE_BY_ID[m.id] = m;
@@ -2905,9 +2840,6 @@ function resolvePost(key) {
     const p = AUDIO_POST_MAP.get(aid) || (PODCAST?.daily_posts || []).find(x => x && x.id === aid);
     return p ? { kind: "audio", key: k, post: p, ownerId: p.bot_id, ownerName: p.bot_name || authorName(p.bot_id), isBot: true } : null;
   }
-  if (k.startsWith("podcast:")) {
-    return PODCAST?.audio_url ? { kind: "podcast", key: k, pod: PODCAST, ownerId: "ia", ownerName: "Sofia & Marco", isBot: true } : null;
-  }
   if (k.startsWith("upd:")) {
     const uid = Number(k.slice(4));
     const it = (SOCIAL || []).find(x => x.kind === "update" && Number(x.id) === uid);
@@ -2947,15 +2879,6 @@ function shareHTML(x) {
       ${audioPlayerHTML(p.id, p.audio_url, res.ownerName)}
       ${p.transcript ? `<details class="more-news ap-tr"><summary>📝 Leggi trascrizione</summary><p>${esc(p.transcript)}</p></details>` : ""}
       ${picks.length ? miniSlipHTML({ legs: picks }) : ""}
-    </div>`;
-  } else if (res.kind === "podcast") {
-    const pod = res.pod;
-    sub = "ha condiviso <b>Il Bar dello Spogliatoio</b>";
-    card = `<div class="shared-card" style="--c:${col("ia")}">
-      <div class="shared-hd">${avatarHTML("ia", "Sofia", col("ia"), { cls: "xs" })}<b>Il Bar dello Spogliatoio</b><span>· 🎙️ Podcast IA</span></div>
-      ${pod.title ? `<div class="ap-title" style="margin:6px 0 2px">${esc(pod.title)}</div>` : ""}
-      ${pod.subtitle ? `<p class="shared-txt" style="margin:0 0 4px">${esc(pod.subtitle)}</p>` : ""}
-      ${audioPlayerHTML("pod", pod.audio_url, "Sofia e Marco")}
     </div>`;
   } else if (res.kind === "update") {
     const it = res.it, r = it.ref || {}, oc = col(it.bot_id), st = r.status === "won" ? "won" : r.status === "lost" ? "lost" : "void";
@@ -3496,7 +3419,6 @@ function postKeyInfo(key) {
     const bid = m ? m[1] : (AUDIO_POST_MAP.get(aid)?.bot_id || "");
     return { owner: bid, what: "il post audio" };
   }
-  if (k.startsWith("podcast:")) return { owner: "", what: "Il Bar dello Spogliatoio" };
   if (k.startsWith("upd:")) {
     const it = (SOCIAL || []).find(x => x.kind === "update" && Number(x.id) === Number(k.slice(4)));
     return { owner: it?.bot_id || "", what: "l'aggiornamento" };
@@ -3548,12 +3470,14 @@ function renderDrawer(d) {
     ${computeBadges(d, isBot).length ? `<div class="badges-row">${computeBadges(d, isBot).map(t => `<span class="trophy-pill">${esc(t)}</span>`).join("")}</div>` : ""}
     <div class="prof-actions">
       ${!isMe ? `<button type="button" class="btn sm agc-follow ${fol ? "on" : ""}" id="drawerFollow" data-follow="${esc(b.id)}" aria-pressed="${fol}">${fol ? "Segui già" : "Segui"}</button>` : ""}
-      ${isMe ? `<button type="button" class="btn sm primary" id="drawerEdit">Modifica profilo, foto e bio</button>` : ""}
+      ${isMe ? `<button type="button" class="btn sm primary" id="drawerEdit">Modifica profilo, foto e bio</button>
+        <button type="button" class="btn sm" id="drawerSettings">⚙️ Impostazioni</button>` : ""}
     </div>`;
   $("close").onclick = () => closeDrawer();
   if ($("drawerFollow")) $("drawerFollow").onclick = () => toggleFollow(b.id);
   if ($("drawerLogout")) $("drawerLogout").onclick = doLogout;
   if ($("drawerEdit")) $("drawerEdit").onclick = () => openProfileEditor();
+  if ($("drawerSettings")) $("drawerSettings").onclick = () => openSettings();
   if ($("drawerBioAdd")) $("drawerBioAdd").onclick = () => openProfileEditor();
   $("drawerWaHead").onclick = () => openWhatsApp(formatPlayerSlipsWhatsApp(d, rows));
   const streak = d.streak && d.streak.n ? `${d.streak.n} ${d.streak.kind === "won" ? (d.streak.n > 1 ? "vinte" : "vinta") : (d.streak.n > 1 ? "perse" : "persa")} di fila` : "—";
@@ -3974,7 +3898,7 @@ function renderPeopleResults() {
       <button type="button" class="p-main" data-p-kind="${r.kind}" data-p-id="${esc(r.id)}">
         ${avatarHTML(r.id, r.name, r.c, { cls: "mini", av: r.avatar })}
         <span class="p-info">
-          <span class="p-name">${esc(r.name)} <span class="badge-type ${r.kind}">${r.kind === "bot" ? "Agente IA" : "Persona"}</span>${isMe ? `<span class="badge-type me">Tu</span>` : ""}</span>
+          <span class="p-name"><span class="p-nm">${esc(r.name)}</span><span class="badge-type ${r.kind}">${r.kind === "bot" ? "Agente IA" : "Persona"}</span>${isMe ? `<span class="badge-type me">Tu</span>` : ""}</span>
           <span class="p-sub">${esc(sub)}</span>
         </span>
       </button>
@@ -4067,6 +3991,41 @@ function renderPwaInstallBox() {
     <li>Su <b>Android (Chrome/Edge)</b>: tocca <b>Menu (⋮) → Aggiungi a schermata Home / Installa app</b>, oppure scarica l'<b>APK</b> qui sotto.</li>
   </ol>`;
 }
+
+/* ---------- Impostazioni ---------- */
+function renderSettingsAccount() {
+  const el = $("setAccountBody");
+  if (!el) return;
+  el.innerHTML = ME
+    ? `<div style="display:grid;gap:8px">
+        <button type="button" class="set-row" id="setProfileBtn"><span>✏️ Modifica profilo, foto e bio</span><span aria-hidden="true">›</span></button>
+        <button type="button" class="set-row danger" id="setLogoutBtn"><span>Esci dall'account</span></button></div>`
+    : `<button type="button" class="set-row" id="setLoginBtn"><span>Accedi o registrati</span><span aria-hidden="true">›</span></button>`;
+  if ($("setProfileBtn")) $("setProfileBtn").onclick = () => swapOverlay(closeSettings, openProfileEditor);
+  if ($("setLogoutBtn")) $("setLogoutBtn").onclick = () => { closeSettings(); doLogout(); };
+  if ($("setLoginBtn")) $("setLoginBtn").onclick = () => swapOverlay(closeSettings, () => openAuthModal("login"));
+}
+function openSettings() {
+  const m = $("settingsModal");
+  if (!m) return;
+  if (m.hidden) overlayOpened();
+  m.hidden = false;
+  document.body.classList.add("lock");
+  renderThemeOpts(); renderSettingsAccount();
+  if ($("setAppBtn")) $("setAppBtn").hidden = IS_NATIVE_APP;
+}
+function closeSettings(fromPop = false) {
+  const m = $("settingsModal");
+  if (!m || m.hidden) return;
+  m.hidden = true;
+  if (!drawerBot && !mmState && $("authModal").hidden && $("appModal").hidden && $("notifModal").hidden) document.body.classList.remove("lock");
+  if (fromPop !== true) overlayClosed();
+}
+if ($("settingsClose")) $("settingsClose").onclick = () => closeSettings();
+if ($("settingsModal")) $("settingsModal").onclick = e => { if (e.target === $("settingsModal")) closeSettings(); };
+if ($("footerSettingsBtn")) $("footerSettingsBtn").onclick = () => openSettings();
+if ($("setAppBtn")) $("setAppBtn").onclick = () => { closeSettings(); openAppModal(); };
+if ($("setNotifBtn")) $("setNotifBtn").onclick = () => swapOverlay(closeSettings, openNotifModal);
 
 function openAppModal() {
   renderPwaInstallBox();
@@ -4355,7 +4314,6 @@ async function refresh(full) {
       if (dos && typeof dos === "object") DOSSIERS = dos;
       PODCAST = (pod && typeof pod === "object") ? pod : {};
       indexTeamLogos();
-      renderPodcast();
       renderFeedTabs();
       renderState(st); renderChart(h); renderRadar(); renderEvents(); renderSlipBox();
       renderMarkets(m); renderLeagues(l);
@@ -4366,7 +4324,6 @@ async function refresh(full) {
       renderHot();
       await Promise.all([loadMe(), loadLeaderboard(), loadReactions(), loadConsensus(), loadSocial()]);
       indexTeamLogos();
-      renderPodcast();
       await loadFeed();
       if (ME) loadNotifications();
       fetchLiveScoreboard(false);

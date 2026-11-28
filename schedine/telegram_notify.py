@@ -123,17 +123,3 @@ def notify(db):
     if max_won > last_won:
         db.set_meta("tg_last_won_id", max_won)
 
-    # 3. Nuovo episodio podcast
-    pod = db.get_meta("podcast_meta") or {}
-    created_ts = float(pod.get("created_ts") or 0)
-    last_pod = float(db.get_meta("tg_last_podcast_ts", 0) or 0)
-    if created_ts > last_pod and pod.get("audio_url"):
-        fname = os.path.basename(pod["audio_url"])
-        row = db.one("SELECT mime, data FROM assets WHERE key=?", (fname,))
-        if row and row.get("data"):
-            cap = f"🎙️ <b>{html.escape(pod.get('title', 'Il Bar dello Spogliatoio'))}</b>\n{html.escape(pod.get('subtitle', ''))}\n🔗 <a href=\"{PUBLIC_URL}\">Ascolta e gioca su CombiBet</a>"
-            try:
-                _tg_send_audio(token, chat_id, fname, row["mime"], bytes(row["data"]), cap, pod.get("title", "Il Bar dello Spogliatoio"))
-                db.set_meta("tg_last_podcast_ts", created_ts)
-            except Exception as e:
-                print(f"[telegram] sendAudio errore: {e}")
