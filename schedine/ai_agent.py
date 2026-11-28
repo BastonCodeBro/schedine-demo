@@ -276,7 +276,13 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
             return fb_data, fb_model
         return None, f"elenco modelli non disponibile: {type(e).__name__}: {e}"
 
-    blocked = {m: t for m, t in (db.get_meta("ai_blocked") or {}).items() if t > time.time()}
+    if not db.get_meta("ai_blocked_v2"):
+        # le vecchie pause fisse di 18-24 ore scavalcavano la ricarica giornaliera: si riparte puliti
+        db.set_meta("ai_blocked", {})
+        db.set_meta("ai_blocked_v2", 1)
+    # nessuna pausa oltre la prossima ricarica della quota: dopo, Hydrogen torna subito il primo
+    reset_at = time.time() + _until_quota_reset()
+    blocked = {m: min(t, reset_at) for m, t in (db.get_meta("ai_blocked") or {}).items() if t > time.time()}
     models = [m for m in models if m not in blocked]
     if only:
         models = [m for m in models if m in only]
