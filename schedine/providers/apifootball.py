@@ -1,0 +1,185 @@
+"""Connettore facoltativo API-Football (https://www.api-football.com, piano gratuito 100 req/giorno).
+
+Se API_FOOTBALL_KEY non e' configurata, restituisce {} senza errori.
+Quando attiva, recupera con pochissime chiamate giornaliere (cache 8-12 ore):
+  - fixtures del giorno (1 chiamata per data)
+  - infortuni e squalifiche ufficiali del giorno (1 chiamata per data)
+  - predizioni / formazioni dettagliate per le partite prioritarie (fino al limite di quota)
+"""
+import json
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta
+
+from .oddsapi import _sim
+
+BASE = "https://v3.football.api-sports.io"
+
+# id campionato ESPN -> id lega API-Football
+AF_LEAGUE_MAP = {
+    "730": 135,    # Serie A
+    "3931": 136,   # Serie B
+    "700": 39,     # Premier League
+    "3914": 40,    # Championship
+    "740": 140,    # LaLiga
+    "3921": 141,   # LaLiga 2
+    "720": 78,     # Bundesliga
+    "3927": 79,    # 2. Bundesliga
+    "710": 61,     # Ligue 1
+    "3926": 62,    # Ligue 2
+    "775": 2,      # Champions League
+    "776": 3,      # Europa League
+    "20296": 848,  # Conference League
+    "725": 88,     # Eredivisie
+    "715": 94,     # Primeira Liga
+    "3946": 203,   # Super Lig
+    "3901": 144,   # Belgian Pro League
+    "735": 179,    # Scottish Premiership
+    "630": 71,     # Brasileirao
+    "745": 128,    # Liga Profesional Argentina
+    "770": 253,    # MLS
+    "760": 262,    # Liga MX
+    "21231": 307,  # Saudi Pro League
+}
+_REV_LEAGUES = {v: k for k, v in AF_LEAGUE_MAP.items()}
+
+
+def _get(path, key, **params):
+    q = f"?{urllib.parse.urlencode(params)}" if params else ""
+    req = urllib.request.Request(
+        f"{BASE}{path}{q}",
+        headers={"x-apisports-key": key, "User-Agent": "schedine-demo/2.0"},
+    )
+    with urllib.request.urlopen(req, timeout=25) as r:
+        rem = r.headers.get("x-ratelimit-requests-remaining")
+        return json.loads(r.read().decode("utf-8")), (int(rem) if rem and rem.isdigit() else None)
+
+
+def _match_fixture(fx, by_league):
+    lid = _REV_LEAGUES.get((fx.get("league") or {}).get("id"))
+    if not lid or lid not in by_league:
+        return None
+    fdate = ((fx.get("fixture") or {}).get("date") or "")[:19]
+    if not fdate:
+        return None
+    try:
+        ft = datetime.strptime(fdate, "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        return None
+    teams = fx.get("teams") or {}
+    fh = (teams.get("home") or {}).get("name", "")
+    fa = (teams.get("away") or {}).get("name", "")
+    best, score = None, 0.0
+    for ev in by_league[lid]:
+        try:
+            kt = datetime.strptime(ev["kickoff"][:19], "%Y-%m-%dT%H:%M:%S")
+        except ValueError:
+            continue
+        if abs((kt - ft).total_seconds()) > 5400:
+            continue
+        s = _sim(fh, ev["home"]) + _sim(fa, ev["away"])
+        if s > score:
+            best, score = ev, s
+    return best if best and score >= 1.0 else None
+
+
+def fetch_daily(db, key, espn_events, priority_ids=None, log=print):
+    """Restituisce {espn_event_id: {'injuries_home': [...], 'injuries_away': [...], 'af_advice': str}}."""
+    if not key:
+        return {}
+    now_ts = time.time()
+    cache = db.get_meta("af_cache") or {}
+    now_dt = datetime.utcnow()
+    days = [now_dt.strftime("%Y-%m-%d"), (now_dt + timedelta(days=1)).strftime("%Y-%m-%d")]
+    # Cache valida 8 ore per il giorno corrente
+    if cache.get("v") == 1 and now_ts - cache.get("t", 0) < 8 * 3600 and cache.get("days") == days:
+        return cache.get("data", {})
+
+    rem = db.get_meta("af_remaining")
+    if rem is not None and isinstance(rem, int) and rem < 12 and cache.get("data"):
+        return cache.get("data", {})
+
+    by_league = {}
+    for ev in espn_events:
+        if ev.get("league_key") in AF_LEAGUE_MAP and (ev.get("kickoff") or "")[:10] in days:
+            by_league.setdefault(ev["league_key"], []).append(ev)
+    if not by_league:
+        return {}
+
+    fx_to_ev = {}
+    out = {}
+    for day in days:
+        try:
+            res, rem_hdr = _get("/fixtures", key, date=day)
+            if rem_hdr is not None:
+                rem = rem_hdr
+                db.set_meta("af_remaining", rem)
+        except Exception as e:
+            log(f"[api-football] fixtures {day}: {type(e).__name__}: {e}")
+            continue
+        for fx in res.get("response") or []:
+            ev = _match_fixture(fx, by_league)
+            if not ev:
+                continue
+            fid = (fx.get("fixture") or {}).get("id")
+            if fid:
+                teams = fx.get("teams") or {}
+                fx_to_ev[fid] = (
+                    ev["id"],
+                    (teams.get("home") or {}).get("id"),
+                    (teams.get("away") or {}).get("id"),
+                )
+                out.setdefault(ev["id"], {"injuries_home": [], "injuries_away": [], "af_advice": ""})
+
+        if rem is not None and rem < 12:
+            break
+
+        try:
+            inj, rem_hdr = _get("/injuries", key, date=day)
+            if rem_hdr is not None:
+                rem = rem_hdr
+                db.set_meta("af_remaining", rem)
+        except Exception as e:
+            log(f"[api-football] injuries {day}: {type(e).__name__}: {e}")
+            inj = {}
+        for item in inj.get("response") or []:
+            fid = (item.get("fixture") or {}).get("id")
+            if fid not in fx_to_ev:
+                continue
+            eid, hid, aid = fx_to_ev[fid]
+            tid = (item.get("team") or {}).get("id")
+            player = (item.get("player") or {}).get("name") or "?"
+            reason = (item.get("player") or {}).get("reason") or item.get("type") or "out"
+            txt = f"{player} ({reason})"
+            bucket = out[eid]["injuries_home"] if tid == hid else out[eid]["injuries_away"]
+            if txt not in bucket and len(bucket) < 8:
+                bucket.append(txt)
+
+    # Opzionale: predictions per le partite prioritarie se rimane ampio margine di quota giornaliera
+    prio = set(priority_ids or ())
+    if prio and (rem is None or rem >= 30):
+        asked = 0
+        for fid, (eid, _, _) in fx_to_ev.items():
+            if eid not in prio or asked >= 10:
+                continue
+            try:
+                pr, rem_hdr = _get("/predictions", key, fixture=fid)
+                asked += 1
+                if rem_hdr is not None:
+                    rem = rem_hdr
+                    db.set_meta("af_remaining", rem)
+                resp = (pr.get("response") or [{}])[0]
+                preds = resp.get("predictions") or {}
+                advice = preds.get("advice") or ""
+                if advice:
+                    out[eid]["af_advice"] = advice[:180]
+                if rem is not None and rem < 20:
+                    break
+            except Exception:
+                break
+
+    db.set_meta("af_cache", {"v": 1, "t": now_ts, "days": days, "data": out})
+    log(f"[api-football] abbinate {len(out)} partite (rimaste ~{rem} req)")
+    return out

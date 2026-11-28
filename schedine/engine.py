@@ -157,9 +157,11 @@ class Engine:
                 self.db.conn.commit()
 
     def _shared_context(self, events, cands=None):
-        """Informazioni comuni a tutti i portafogli: modello statistico, notizie, apprendimento, eta' quote."""
+        """Informazioni comuni a tutti i portafogli: modello statistico, dossier completo, notizie, apprendimento."""
         from . import learning
-        ctx = {"db": self.db, "cfg": self.cfg, "ratings": None, "intel": {}, "oa_age_h": 0.0, "news_cache": {},
+        has_gem = bool(os.environ.get("GEMINI_API_KEY") or (self.cfg or {}).get("gemini_api_key"))
+        ctx = {"db": self.db, "cfg": self.cfg, "ratings": None, "intel": {}, "dossiers": {},
+               "has_gemini": has_gem, "oa_age_h": 0.0, "news_cache": {},
                "intel_cal": learning.intel_calibration(self.db),
                "profiles": {b.id: learning.BotProfile(self.db, b.id) for b in ALL_BOTS}}
         if self.provider.name != "real":
@@ -172,6 +174,14 @@ class Engine:
             print(f"[modello] campionati con abbastanza dati: {len(ctx['ratings'].leagues)}")
         except Exception as e:
             print(f"[modello] non disponibile: {type(e).__name__}: {e}")
+        open_evs = self.db.open_events()
+        try:
+            from . import dossier
+            ctx["dossiers"] = dossier.build_dossiers(self.db, open_evs, ratings=ctx["ratings"], cfg=self.cfg)
+            print(f"[dossier] partite profilate: {len(ctx['dossiers'])}")
+        except Exception as e:
+            traceback.print_exc()
+            print(f"[dossier] non disponibile: {type(e).__name__}: {e}")
         priority_ids = set()
         if cands:
             from .markets import market_probabilities
@@ -196,7 +206,14 @@ class Engine:
                         priority_ids.add(eid)
         try:
             from . import intel
-            ctx["intel"] = intel.update(self.db, self.db.open_events(), self.cfg, priority_ids=priority_ids)
+            res = intel.update(self.db, open_evs, self.cfg, priority_ids=priority_ids, dossiers=ctx["dossiers"])
+            ctx["intel"], summaries, af_data = res
+            if summaries or af_data:
+                from . import dossier
+                ctx["dossiers"] = dossier.build_dossiers(
+                    self.db, open_evs, ratings=ctx["ratings"], cfg=self.cfg,
+                    summaries=summaries, af_data=af_data,
+                )
         except Exception as e:
             traceback.print_exc()
             print(f"[intel] non disponibile: {type(e).__name__}: {e}")

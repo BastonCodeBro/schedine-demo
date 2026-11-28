@@ -1,0 +1,431 @@
+"""Dossier Partita condiviso e paletti oggettivi per tutti gli agenti.
+
+Raccoglie in un'unica struttura per ogni partita:
+- Forma ultime 5 e 10 gare, punti/partita, gol fatti/subiti, clean sheet, siccita' gol, % Over 2.5, % GG
+- Rendimento separato Casa (per la squadra di casa) e Trasferta (per l'ospite)
+- Giorni di riposo dall'ultima partita e gare negli ultimi 14 giorni (fatica di coppa)
+- Scontri diretti (H2H) dai risultati storici ed ESPN
+- Classifica (posizione, punti, DR) e formazioni/infortuni (da ESPN / API-Football)
+- Previsioni del modello Dixon-Coles vs quote attuali e movimento quote
+- Guardrail oggettivo (`dossier_guardrail`) che impedisce scommesse assurde o contro-segnale
+"""
+import json
+import time
+from collections import defaultdict
+from datetime import date, datetime, timedelta
+
+from .markets import consensus_probabilities, market_probabilities
+
+CORE_LEAGUES = {
+    # Top 5 Europa + Coppe Europee + Mondiale
+    "730", "700", "740", "720", "710",
+    "775", "776", "20296", "606",
+    # Seconde divisioni Top 5
+    "3931", "3914", "3921", "3927", "3926",
+    # Altri campionati europei affidabili
+    "725", "715", "3901", "3946", "735", "3907", "3911", "3955", "3913", "3960", "3945",
+    # Coppe nazionali principali
+    "3956", "3918", "3920", "3951", "3954",
+    # Top Americhe & Mondo
+    "630", "745", "770", "760", "21231", "783",
+}
+
+
+def _match_outcome(gf, ga):
+    return "W" if gf > ga else ("D" if gf == ga else "L")
+
+
+def _pts(res):
+    return 3 if res == "W" else (1 if res == "D" else 0)
+
+
+class TeamHistoryIndex:
+    """Indicizza una volta per tick tutta la tabella results per calcoli istantanei di forma, split, H2H e riposo."""
+
+    def __init__(self, db):
+        self.by_team = defaultdict(list)
+        self.by_pair = defaultdict(list)
+        rows = db.q("SELECT day, league_key, home_id, away_id, home, away, hg, ag FROM results ORDER BY day DESC")
+        for r in rows:
+            hid, aid = str(r["home_id"] or ""), str(r["away_id"] or "")
+            if not hid or not aid:
+                continue
+            day = r["day"]
+            hg, ag = int(r["hg"]), int(r["ag"])
+            self.by_team[hid].append((day, True, aid, r["away"], hg, ag))
+            self.by_team[aid].append((day, False, hid, r["home"], ag, hg))
+            pair = (hid, aid) if hid < aid else (aid, hid)
+            self.by_pair[pair].append((day, hid, aid, hg, ag))
+
+    def team_stats(self, team_id, match_day, side):
+        """side: 'home' o 'away'. Calcola forma 5/10, split sede, strisce, gol, Over/GG e riposo."""
+        tid = str(team_id or "")
+        hist = [g for g in self.by_team.get(tid, ()) if g[0] < match_day]
+        if not hist:
+            return {}
+        last5 = hist[:5]
+        last10 = hist[:10]
+        res5 = [_match_outcome(g[4], g[5]) for g in last5]
+        res10 = [_match_outcome(g[4], g[5]) for g in last10]
+
+        def _agg(games):
+            n = len(games)
+            if not n:
+                return 0.0, 0.0, 0.0, 0.0, 0.0
+            pts = sum(_pts(_match_outcome(g[4], g[5])) for g in games)
+            gf = sum(g[4] for g in games)
+            ga = sum(g[5] for g in games)
+            ov = sum(1 for g in games if g[4] + g[5] >= 3)
+            gg = sum(1 for g in games if g[4] > 0 and g[5] > 0)
+            return round(pts / n, 2), round(gf / n, 2), round(ga / n, 2), round(ov / n, 2), round(gg / n, 2)
+
+        ppg5, gf5, ga5, _, _ = _agg(last5)
+        ppg10, gf10, ga10, ov10, gg10 = _agg(last10)
+
+        # Strisce correnti
+        win_s = loss_s = unb_s = winless_s = 0
+        for g in hist:
+            r = _match_outcome(g[4], g[5])
+            if r == "W":
+                win_s += 1
+            else:
+                break
+        for g in hist:
+            r = _match_outcome(g[4], g[5])
+            if r == "L":
+                loss_s += 1
+            else:
+                break
+        for g in hist:
+            r = _match_outcome(g[4], g[5])
+            if r in ("W", "D"):
+                unb_s += 1
+            else:
+                break
+        for g in hist:
+            r = _match_outcome(g[4], g[5])
+            if r in ("D", "L"):
+                winless_s += 1
+            else:
+                break
+
+        want_home = side == "home"
+        split_games = [g for g in hist if g[1] == want_home][:8]
+        s_ppg, s_gf, s_ga, s_ov, _ = _agg(split_games)
+        s_res = [_match_outcome(g[4], g[5]) for g in split_games[:5]]
+
+        # Riposo e densita' calendario
+        rest_days = None
+        games_14d = 0
+        try:
+            md = date.fromisoformat(match_day[:10])
+            rest_days = (md - date.fromisoformat(hist[0][0])).days
+            cut14 = (md - timedelta(days=14)).isoformat()
+            games_14d = sum(1 for g in hist if g[0] >= cut14)
+        except Exception:
+            pass
+
+        return {
+            "n": len(hist),
+            "form5": "".join(res5),
+            "ppg5": ppg5,
+            "ppg10": ppg10,
+            "gf5": gf5,
+            "ga5": ga5,
+            "gf10": gf10,
+            "ga10": ga10,
+            "over25_10": ov10,
+            "btts_10": gg10,
+            "cs5": sum(1 for g in last5 if g[5] == 0),
+            "fts5": sum(1 for g in last5 if g[4] == 0),
+            "win_streak": win_s,
+            "loss_streak": loss_s,
+            "unbeaten_streak": unb_s,
+            "winless_streak": winless_s,
+            "split_n": len(split_games),
+            "split_form5": "".join(s_res),
+            "split_ppg": s_ppg,
+            "split_gf": s_gf,
+            "split_ga": s_ga,
+            "split_over25": s_ov,
+            "split_w": sum(1 for g in split_games if g[4] > g[5]),
+            "split_d": sum(1 for g in split_games if g[4] == g[5]),
+            "split_l": sum(1 for g in split_games if g[4] < g[5]),
+            "rest_days": rest_days,
+            "games_14d": games_14d,
+        }
+
+    def h2h(self, home_id, away_id, match_day):
+        hid, aid = str(home_id or ""), str(away_id or "")
+        if not hid or not aid:
+            return None
+        pair = (hid, aid) if hid < aid else (aid, hid)
+        games = [g for g in self.by_pair.get(pair, ()) if g[0] < match_day][:6]
+        if not games:
+            return None
+        hw = dr = aw = tot_g = 0
+        recent = []
+        for day, h, a, hg, ag in games:
+            tot_g += hg + ag
+            if hg == ag:
+                dr += 1
+            elif (h == hid and hg > ag) or (a == hid and ag > hg):
+                hw += 1
+            else:
+                aw += 1
+            recent.append(f"{day[5:]}: {hg}-{ag}" if h == hid else f"{day[5:]}: {ag}-{hg}")
+        return {
+            "n": len(games),
+            "home_w": hw,
+            "draws": dr,
+            "away_w": aw,
+            "avg_goals": round(tot_g / len(games), 2),
+            "recent": recent[:4],
+        }
+
+
+def _find_standing(standings_map, team_name):
+    if not standings_map or not team_name:
+        return None
+    low = team_name.lower()
+    if low in standings_map:
+        return standings_map[low]
+    for k, v in standings_map.items():
+        if low in k or k in low:
+            return v
+    return None
+
+
+def _market_move(ev):
+    ex = ev.get("extra") or {}
+    op = ex.get("open_1x2") or {}
+    o1 = ev.get("odds", {}).get("1X2", {})
+    if not op or not o1:
+        return {}
+    now_best = {s: max(b.values()) for s, b in o1.items() if b}
+    if not all(op.get(s) and now_best.get(s) for s in ("1", "X", "2")):
+        return {}
+    to = sum(1 / op[s] for s in ("1", "X", "2"))
+    tn = sum(1 / now_best[s] for s in ("1", "X", "2"))
+    return {s: round(((1 / now_best[s]) / tn - (1 / op[s]) / to) * 100, 1) for s in ("1", "X", "2")}
+
+
+def _compute_flags(hs, aws, model_lh, model_la):
+    flags = []
+    if hs:
+        if hs.get("loss_streak", 0) >= 3 or (hs.get("n", 0) >= 5 and hs.get("ppg5", 3) <= 0.6 and hs.get("winless_streak", 0) >= 4):
+            flags.append("home_crisis")
+        if hs.get("win_streak", 0) >= 3 or (hs.get("n", 0) >= 5 and hs.get("ppg5", 0) >= 2.2):
+            flags.append("home_hot")
+        if hs.get("n", 0) >= 5 and hs.get("fts5", 0) >= 3:
+            flags.append("home_scoring_drought")
+    if aws:
+        if aws.get("loss_streak", 0) >= 3 or (aws.get("n", 0) >= 5 and aws.get("ppg5", 3) <= 0.6 and aws.get("winless_streak", 0) >= 4):
+            flags.append("away_crisis")
+        if aws.get("win_streak", 0) >= 3 or (aws.get("n", 0) >= 5 and aws.get("ppg5", 0) >= 2.2):
+            flags.append("away_hot")
+        if aws.get("n", 0) >= 5 and aws.get("fts5", 0) >= 3:
+            flags.append("away_scoring_drought")
+    hr, ar = (hs or {}).get("rest_days"), (aws or {}).get("rest_days")
+    hg14, ag14 = (hs or {}).get("games_14d", 0), (aws or {}).get("games_14d", 0)
+    if hr is not None and hr <= 3 and hg14 >= 4 and (ar is None or ar - hr >= 2):
+        flags.append("home_fatigue")
+    if ar is not None and ar <= 3 and ag14 >= 4 and (hr is None or hr - ar >= 2):
+        flags.append("away_fatigue")
+
+    if hs and aws and hs.get("n", 0) >= 6 and aws.get("n", 0) >= 6:
+        avg_ov = 0.5 * (hs.get("over25_10", 0.5) + aws.get("over25_10", 0.5))
+        tot_lam = (model_lh + model_la) if (model_lh and model_la) else None
+        if avg_ov >= 0.65 and (tot_lam is None or tot_lam >= 2.75):
+            flags.append("high_scoring_env")
+        elif avg_ov <= 0.35 and (tot_lam is None or tot_lam <= 2.25):
+            flags.append("low_scoring_env")
+    return flags
+
+
+def load_dossiers(db, event_ids=None):
+    if event_ids is not None:
+        ids = list(event_ids)
+        if not ids:
+            return {}
+        marks = ",".join("?" * len(ids))
+        rows = db.q(f"SELECT event_id, data FROM dossiers WHERE event_id IN ({marks})", ids)
+    else:
+        rows = db.q("""SELECT d.event_id, d.data FROM dossiers d
+                       JOIN events e ON e.id=d.event_id WHERE e.status='open'""")
+    return {r["event_id"]: json.loads(r["data"]) for r in rows}
+
+
+def build_dossiers(db, events, ratings=None, cfg=None, summaries=None, af_data=None, horizon_h=56):
+    """Costruisce e aggiorna i Dossier Partita per le gare imminenti e salva in SQLite."""
+    idx = TeamHistoryIndex(db)
+    existing = load_dossiers(db, [e["id"] for e in events])
+    now = datetime.utcnow()
+    cutoff = (now + timedelta(hours=horizon_h)).strftime("%Y-%m-%dT%H:%M")
+    summaries = summaries or {}
+    af_data = af_data or {}
+
+    out = {}
+    to_save = []
+    now_ts = time.time()
+    for ev in events:
+        eid = ev["id"]
+        is_core = ev.get("league_key") in CORE_LEAGUES
+        if (ev.get("kickoff") or "")[:16] > cutoff and not is_core and eid not in summaries:
+            continue
+        prev = existing.get(eid) or {}
+        ex = ev.get("extra") or {}
+        day = (ev.get("kickoff") or "")[:10] or now.strftime("%Y-%m-%d")
+
+        hs = idx.team_stats(ex.get("home_id"), day, "home")
+        aws = idx.team_stats(ex.get("away_id"), day, "away")
+        h2h = idx.h2h(ex.get("home_id"), ex.get("away_id"), day)
+
+        summ = summaries.get(eid) or {}
+        if not h2h and summ.get("h2h_espn"):
+            he = summ["h2h_espn"]
+            h2h = {"n": len(he.get("games") or []), "summary": he.get("summary", ""), "recent": he.get("games") or []}
+        elif not h2h and prev.get("h2h"):
+            h2h = prev.get("h2h")
+
+        smap = summ.get("standings_map") or {}
+        rank_h = _find_standing(smap, ev["home"]) or prev.get("rank_home")
+        rank_a = _find_standing(smap, ev["away"]) or prev.get("rank_away")
+
+        lineups = summ.get("formazioni") or prev.get("lineups")
+        af = af_data.get(eid) or {}
+        inj_h = af.get("injuries_home") or prev.get("injuries_home") or []
+        inj_a = af.get("injuries_away") or prev.get("injuries_away") or []
+        af_advice = af.get("af_advice") or prev.get("af_advice") or ""
+
+        lam = ratings.predict(ev) if ratings else None
+        model_probs = None
+        if lam:
+            mp = market_probabilities(*lam)
+            model_probs = {
+                "1X2": {k: round(v, 3) for k, v in mp["1X2"].items()},
+                "OU2.5": {k: round(v, 3) for k, v in mp["OU2.5"].items()},
+                "GGNG": {k: round(v, 3) for k, v in mp["GGNG"].items()},
+            }
+        fair = consensus_probabilities(ev.get("odds") or {})
+        mkt_1x2 = {k: round(v, 3) for k, v in (fair.get("1X2") or {}).items()}
+        mkt_ou25 = {k: round(v, 3) for k, v in (fair.get("OU2.5") or {}).items()}
+
+        model_lh = round(lam[0], 2) if lam else None
+        model_la = round(lam[1], 2) if lam else None
+        flags = _compute_flags(hs, aws, model_lh, model_la)
+
+        dos = {
+            "is_core": is_core,
+            "espn_id": ex.get("espn_id", ""),
+            "espn_form_home": ex.get("home_form", ""),
+            "espn_form_away": ex.get("away_form", ""),
+            "espn_rec_home": ex.get("home_rec", ""),
+            "espn_rec_away": ex.get("away_rec", ""),
+            "home_stats": hs,
+            "away_stats": aws,
+            "rank_home": rank_h,
+            "rank_away": rank_a,
+            "h2h": h2h,
+            "lineups": lineups,
+            "injuries_home": inj_h,
+            "injuries_away": inj_a,
+            "af_advice": af_advice,
+            "model_lh": model_lh,
+            "model_la": model_la,
+            "model_probs": model_probs,
+            "market_1x2": mkt_1x2,
+            "market_ou25": mkt_ou25,
+            "move_1x2": _market_move(ev),
+            "flags": flags,
+        }
+        out[eid] = dos
+        to_save.append((eid, now_ts, json.dumps(dos, ensure_ascii=False, separators=(",", ":"))))
+
+    if to_save:
+        with db.lock:
+            db.conn.executemany("INSERT OR REPLACE INTO dossiers VALUES(?,?,?)", to_save)
+            db.conn.commit()
+    return out
+
+
+def dossier_guardrail(dossier, intel_item, market, sel, odds, model_p=None, market_p=None):
+    """Paletto oggettivo condiviso: blocca scommesse contraddittorie, su squadre in crisi o quote alte infondate.
+
+    Restituisce (ok: bool, ev_penalty: float, warnings: list[str]).
+    """
+    warnings = []
+    ev_pen = 0.0
+    dos = dossier or {}
+    flags = set(dos.get("flags") or ())
+    it = intel_item or {}
+
+    # 1. Veto esplicito dall'analisi notizie (sconsigliato_su)
+    avoid = {str(x).strip().lower() for x in (it.get("sconsigliato_su") or ())}
+    if sel.lower() in avoid or f"{market}:{sel}".lower() in avoid:
+        return False, 0.0, [f"esito {sel} sconsigliato dalle notizie"]
+
+    side = None
+    if market in ("1X2", "DNB") and sel in ("1", "2"):
+        side = sel
+    elif market == "DC" and sel == "1X":
+        side = "1"
+    elif market == "DC" and sel == "X2":
+        side = "2"
+
+    if side and ((side == "1" and ("home" in avoid or "1" in avoid)) or (side == "2" and ("away" in avoid or "2" in avoid))):
+        return False, 0.0, [f"lato {side} sconsigliato dalle notizie"]
+
+    ic = float(it.get("impatto_casa") or 0)
+    fid = float(it.get("fiducia") or 0)
+    inj_h = len(it.get("assenze_casa") or dos.get("injuries_home") or ())
+    inj_a = len(it.get("assenze_ospite") or dos.get("injuries_away") or ())
+
+    # 2. Veto crisi di forma / striscia negativa sul lato giocato
+    if side == "1" and "home_crisis" in flags and "away_crisis" not in flags:
+        if not (ic >= 6.0 and fid >= 0.75):
+            return False, 0.0, ["squadra di casa in crisi di forma"]
+    if side == "2" and "away_crisis" in flags and "home_crisis" not in flags:
+        if not (ic <= -6.0 and fid >= 0.75):
+            return False, 0.0, ["squadra ospite in crisi di forma"]
+
+    # 3. Veto assenze pesanti o impatto notizie contro la giocata
+    if side == "1" and ((ic <= -2.5 and fid >= 0.55) or (inj_h >= 3 and ic < 0)):
+        return False, 0.0, ["assenze/notizie negative contro la squadra di casa"]
+    if side == "2" and ((ic >= 2.5 and fid >= 0.55) or (inj_a >= 3 and ic > 0)):
+        return False, 0.0, ["assenze/notizie negative contro la squadra ospite"]
+
+    # 4. Veto pareggi / quote alte senza forte supporto oggettivo
+    if market == "1X2" and sel == "X" and odds > 3.60:
+        if not (model_p is not None and model_p >= 0.28 and "home_hot" not in flags and "away_hot" not in flags):
+            return False, 0.0, ["pareggio ad alta quota non supportato"]
+    if odds > 3.80:
+        has_model = model_p is not None and market_p is not None and model_p >= market_p + 0.04
+        has_news = fid >= 0.70 and ((side == "1" and ic >= 4.0) or (side == "2" and ic <= -4.0))
+        if not (has_model or has_news):
+            return False, 0.0, ["quota alta senza supporto convergente"]
+
+    # 5. Coerenza modello-mercato su mercati principali
+    if model_p is not None and market_p is not None and market in ("1X2", "DNB", "OU1.5", "OU2.5", "OU3.5"):
+        if model_p < market_p - 0.08:
+            return False, 0.0, ["modello statistico nettamente contrario"]
+
+    # 6. Penalita' fatica / siccita' gol
+    if side == "1" and "home_fatigue" in flags:
+        ev_pen += 0.025
+        warnings.append("fatica calendario casa")
+    if side == "2" and "away_fatigue" in flags:
+        ev_pen += 0.025
+        warnings.append("fatica calendario ospite")
+
+    if market in ("OU2.5", "OU3.5") and sel == "Over":
+        if "low_scoring_env" in flags or ("home_scoring_drought" in flags and "away_scoring_drought" in flags):
+            return False, 0.0, ["tendenza gol fortemente contraria all'Over"]
+        if "home_scoring_drought" in flags or "away_scoring_drought" in flags:
+            ev_pen += 0.025
+            warnings.append("siccita' gol recente")
+    if market in ("OU1.5", "OU2.5") and sel == "Under" and "high_scoring_env" in flags:
+        ev_pen += 0.025
+        warnings.append("entrambe squadre ad alto ritmo Over")
+
+    return True, round(ev_pen, 4), warnings

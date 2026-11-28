@@ -1,23 +1,25 @@
 """I 5 portafogli: cinque persone, cinque strategie, ognuna con il suo saldo virtuale.
-Tutti usano l'analisi di notizie e social (intel.py) oltre a quote e statistiche.
+Tutti condividono il Dossier Partita completo (forma, casa/trasferta, classifica, H2H, riposo,
+Dixon-Coles, notizie/infortuni) e i paletti oggettivi `dossier_guardrail`.
 
 Per ogni esito il programma conosce:
   odds   = la quota migliore disponibile e chi la offre (book)
   books  = tutte le quote dei bookmaker per quell'esito
-  prob   = probabilita' "di mercato": media dei bookmaker senza margine
+  prob   = probabilita' "di mercato": media dei bookmaker senza margine (power method)
   sharp  = probabilita' secondo i bookmaker piu' precisi (Pinnacle, exchange), se disponibili
   real   = True se la quota e' di un bookmaker vero, False se e' una stima del modello
 """
 import random
 
-from .markets import EST_BOOK, consensus_probabilities, is_exclusive, market_probabilities
+from .dossier import CORE_LEAGUES, dossier_guardrail
+from .markets import EST_BOOK, consensus_probabilities, is_exclusive, market_probabilities, power_novig
 
 SHARP_BOOKS = ("Pinnacle",)
 DK = "DraftKings"   # quote ESPN in tempo reale (le altre sono una fotografia giornaliera)
 
 
 def _sharp_probs(sels):
-    """Probabilita' 'giuste' di un mercato dai bookmaker sharp (Pinnacle, poi exchange)."""
+    """Probabilita' 'giuste' di un mercato dai bookmaker sharp (Pinnacle, poi exchange) con power method."""
     names = list(sels)
     for group in (SHARP_BOOKS, None):
         books = [b for b in set().union(*[set(v) for v in sels.values()])
@@ -26,8 +28,9 @@ def _sharp_probs(sels):
         for b in books:
             prices = [sels[s].get(b) for s in names]
             if all(prices):
-                tot = sum(1 / p for p in prices)
-                probs.append({s: (1 / p) / tot for s, p in zip(names, prices)})
+                pn = power_novig({s: p for s, p in zip(names, prices)})
+                if pn:
+                    probs.append(pn)
         if probs:
             return {s: sum(p[s] for p in probs) / len(probs) for s in names}, ("Pinnacle" if group else "exchange")
     return None, None
@@ -71,26 +74,13 @@ def build_candidates(events):
     return out
 
 
-def _distinct(cands, n, used=()):
-    seen, out = set(used), []
-    for c in cands:
-        eid = c.event["id"]
-        if eid in seen:
-            continue
-        seen.add(eid)
-        out.append(c)
-        if len(out) == n:
-            break
-    return out
-
-
 def _round_stake(x):
     return max(1.0, round(x * 2) / 2)
 
 
 class Bot:
     id = name = nick = description = ""
-    daily_max = 10
+    daily_max = 5
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
         """Restituisce una lista di (puntata, [Candidate, ...], nota)."""
@@ -116,17 +106,62 @@ def _learn(ctx, bot_id, c):
     return ok, ev_pen, mult
 
 
-def _news_note(item, d):
-    if not item or abs(d) < 0.005:
+def _eligible_event(ev, ctx):
+    """True se la partita e' in una Core League, ha un Dossier e (se Gemini e' attivo) ha anche Intel."""
+    if ev.get("provider") == "sim":
+        return True
+    if ev.get("league_key") not in CORE_LEAGUES:
+        return False
+    eid = ev["id"]
+    if eid not in (ctx.get("dossiers") or {}):
+        return False
+    if ctx.get("has_gemini") and eid not in (ctx.get("intel") or {}):
+        return False
+    return True
+
+
+def _model_prob(c, ctx, cache):
+    ratings = ctx.get("ratings")
+    if not ratings:
+        return None
+    eid = c.event["id"]
+    if eid not in cache:
+        lam = ratings.predict(c.event)
+        cache[eid] = market_probabilities(*lam) if lam else None
+    return cache[eid] and cache[eid].get(c.market, {}).get(c.sel)
+
+
+def _dossier_context(dos):
+    """Riassunto compatto forma/classifica da inserire nelle motivazioni."""
+    if not dos:
         return ""
-    return f" Notizie: {item.get('sintesi', '')} ({d * 100:+.1f} punti)."
+    hs = dos.get("home_stats") or {}
+    aws = dos.get("away_stats") or {}
+    rh = dos.get("rank_home") or {}
+    ra = dos.get("rank_away") or {}
+    bits = []
+    if hs.get("form5") or aws.get("form5"):
+        bits.append(f"Forma {hs.get('form5') or dos.get('espn_form_home') or '?'} vs {aws.get('form5') or dos.get('espn_form_away') or '?'}")
+    if rh.get("rank") and ra.get("rank"):
+        bits.append(f"Classifica {rh['rank']}° vs {ra['rank']}°")
+    return (" [" + " · ".join(bits) + "]") if bits else ""
 
 
-def _surebets(cands, bankroll, used, left):
+def _news_note(item, d):
+    if not item:
+        return ""
+    s = item.get("sintesi", "")
+    if not s:
+        return ""
+    delta_txt = f" ({d * 100:+.1f} punti)" if abs(d) >= 0.005 else ""
+    return f" Notizie: {s}{delta_txt}."
+
+
+def _surebets(cands, bankroll, used, left, ctx):
     """Combinazioni di quote di bookmaker diversi che garantiscono un guadagno."""
     groups = {}
     for c in cands:
-        if c.real and is_exclusive(c.market) and c.event["id"] not in used:
+        if c.real and is_exclusive(c.market) and c.event["id"] not in used and _eligible_event(c.event, ctx):
             groups.setdefault((c.event["id"], c.market), []).append(c)
     arbs = []
     for (eid, mkt), cs in groups.items():
@@ -150,7 +185,7 @@ def _surebets(cands, bankroll, used, left):
         eid = picks[0][0].event["id"]
         if eid in seen or len(out) + len(picks) > left:
             continue
-        need = s * max(p for _, p, _ in picks) * 1.01  # ogni puntata almeno 1 euro
+        need = s * max(p for _, p, _ in picks) * 1.01
         total = max(min(bankroll * 0.05, 100.0), need)
         if total > bankroll * 0.10:
             continue
@@ -165,138 +200,203 @@ def _surebets(cands, bankroll, used, left):
 
 class Marco(Bot):
     id, name, nick = "value", "Marco", "lo Sharp"
-    description = ("Gioca come i professionisti: parte dal prezzo 'giusto' dei bookmaker più precisi (Pinnacle ed "
-                   "exchange), lo corregge con le notizie dell'ultima ora e scommette solo se un altro bookmaker paga "
-                   "almeno il 2,5% in più. Prende anche le surebet. Singole, 1/4 di Kelly (max 2% del saldo).")
-    daily_max = 15
+    description = ("Cerca valore reale rispetto ai bookmaker sharp (Pinnacle/exchange) sui campionati "
+                   "principali, incrociando Dossier forma, Dixon-Coles e notizie. Niente pareggi o quote "
+                   "estreme senza supporto oggettivo. Singole 1.40-3.50, 1/4 di Kelly (max 2%).")
+    daily_max = 5
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
         age = ctx.get("oa_age_h", 99)
-        if age > 18:  # fotografia delle quote troppo vecchia: non si fida
+        if age > 18:
             return []
-        out = _surebets(cands, bankroll, used, ctx["left"]) if age <= 8 else []
+        out = _surebets(cands, bankroll, used, ctx["left"], ctx) if age <= 8 else []
         seen = set(used) | {legs[0].event["id"] for _, legs, _ in out}
+        mcache = {}
+        dossiers = ctx.get("dossiers") or {}
         pool = []
         for c in cands:
-            if not c.sharp or c.market.startswith("HT") or c.event["id"] in seen:
+            if not c.sharp or c.market not in ("1X2", "DNB", "OU1.5", "OU2.5", "OU3.5"):
+                continue
+            if c.event["id"] in seen or not _eligible_event(c.event, ctx):
                 continue
             price, book = c.best(exclude=SHARP_BOOKS + (DK,))
-            if not price or not 1.30 <= price <= 5.50:
+            if not price or not 1.40 <= price <= 3.50:
                 continue
-            ok, ev_pen, sm = _learn(ctx, self.id, c.priced(price, book))
+            if c.market == "1X2" and c.sel == "X" and price > 3.30:
+                continue
+            # Richiede di battere davvero il prezzo fair di Pinnacle (mai giocare sotto il prezzo sharp!)
+            if price <= 1.0 / c.sharp:
+                continue
+            cand = c.priced(price, book)
+            ok, ev_pen, sm = _learn(ctx, self.id, cand)
             if not ok:
                 continue
             d, item = news_adj(c, ctx)
             if age > 8 and d < 0.015:
                 continue
+            dos = dossiers.get(c.event["id"])
+            mp = _model_prob(c, ctx, mcache)
+            g_ok, g_pen, _ = dossier_guardrail(dos, item, c.market, c.sel, price, model_p=mp, market_p=c.sharp)
+            if not g_ok:
+                continue
             p = c.sharp + d
             ev = p * price - 1
-            if ev >= (0.035 if age > 8 else 0.025) + ev_pen and p >= 0.10:
-                pool.append((ev, p, d, item, price, book, sm, c))
+            min_ev = (0.04 if age > 8 else 0.03) + ev_pen + g_pen
+            if ev >= min_ev and p >= 0.25:
+                pool.append((ev, p, d, item, dos, price, book, sm, c))
         pool.sort(key=lambda x: x[0], reverse=True)
-        for ev, p, d, item, price, book, sm, c in pool:
+        for ev, p, d, item, dos, price, book, sm, c in pool:
             if c.event["id"] in seen or len(out) >= ctx["left"]:
                 continue
             seen.add(c.event["id"])
             kelly = ev / (price - 1)
             out.append((_round_stake(bankroll * min(0.02, 0.25 * kelly) * sm), [c.priced(price, book)],
-                        f"Quota {price:.2f} su {book}: {ev * 100:+.1f}% di valore rispetto al prezzo giusto di "
-                        f"{c.sharp_src} ({1 / c.sharp:.2f}).{_news_note(item, d)}"))
+                        f"Quota {price:.2f} su {book}: {ev * 100:+.1f}% rispetto al prezzo equo {c.sharp_src} "
+                        f"({1 / c.sharp:.2f}).{_dossier_context(dos)}{_news_note(item, d)}"))
         return out
 
 
 class Giulia(Bot):
     id, name, nick = "favoriti", "Giulia", "la Prudente"
-    description = ("Singole sulle favorite (58-84%) solo se notizie e social sono a loro favore o neutri: scarta "
-                   "le favorite con assenze o problemi e adatta le puntate dallo storico. Sceglie il bookmaker "
-                   "che paga di più. Puntata base 1,5% del saldo, max 4 al giorno.")
+    description = ("Singole solide (56-82%, quote 1.35-2.10) solo su squadre con forma recente e rendimento "
+                   "casa/trasferta positivi, zero crisi o assenze pesanti e notizie favorevoli/neutre. "
+                   "Puntata base 1,5% adattata allo storico, max 4 al giorno.")
     daily_max = 4
 
+    def _side_form_ok(self, dos, market, sel):
+        if not dos:
+            return True
+        hs = dos.get("home_stats") or {}
+        aws = dos.get("away_stats") or {}
+        if market in ("1X2", "DNB", "DC"):
+            if sel in ("1", "1X") and hs.get("n", 0) >= 5:
+                if hs.get("ppg5", 0) < 1.4 or hs.get("loss_streak", 0) >= 2:
+                    return False
+                if hs.get("split_n", 0) >= 3 and hs.get("split_ppg", 0) < 1.3:
+                    return False
+                if aws.get("n", 0) >= 5 and hs.get("ppg5", 0) < aws.get("ppg5", 0) - 0.4:
+                    return False
+            elif sel in ("2", "X2") and aws.get("n", 0) >= 5:
+                if aws.get("ppg5", 0) < 1.4 or aws.get("loss_streak", 0) >= 2:
+                    return False
+                if aws.get("split_n", 0) >= 3 and aws.get("split_ppg", 0) < 1.0:
+                    return False
+                if hs.get("n", 0) >= 5 and aws.get("ppg5", 0) < hs.get("ppg5", 0) - 0.4:
+                    return False
+        elif market == "OU2.5" and hs.get("n", 0) >= 6 and aws.get("n", 0) >= 6:
+            avg_ov = 0.5 * (hs.get("over25_10", 0.5) + aws.get("over25_10", 0.5))
+            if sel == "Over" and avg_ov < 0.50:
+                return False
+            if sel == "Under" and avg_ov > 0.52:
+                return False
+        return True
+
     def make_slips(self, cands, bankroll, rng, used, ctx):
+        dossiers = ctx.get("dossiers") or {}
+        mcache = {}
         pool = []
         for c in cands:
-            if not c.real or c.market not in ("1X2", "DNB", "OU2.5"):
+            if not c.real or c.market not in ("1X2", "DNB", "DC", "OU1.5", "OU2.5"):
+                continue
+            if c.event["id"] in used or not _eligible_event(c.event, ctx):
+                continue
+            if not 1.35 <= c.odds <= 2.10:
                 continue
             ok, ev_pen, sm = _learn(ctx, self.id, c)
             if not ok:
                 continue
+            dos = dossiers.get(c.event["id"])
+            if not self._side_form_ok(dos, c.market, c.sel):
+                continue
             d, item = news_adj(c, ctx)
-            if d < -0.005:
-                continue  # notizie negative: meglio lasciar perdere
-            p = (c.sharp or c.prob) + d
-            lo_p = 0.62 if c.market == "OU2.5" else 0.58
+            if d < -0.002:
+                continue
+            mp = _model_prob(c, ctx, mcache)
+            base_p = c.sharp or c.prob
+            g_ok, g_pen, _ = dossier_guardrail(dos, item, c.market, c.sel, c.odds, model_p=mp, market_p=base_p)
+            if not g_ok:
+                continue
+            p = base_p + d
+            lo_p = 0.62 if c.market in ("OU1.5", "OU2.5", "DC") else 0.56
             ev = p * c.odds - 1
-            if lo_p <= p <= 0.84 and ev >= -0.01 + ev_pen:
-                pool.append((ev + (0.01 if item else 0), p, d, item, sm, c))
+            if lo_p <= p <= 0.82 and ev >= -0.005 + ev_pen + g_pen:
+                # Bonus graduatoria per forma forte sul lato scelto
+                form_bonus = 0.015 if dos and (("1" in c.sel and "home_hot" in (dos.get("flags") or [])) or ("2" in c.sel and "away_hot" in (dos.get("flags") or []))) else 0.0
+                pool.append((ev + form_bonus, p, d, item, dos, sm, c))
         pool.sort(key=lambda x: (x[0], x[1]), reverse=True)
         out, seen = [], set(used)
-        for ev, p, d, item, sm, c in pool:
+        for _, p, d, item, dos, sm, c in pool:
             if c.event["id"] in seen or len(out) >= ctx["left"]:
                 continue
             seen.add(c.event["id"])
             out.append((_round_stake(bankroll * 0.015 * sm), [c],
-                        f"Favorita al {p * 100:.0f}%, quota migliore {c.odds:.2f} su {c.book}.{_news_note(item, d)}"))
+                        f"Favorita solida al {p * 100:.0f}% (quota {c.odds:.2f} su {c.book}).{_dossier_context(dos)}{_news_note(item, d)}"))
         return out
 
 
 class Luca(Bot):
     id, name, nick = "goal", "Luca", "il Matematico"
-    description = ("Modello statistico (Poisson pesato su 8 mesi di risultati reali, 100+ gare per campionato) "
-                   "corretto con le notizie e calibrato sullo storico. Gioca su mercati principali (quote 1.50-3.40) "
-                   "quando vede 3,5-12 punti di valore rispetto al mercato. Singole, 1/8 di Kelly (max 1,5%).")
-    daily_max = 8
+    description = ("Modello Dixon-Coles con forza separata casa/trasferta e forma recente (dimezzamento 55 gg), "
+                   "integrato con notizie e Dossier. Gioca quote 1.50-3.20 quando il modello vede 3,5-11 punti "
+                   "di valore coerenti con i dati. Singole, 1/8 di Kelly (max 1,5%).")
+    daily_max = 5
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
         ratings = ctx.get("ratings")
         if not ratings:
             return []
+        dossiers = ctx.get("dossiers") or {}
         model_cache, pool = {}, []
         for c in cands:
-            if not c.real or c.market not in ("1X2", "DNB", "OU1.5", "OU2.5", "OU3.5") or not 1.50 <= c.odds <= 3.40:
+            if not c.real or c.market not in ("1X2", "DNB", "OU1.5", "OU2.5", "OU3.5", "GGNG") or not 1.50 <= c.odds <= 3.20:
+                continue
+            if c.event["id"] in used or not _eligible_event(c.event, ctx):
                 continue
             fit = ratings.leagues.get(c.event.get("league_key"))
-            if not fit or fit["n"] < 100:
+            if not fit or fit["n"] < 80:
                 continue
             ok, ev_pen, sm = _learn(ctx, self.id, c)
             if not ok:
                 continue
-            eid = c.event["id"]
-            if eid not in model_cache:
-                lam = ratings.predict(c.event)
-                model_cache[eid] = market_probabilities(*lam) if lam else None
-            mp = model_cache[eid] and model_cache[eid].get(c.market, {}).get(c.sel)
+            mp = _model_prob(c, ctx, model_cache)
             if mp is None:
                 continue
             market_p = c.sharp or c.prob
-            d, item = news_adj(c, ctx)
-            if c.odds > 2.60 and d < 0:
-                continue
             gap = mp - market_p
-            if not 0.035 <= gap <= 0.12:   # oltre 12 punti di differenza e' quasi sempre un errore del modello
+            if not 0.035 <= gap <= 0.11:
                 continue
-            p = 0.78 * market_p + 0.22 * mp + d
+            d, item = news_adj(c, ctx)
+            if d < -0.005:
+                continue
+            dos = dossiers.get(c.event["id"])
+            g_ok, g_pen, _ = dossier_guardrail(dos, item, c.market, c.sel, c.odds, model_p=mp, market_p=market_p)
+            if not g_ok:
+                continue
+            p = 0.72 * market_p + 0.28 * mp + d
             ev = p * c.odds - 1
-            if ev >= 0.025 + ev_pen and d > -0.01:
-                pool.append((ev, p, mp, market_p, d, item, sm, c))
+            if ev >= 0.03 + ev_pen + g_pen:
+                lam = ratings.predict(c.event)
+                pool.append((ev, p, mp, market_p, lam, d, item, dos, sm, c))
         pool.sort(key=lambda x: x[0], reverse=True)
         out, seen = [], set(used)
-        for ev, p, mp, market_p, d, item, sm, c in pool:
+        for ev, p, mp, market_p, lam, d, item, dos, sm, c in pool:
             if c.event["id"] in seen or len(out) >= ctx["left"]:
                 continue
             seen.add(c.event["id"])
             kelly = ev / (c.odds - 1)
+            lam_txt = f" (gol attesi {lam[0]:.2f}-{lam[1]:.2f})" if lam else ""
             out.append((_round_stake(bankroll * min(0.015, kelly / 8) * sm), [c],
-                        f"Modello {mp * 100:.0f}% contro mercato {market_p * 100:.0f}%: stima finale {p * 100:.0f}% "
-                        f"a quota {c.odds:.2f}.{_news_note(item, d)}"))
+                        f"Dixon-Coles {mp * 100:.0f}% vs mercato {market_p * 100:.0f}%{lam_txt}: "
+                        f"stima {p * 100:.0f}% @ {c.odds:.2f}.{_dossier_context(dos)}{_news_note(item, d)}"))
         return out
 
 
 class Sofia(Bot):
     id, name, nick = "ia", "Sofia", "l'Analista IA"
-    description = ("Un'intelligenza artificiale (Google Gemini 4, piano gratuito, con ricerca Google) legge notizie, "
-                   "social, forma, classifica, il modello di Luca e i propri errori passati, poi decide le schedine "
-                   "e spiega il perché.")
-    daily_max = 4
+    description = ("Intelligenza artificiale (Google Gemini) che legge tutto il Dossier Partita "
+                   "(forma 5/10, casa/trasferta, classifica, H2H, riposo, infortuni, Dixon-Coles e news) "
+                   "e compone 0-3 schedine motivate superando i paletti oggettivi.")
+    daily_max = 3
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
         from .ai_agent import ask_gemini
@@ -305,49 +405,74 @@ class Sofia(Bot):
 
 class Andrea(Bot):
     id, name, nick = "caos", "Andrea", "il Segugio"
-    description = ("Segue le notizie, i gol attesi e i soldi: quando una notizia importante non è ancora nelle "
-                   "quote (o le quote si muovono nella direzione della notizia) anticipa il mercato su 1X2, DNB e "
-                   "Over/Under 2.5 (quote 1.45-4.20). Singole, puntata adattata allo storico.")
-    daily_max = 6
+    description = ("Sfrutta notizie concrete dell'ultima ora (assenze pesanti, turnover, cambi allenatore) "
+                   "su mercati coerenti (1X2, DNB, DC, OU2.5, quote 1.45-3.40) solo se confermate da fiducia >= 65% "
+                   "e coerenti con direzione e Dossier. Max 4 al giorno.")
+    daily_max = 4
+
+    def _news_direction_ok(self, item, market, sel):
+        ic = float(item.get("impatto_casa") or 0)
+        ig = float(item.get("impatto_gol") or 0)
+        if market in ("1X2", "DNB", "DC"):
+            if sel in ("1", "1X"):
+                return ic >= 2.0
+            if sel in ("2", "X2"):
+                return ic <= -2.0
+            return False  # Andrea non gioca X o 12 sulle notizie
+        if market == "OU2.5":
+            if sel == "Over":
+                return ig >= 0.15
+            if sel == "Under":
+                return ig <= -0.15
+        return False
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
         intel = ctx.get("intel") or {}
+        dossiers = ctx.get("dossiers") or {}
+        mcache = {}
         pool = []
         for c in cands:
-            if not c.real or c.market not in ("1X2", "DNB", "OU2.5") or not 1.45 <= c.odds <= 4.20 or c.event["id"] not in intel:
+            if not c.real or c.market not in ("1X2", "DNB", "DC", "OU2.5") or not 1.45 <= c.odds <= 3.40:
                 continue
-            item = intel[c.event["id"]]
+            eid = c.event["id"]
+            if eid in used or eid not in intel or not _eligible_event(c.event, ctx):
+                continue
+            item = intel[eid]
+            if float(item.get("fiducia") or 0) < 0.65:
+                continue
+            if not (item.get("notizie_chiave") or item.get("assenze_casa") or item.get("assenze_ospite")):
+                continue
+            if not self._news_direction_ok(item, c.market, c.sel):
+                continue
             d, _ = news_adj(c, ctx)
-            if d < 0.025 or item.get("fiducia", 0) < 0.55:
+            if d < 0.025:
                 continue
             ok, ev_pen, sm = _learn(ctx, self.id, c)
             if not ok:
                 continue
-            # movimento del mercato da quando sono uscite le quote (DraftKings apertura -> ora)
-            ex = c.event.get("extra") or {}
-            op = ex.get("open_1x2") or {}
-            now = {s: max(b.values()) for s, b in c.event["odds"].get("1X2", {}).items() if b}
-            move = 0.0
-            if c.market == "1X2" and op.get(c.sel) and now.get(c.sel):
-                tot_o = sum(1 / v for v in op.values())
-                tot_n = sum(1 / v for v in now.values())
-                move = (1 / now[c.sel]) / tot_n - (1 / op[c.sel]) / tot_o
-            # notizia non ancora prezzata (quota ferma) oppure mercato che si muove nella stessa direzione
-            p = (c.sharp or c.prob) + d * (0.6 if move > 0.02 else 1.0)
+            dos = dossiers.get(eid)
+            mp = _model_prob(c, ctx, mcache)
+            base_p = c.sharp or c.prob
+            g_ok, g_pen, _ = dossier_guardrail(dos, item, c.market, c.sel, c.odds, model_p=mp, market_p=base_p)
+            if not g_ok:
+                continue
+            mv = (dos or {}).get("move_1x2") or {}
+            move = mv.get(c.sel, 0.0) / 100.0 if c.market == "1X2" else 0.0
+            p = base_p + d * (0.65 if move > 0.02 else 1.0)
             ev = p * c.odds - 1
-            if ev >= 0.03 + ev_pen:
-                pool.append((ev, d, move, item, p, sm, c))
+            if ev >= 0.035 + ev_pen + g_pen:
+                pool.append((ev, d, move, item, dos, p, sm, c))
         pool.sort(key=lambda x: (x[0], x[1]), reverse=True)
         out, seen = [], set(used)
-        for ev, d, move, item, p, sm, c in pool:
+        for ev, d, move, item, dos, p, sm, c in pool:
             if c.event["id"] in seen or len(out) >= ctx["left"]:
                 continue
             seen.add(c.event["id"])
-            pct = 0.01 + 0.01 * item.get("fiducia", 0.5)
-            trend = (f" Le quote si stanno già muovendo ({move * 100:+.1f} punti)." if move > 0.02
-                     else " Le quote non si sono ancora mosse.")
+            pct = 0.01 + 0.01 * item.get("fiducia", 0.6)
+            trend = (f" Quote gia' in movimento ({move * 100:+.1f}%)." if move > 0.02
+                     else " Mercato non ancora adeguato.")
             out.append((_round_stake(bankroll * pct * sm), [c],
-                        f"{item.get('sintesi', '')} Stima {p * 100:.0f}% contro quota {c.odds:.2f}.{trend}"))
+                        f"{item.get('sintesi', '')} Stima {p * 100:.0f}% @ {c.odds:.2f}.{trend}{_dossier_context(dos)}"))
         return out
 
 

@@ -19,11 +19,14 @@ DEFAULT = {
     "port": 8000,
     "tick_seconds": 3,
     "real_tick_seconds": 1800,
-    "horizon_hours": 24,
+    "horizon_hours": 8,
+    "bot_horizon_hours": 8,
+    "bot_min_minutes": 20,
     "start_bankroll": 1000,
     "db_path": "schedine.db",
     "gemini_model": "",
     "odds_api": {"key": ""},
+    "api_football": {"key": ""},
 }
 
 
@@ -41,6 +44,8 @@ def load_config():
         cfg["mode"] = "sim"
     if os.environ.get("ODDS_API_KEY"):
         cfg["odds_api"] = {**cfg.get("odds_api", {}), "key": os.environ["ODDS_API_KEY"]}
+    if os.environ.get("API_FOOTBALL_KEY"):
+        cfg["api_football"] = {**cfg.get("api_football", {}), "key": os.environ["API_FOOTBALL_KEY"]}
     if not os.path.isabs(cfg["db_path"]):
         name, ext = os.path.splitext(cfg["db_path"])
         cfg["db_path"] = os.path.join(ROOT, f"{name}_{cfg['mode']}{ext}")

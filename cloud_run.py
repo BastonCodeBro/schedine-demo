@@ -24,9 +24,11 @@ def main():
     args = p.parse_args()
     os.makedirs(os.path.dirname(os.path.abspath(args.db)), exist_ok=True)
     cfg = {
-        "mode": "real", "db_path": args.db, "start_bankroll": 1000, "horizon_hours": 24, "catalog_hours": 168,
+        "mode": "real", "db_path": args.db, "start_bankroll": 1000,
+        "bot_horizon_hours": 8, "bot_min_minutes": 20, "horizon_hours": 8, "catalog_hours": 168,
         "gemini_model": os.environ.get("GEMINI_MODEL", ""),
         "odds_api": {"key": os.environ.get("ODDS_API_KEY", "")},
+        "api_football": {"key": os.environ.get("API_FOOTBALL_KEY", "")},
     }
     engine = Engine(cfg)
     if args.reset_bets or os.environ.get("RESET_BETS", "").lower() == "true":

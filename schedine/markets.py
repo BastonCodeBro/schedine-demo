@@ -108,15 +108,21 @@ def _pmf(lam):
     return p
 
 
-def _matrix(lh, la):
+def _matrix(lh, la, rho=-0.08):
     ph, pa = _pmf(lh), _pmf(la)
-    return [ph[i] * pa[j] for i in range(_N) for j in range(_N)]
+    mat = [ph[i] * pa[j] for i in range(_N) for j in range(_N)]
+    if rho:
+        mat[0 * _N + 0] *= max(0.01, 1.0 - lh * la * rho)
+        mat[1 * _N + 0] *= max(0.01, 1.0 + la * rho)
+        mat[0 * _N + 1] *= max(0.01, 1.0 + lh * rho)
+        mat[1 * _N + 1] *= max(0.01, 1.0 - rho)
+    return mat
 
 
-def market_probabilities(lh, la, ht_share=0.45):
-    """Probabilita' di ogni esito dati i gol attesi casa/ospite (lambda)."""
-    ft = _matrix(lh, la)
-    ht = _matrix(lh * ht_share, la * ht_share)
+def market_probabilities(lh, la, ht_share=0.45, rho=-0.08):
+    """Probabilita' di ogni esito dati i gol attesi casa/ospite (lambda) con correzione Dixon-Coles."""
+    ft = _matrix(lh, la, rho=rho)
+    ht = _matrix(lh * ht_share, la * ht_share, rho=rho * 0.5)
     tot = {"ft": sum(ft), "ht": sum(ht)}
     out = {}
     for key, m in MARKETS.items():
@@ -131,6 +137,32 @@ def market_probabilities(lh, la, ht_share=0.45):
             sels[sel] = pw / live if live > 0 else 0.0
         out[key] = sels
     return out
+
+
+def power_novig(prices):
+    """Rimuove il margine di un mercato esclusivo con il power method (riduce il favorite-longshot bias)."""
+    is_dict = isinstance(prices, dict)
+    items = list(prices.items()) if is_dict else list(enumerate(prices))
+    vals = [float(v) for _, v in items]
+    if not vals or any(v <= 1.0 for v in vals):
+        return None
+    inv = [1.0 / v for v in vals]
+    if sum(inv) <= 1.0001:
+        tot = sum(inv) or 1.0
+        probs = [x / tot for x in inv]
+    else:
+        lo, hi = 0.5, 2.5
+        for _ in range(30):
+            mid = 0.5 * (lo + hi)
+            if sum(x ** mid for x in inv) > 1.0:
+                lo = mid
+            else:
+                hi = mid
+        k = 0.5 * (lo + hi)
+        raw = [x ** k for x in inv]
+        tot = sum(raw) or 1.0
+        probs = [x / tot for x in raw]
+    return {k: p for (k, _), p in zip(items, probs)} if is_dict else probs
 
 
 EST_BOOK = "Stima (modello)"   # quote calcolate da noi, non offerte da un bookmaker
@@ -218,9 +250,14 @@ def consensus_probabilities(odds):
             if is_exclusive(mkt):
                 if len(d) != len(sels):
                     continue
-                s = sum(1 / x for x in d.values())
-                for sel, x in d.items():
-                    acc[sel].append((1 / x) / s)
+                pn = power_novig(d)
+                if pn:
+                    for sel, p in pn.items():
+                        acc[sel].append(p)
+                else:
+                    s = sum(1 / x for x in d.values())
+                    for sel, x in d.items():
+                        acc[sel].append((1 / x) / s)
             else:
                 o = 1 + EST_MARGIN if b == EST_BOOK else overround.get(b, 1.06)
                 for sel, x in d.items():

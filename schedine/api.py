@@ -3,6 +3,7 @@ import json
 import time
 
 from . import learning
+from .dossier import CORE_LEAGUES
 from .markets import EST_BOOK, market_label
 
 
@@ -36,6 +37,9 @@ def state(engine):
         "ai_status": db.get_meta("ai_status"),
         "intel_status": db.get_meta("intel_status"),
         "intel_count": db.one("SELECT COUNT(*) AS n FROM intel")["n"] if _has(db, "intel") else 0,
+        "dossier_count": db.one("SELECT COUNT(*) AS n FROM dossiers")["n"] if _has(db, "dossiers") else 0,
+        "core_leagues_count": len(CORE_LEAGUES),
+        "api_football_active": bool(db.get_meta("af_cache")),
         "intel_cal": learning.intel_calibration(db) if _has(db, "intel") else {"samples": 0, "hits": 0, "hit_rate": None, "scale": 1.0},
         "open_events": db.one("SELECT COUNT(*) AS n FROM events WHERE status='open'")["n"],
         "bots": bots,
@@ -74,17 +78,31 @@ def slips(engine, bot="", status="", limit=40):
     rows = db.q(sql, args + [int(limit)])
     if rows:
         ids = ",".join(str(r["id"]) for r in rows)
-        legs = db.q(f"""SELECT l.*, e.league, e.country, e.home, e.away, e.kickoff, e.score_json, i.data AS intel
-                        FROM legs l LEFT JOIN events e ON e.id=l.event_id LEFT JOIN intel i ON i.event_id=l.event_id
+        dos_join = "LEFT JOIN dossiers d ON d.event_id=l.event_id" if _has(db, "dossiers") else ""
+        dos_sel = ", d.data AS dossier" if _has(db, "dossiers") else ""
+        legs = db.q(f"""SELECT l.*, e.league, e.country, e.home, e.away, e.kickoff, e.score_json, e.extra_json,
+                               i.data AS intel{dos_sel}
+                        FROM legs l LEFT JOIN events e ON e.id=l.event_id
+                        LEFT JOIN intel i ON i.event_id=l.event_id {dos_join}
                         WHERE l.slip_id IN ({ids}) ORDER BY l.id""")
         by = {}
         for l in legs:
             l["market_label"] = market_label(l["market"])
             l["estimated"] = l["bookmaker"] == EST_BOOK
             l["score"] = json.loads(l.pop("score_json") or "null")
+            ex = json.loads(l.pop("extra_json") or "null") or {}
+            l["espn_id"] = ex.get("espn_id") or (l["event_id"].replace("espn-", "") if str(l.get("event_id", "")).startswith("espn-") else "")
             l["clv"] = round((l["odds"] * l["close_prob"] - 1) * 100, 1) if l.get("close_prob") else None
             it = json.loads(l.pop("intel") or "null")
-            l["news"] = it.get("sintesi") if it and abs(it.get("impatto_casa", 0)) + abs(it.get("impatto_gol", 0)) > 0 else None
+            dos = json.loads(l.pop("dossier", None) or "null") or {}
+            l["news"] = it.get("sintesi") if it and it.get("sintesi") else None
+            l["home_form"] = (dos.get("home_stats") or {}).get("form5") or ex.get("home_form") or ""
+            l["away_form"] = (dos.get("away_stats") or {}).get("form5") or ex.get("away_form") or ""
+            l["home_rank"] = (dos.get("rank_home") or {}).get("rank")
+            l["away_rank"] = (dos.get("rank_away") or {}).get("rank")
+            l["assenze_casa"] = (it or {}).get("assenze_casa") or dos.get("injuries_home") or []
+            l["assenze_ospite"] = (it or {}).get("assenze_ospite") or dos.get("injuries_away") or []
+            l["has_dossier"] = bool(dos or it)
             by.setdefault(l["slip_id"], []).append(l)
         for r in rows:
             r["legs"] = by.get(r["id"], [])
@@ -152,14 +170,16 @@ def bot_detail(engine, bot_id):
 
 
 def intel_feed(engine, limit=40):
-    """Notizie e social analizzati per le partite ancora aperte, con eventuali giocate collegate."""
+    """Notizie, social e Dossier analizzati per le partite ancora aperte, con eventuali giocate collegate."""
     db = engine.db
     if not _has(db, "intel"):
         return []
+    dos_join = "LEFT JOIN dossiers d ON d.event_id=i.event_id" if _has(db, "dossiers") else ""
+    dos_sel = ", d.data AS dossier" if _has(db, "dossiers") else ""
     rows = db.q(
-        """SELECT i.event_id, i.at, i.data, e.home, e.away, e.league, e.country, e.kickoff
-           FROM intel i JOIN events e ON e.id=i.event_id
-           WHERE e.status='open'""")
+        f"""SELECT i.event_id, i.at, i.data, e.home, e.away, e.league, e.country, e.kickoff, e.extra_json{dos_sel}
+            FROM intel i JOIN events e ON e.id=i.event_id {dos_join}
+            WHERE e.status='open'""")
     if not rows:
         return []
     marks = ",".join("?" * len(rows))
@@ -181,18 +201,36 @@ def intel_feed(engine, limit=40):
     out = []
     for r in rows:
         d = json.loads(r["data"] or "{}")
+        dos = json.loads(r.get("dossier") or "null") or {}
+        ex = json.loads(r.get("extra_json") or "null") or {}
         bets = by_ev.get(r["event_id"], [])
         ic = float(d.get("impatto_casa") or 0)
         ig = float(d.get("impatto_gol") or 0)
         conf = float(d.get("fiducia") or 0)
-        score = abs(ic) + abs(ig) * 12.0 + (2.0 if bets else 0.0)
+        score = abs(ic) + abs(ig) * 12.0 + (3.0 if bets else 0.0)
+        hs = dos.get("home_stats") or {}
+        aws = dos.get("away_stats") or {}
         out.append({
             "_score": score,
-            "event_id": r["event_id"], "home": r["home"], "away": r["away"],
+            "event_id": r["event_id"],
+            "espn_id": ex.get("espn_id") or dos.get("espn_id") or r["event_id"].replace("espn-", ""),
+            "home": r["home"], "away": r["away"],
             "league": r["league"], "country": r["country"], "kickoff": r["kickoff"],
             "analyzed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(r["at"])),
             "impatto_casa": ic, "impatto_gol": ig, "fiducia": conf,
             "sintesi": d.get("sintesi", ""), "notizie_chiave": d.get("notizie_chiave") or [],
+            "assenze_casa": d.get("assenze_casa") or dos.get("injuries_home") or [],
+            "assenze_ospite": d.get("assenze_ospite") or dos.get("injuries_away") or [],
+            "sconsigliato_su": d.get("sconsigliato_su") or [],
+            "consiglio_mercato": d.get("consiglio_mercato") or "",
+            "home_form": hs.get("form5") or ex.get("home_form") or "",
+            "away_form": aws.get("form5") or ex.get("away_form") or "",
+            "rank_home": dos.get("rank_home"),
+            "rank_away": dos.get("rank_away"),
+            "model_lh": dos.get("model_lh"),
+            "model_la": dos.get("model_la"),
+            "h2h": dos.get("h2h"),
+            "flags": dos.get("flags") or [],
             "fonti": d.get("fonti", 0), "bets": bets,
         })
     out.sort(key=lambda x: (x["_score"], x["fiducia"]), reverse=True)
@@ -211,6 +249,10 @@ def events_catalog(engine):
     from datetime import datetime, timedelta
     db = engine.db
     intel_ids = {r["event_id"] for r in db.q("SELECT event_id FROM intel")} if _has(db, "intel") else set()
+    dos_map = {}
+    if _has(db, "dossiers"):
+        for r in db.q("SELECT event_id, data FROM dossiers"):
+            dos_map[r["event_id"]] = json.loads(r["data"] or "{}")
     cutoff = (datetime.utcnow() + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M")
     events = [ev for ev in db.open_events() if (ev.get("kickoff") or "")[:16] > cutoff and "1X2" in (ev.get("odds") or {})]
     events.sort(key=lambda ev: ((ev.get("kickoff") or "")[:10], 0 if ev.get("league_key") in TOP_LEAGUES else 1, ev.get("kickoff") or ""))
@@ -232,13 +274,62 @@ def events_catalog(engine):
                 mkts[mkt] = packed
         if "1X2" not in mkts:
             continue
+        dos = dos_map.get(ev["id"]) or {}
+        ex = ev.get("extra") or {}
         out.append({
-            "id": ev["id"], "league_key": ev.get("league_key", ""),
+            "id": ev["id"],
+            "espn_id": ex.get("espn_id") or dos.get("espn_id") or ev["id"].replace("espn-", ""),
+            "league_key": ev.get("league_key", ""),
             "league": ev["league"], "country": ev.get("country", ""),
             "home": ev["home"], "away": ev["away"], "kickoff": ev["kickoff"],
-            "has_intel": ev["id"] in intel_ids, "odds": mkts,
+            "has_intel": ev["id"] in intel_ids,
+            "has_dossier": ev["id"] in dos_map,
+            "is_core": ev.get("league_key") in CORE_LEAGUES,
+            "home_form": (dos.get("home_stats") or {}).get("form5") or ex.get("home_form") or "",
+            "away_form": (dos.get("away_stats") or {}).get("form5") or ex.get("away_form") or "",
+            "home_rank": (dos.get("rank_home") or {}).get("rank"),
+            "away_rank": (dos.get("rank_away") or {}).get("rank"),
+            "odds": mkts,
         })
     return {"labels": {m: market_label(m) for m in PLAY_MARKETS}, "events": out}
+
+
+def dossiers_map(engine):
+    """Mappa completa {event_id: dossier + intel + giocate} per modale Dossier e vista Live."""
+    db = engine.db
+    intel_rows = {r["event_id"]: json.loads(r["data"] or "{}") for r in db.q("SELECT event_id, data FROM intel")} if _has(db, "intel") else {}
+    dos_rows = {r["event_id"]: json.loads(r["data"] or "{}") for r in db.q("SELECT event_id, data FROM dossiers")} if _has(db, "dossiers") else {}
+    all_ids = set(intel_rows) | set(dos_rows)
+    if not all_ids:
+        return {}
+    marks = ",".join("?" * len(all_ids))
+    ev_rows = {r["id"]: r for r in db.q(f"SELECT id, home, away, league, country, kickoff, status FROM events WHERE id IN ({marks})", list(all_ids))}
+    bets_by_ev = {}
+    for br in db.q(f"""SELECT l.event_id, s.bot_id, b.name AS bot_name, l.market, l.selection, l.odds, l.status, s.note
+                        FROM legs l JOIN slips s ON s.id=l.slip_id JOIN bots b ON b.id=s.bot_id
+                        WHERE l.event_id IN ({marks}) ORDER BY s.id DESC""", list(all_ids)):
+        bets_by_ev.setdefault(br["event_id"], []).append({
+            "bot_id": br["bot_id"], "bot_name": br["bot_name"],
+            "market": br["market"], "selection": br["selection"],
+            "odds": br["odds"], "status": br["status"], "note": br["note"] or "",
+        })
+    out = {}
+    for eid in all_ids:
+        ev = ev_rows.get(eid)
+        if not ev:
+            continue
+        dos = dos_rows.get(eid) or {}
+        it = intel_rows.get(eid) or {}
+        out[eid] = {
+            **dos,
+            "event_id": eid,
+            "home": ev["home"], "away": ev["away"],
+            "league": ev["league"], "country": ev["country"],
+            "kickoff": ev["kickoff"], "status": ev["status"],
+            "intel": it or None,
+            "bets": bets_by_ev.get(eid, []),
+        }
+    return out
 
 
 def export_static(engine, out_dir, slips_limit=300):
@@ -248,7 +339,7 @@ def export_static(engine, out_dir, slips_limit=300):
     files = {"state.json": state(engine), "history.json": history(engine),
              "slips.json": slips(engine, limit=slips_limit), "markets.json": markets(engine),
              "leagues.json": leagues(engine), "intel.json": intel_feed(engine),
-             "events.json": events_catalog(engine)}
+             "events.json": events_catalog(engine), "dossiers.json": dossiers_map(engine)}
     for b in engine.db.q("SELECT id FROM bots"):
         files[f"bot_{b['id']}.json"] = bot_detail(engine, b["id"])
     for name, data in files.items():

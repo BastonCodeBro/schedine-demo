@@ -1,9 +1,12 @@
-"""Notizie e social gratuiti su una partita.
+"""Notizie, formazioni, classifiche, H2H e social gratuiti su una partita.
 
-- Google News (feed RSS): titoli da migliaia di testate di tutto il mondo
-- Bluesky (API pubblica): post recenti
-- ESPN (riepilogo partita): ultime 5 partite, classifica, notizie
-Le fonti senza accesso gratuito (X/Twitter, Instagram, Reddit da server) non sono usate.
+Fonti:
+- Google News (feed RSS): query su partita + query mirate su infortuni, squalifiche e probabili formazioni
+  (legge titolo ed estratto/descrizione)
+- Feed RSS testate sportive (Gazzetta, BBC Sport, Sky Sports, ESPN, Marca, Kicker) cachati 45 min
+- ESPN summary: ultime 5 partite dettagliate, classifica completa, H2H, articoli con descrizione,
+  formazioni ufficiali (quando disponibili)
+- Bluesky (API pubblica): post recenti rilevanti
 """
 import gzip
 import html
@@ -37,8 +40,35 @@ NEWS_LOCALE = {
     "Turchia": ("tr", "TR", "TR:tr"),
 }
 
+INJURY_TERMS = {
+    "it": "infortuni OR squalificati OR probabili formazioni",
+    "en": "injury OR team news OR lineup OR suspended",
+    "es": "lesionados OR bajas OR alineacion",
+    "de": "verletzt OR Ausfälle OR Aufstellung",
+    "fr": "blessés OR absents OR composition",
+    "pt": "lesionados OR desfalques OR escalação",
+    "nl": "blessures OR opstelling OR geschorst",
+    "tr": "sakat OR cezalı OR muhtemel",
+}
 
-def _get(url, timeout=20):
+SPORTS_RSS = (
+    ("ESPN", "https://www.espn.com/espn/rss/soccer/news"),
+    ("BBC", "https://feeds.bbci.co.uk/sport/football/rss.xml"),
+    ("SkySports", "https://www.skysports.com/rss/12040"),
+    ("Gazzetta", "https://www.gazzetta.it/rss/calcio.xml"),
+    ("Marca", "https://e00-marca.uecdn.es/rss/futbol/primera-division.xml"),
+)
+
+_STOP_WORDS = {
+    "fc", "cf", "ac", "sc", "afc", "club", "calcio", "real", "sporting", "athletic",
+    "atletico", "united", "city", "town", "saint", "san", "de", "la", "el", "los",
+    "inter", "olympique", "rc", "cd", "ud", "sd", "as", "us", "ss", "ssc", "sv", "vfb", "vfl",
+}
+
+_FEED_CACHE = {"t": 0.0, "items": []}
+
+
+def _get(url, timeout=15):
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Encoding": "gzip"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         raw = r.read()
@@ -47,52 +77,122 @@ def _get(url, timeout=20):
         return raw.decode("utf-8", "replace")
 
 
+def _clean_html(s):
+    s = html.unescape(s or "")
+    s = re.sub(r"<!\[CDATA\[(.*?)\]\]>", r"\1", s, flags=re.S)
+    s = re.sub(r"<[^>]+>", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _parse_rss_items(xml, limit=12, with_desc=True):
+    out = []
+    for item in re.findall(r"<item>(.*?)</item>", xml, re.S)[:limit]:
+        t_m = re.search(r"<title>(.*?)</title>", item, re.S)
+        if not t_m:
+            continue
+        title = _clean_html(t_m.group(1))
+        if not title:
+            continue
+        d_m = re.search(r"<pubDate>(.*?)</pubDate>", item)
+        when = ""
+        if d_m:
+            try:
+                when = parsedate_to_datetime(_clean_html(d_m.group(1))).strftime("%d/%m %H:%M")
+            except Exception:
+                pass
+        snippet = ""
+        if with_desc:
+            desc_m = re.search(r"<description>(.*?)</description>", item, re.S)
+            if desc_m:
+                desc = _clean_html(desc_m.group(1))
+                # Evita di ripetere identico titolo + nome testata
+                if desc and len(desc) > 25 and desc[:40].lower() != title[:40].lower():
+                    snippet = desc[:150]
+        line = title + (f" — {snippet}" if snippet else "") + (f" ({when})" if when else "")
+        out.append((title, line))
+    return out
+
+
 def google_news(query, lang="en", gl=None, ceid=None, days=3, limit=8):
     if gl is None or ceid is None:
         gl, ceid = ("IT", "IT:it") if lang == "it" else ("US", "US:en")
     q = urllib.parse.quote(f"{query} when:{days}d")
     try:
-        xml = _get(f"https://news.google.com/rss/search?q={q}&hl={lang}&gl={gl}&ceid={ceid}")
+        xml = _get(f"https://news.google.com/rss/search?q={q}&hl={lang}&gl={gl}&ceid={ceid}", timeout=15)
     except Exception:
         return []
-    out = []
-    for item in re.findall(r"<item>(.*?)</item>", xml, re.S)[:limit]:
-        title = re.search(r"<title>(.*?)</title>", item, re.S)
-        date = re.search(r"<pubDate>(.*?)</pubDate>", item)
-        if not title:
+    return [line for _, line in _parse_rss_items(xml, limit=limit, with_desc=True)]
+
+
+def _load_sports_feeds():
+    now = time.time()
+    if _FEED_CACHE["items"] and now - _FEED_CACHE["t"] < 45 * 60:
+        return _FEED_CACHE["items"]
+    items = []
+    for src, url in SPORTS_RSS:
+        try:
+            xml = _get(url, timeout=8)
+            for title, line in _parse_rss_items(xml, limit=30, with_desc=True):
+                items.append((f"[{src}] {line}", f"{title} {line}".lower()))
+        except Exception:
             continue
-        when = ""
-        if date:
-            try:
-                when = parsedate_to_datetime(date.group(1)).strftime("%d/%m %H:%M")
-            except Exception:
-                pass
-        out.append(f"{html.unescape(title.group(1)).strip()} ({when})")
-    return out
+    _FEED_CACHE["t"] = now
+    _FEED_CACHE["items"] = items
+    return items
 
 
-def bluesky(query, limit=6):
+def _team_tokens(name):
+    toks = [w for w in re.split(r"[^a-zA-Z0-9àèéìòùáéíóúñçüäö]+", (name or "").lower())
+            if len(w) >= 4 and w not in _STOP_WORDS]
+    return toks[:2] if toks else [name.lower()]
+
+
+def sports_rss_news(home, away, limit=5):
+    items = _load_sports_feeds()
+    if not items:
+        return []
+    ht = _team_tokens(home)
+    at = _team_tokens(away)
+    hits = []
+    for line, low in items:
+        if any(t in low for t in ht) or any(t in low for t in at):
+            hits.append(line)
+            if len(hits) >= limit:
+                break
+    return hits
+
+
+def bluesky(query, limit=4):
     q = urllib.parse.quote(query)
     try:
-        data = json.loads(_get(f"https://api.bsky.app/xrpc/app.bsky.feed.searchPosts?q={q}&limit=25&sort=latest"))
+        data = json.loads(_get(f"https://api.bsky.app/xrpc/app.bsky.feed.searchPosts?q={q}&limit=20&sort=latest", timeout=12))
     except Exception:
         return []
     posts = []
     for p in data.get("posts", []):
         text = (p.get("record") or {}).get("text", "").replace("\n", " ").strip()
-        if len(text) < 30 or "http" in text[:20]:
+        if len(text) < 35 or "http" in text[:20]:
             continue
         posts.append((p.get("likeCount", 0) + 2 * p.get("repostCount", 0), text[:220]))
     posts.sort(reverse=True)
     return [f"{t} [{l} like]" for l, t in posts[:limit]]
 
 
-def espn_summary(espn_id):
+def espn_summary(espn_id, home="", away=""):
+    if not espn_id:
+        return {}
     try:
-        d = json.loads(_get(f"https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary?event={espn_id}"))
+        d = json.loads(_get(f"https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary?event={espn_id}", timeout=18))
     except Exception:
         return {}
-    out = {"ultime5": {}, "classifica": [], "notizie": []}
+    out = {
+        "ultime5": {},
+        "classifica": [],
+        "standings_map": {},
+        "notizie": [],
+        "h2h": None,
+        "formazioni": None,
+    }
     for t in d.get("lastFiveGames") or []:
         name = (t.get("team") or {}).get("displayName", "")
         games = []
@@ -100,33 +200,105 @@ def espn_summary(espn_id):
             games.append(f"{e.get('gameResult', '?')} {e.get('score', '')} {e.get('atVs', '')} "
                          f"{(e.get('opponent') or {}).get('displayName', '')}".strip())
         out["ultime5"][name] = games
+
     try:
         group = (d.get("standings") or {}).get("groups", [])[0]
-        for ent in group["standings"]["entries"]:
+        entries = group["standings"]["entries"]
+        total_teams = len(entries)
+        for ent in entries:
             st = {s.get("name"): s.get("displayValue") for s in ent.get("stats", [])}
-            out["classifica"].append(f"{st.get('rank', '?')}. {ent.get('team')} {st.get('points', '?')} pt "
-                                     f"({st.get('overall', '')})")
+            st_num = {s.get("name"): s.get("value") for s in ent.get("stats", [])}
+            tname = str(ent.get("team") or "")
+            rank = int(st_num.get("rank") or 0) or None
+            pts = int(st_num.get("points") or 0) if st_num.get("points") is not None else st.get("points")
+            gp = int(st_num.get("gamesPlayed") or 0) if st_num.get("gamesPlayed") is not None else None
+            gd = int(st_num.get("pointDifferential") or 0) if st_num.get("pointDifferential") is not None else st.get("pointDifferential")
+            row_str = f"{st.get('rank', '?')}. {tname} {st.get('points', '?')} pt ({st.get('overall', '')}, DR {st.get('pointDifferential', '')})"
+            out["classifica"].append(row_str)
+            out["standings_map"][tname.lower()] = {
+                "team": tname,
+                "rank": rank,
+                "total": total_teams,
+                "pts": pts,
+                "gp": gp,
+                "gd": gd,
+                "overall": st.get("overall", ""),
+            }
     except Exception:
         pass
-    out["notizie"] = [a.get("headline", "") for a in (d.get("news") or {}).get("articles", [])[:4]]
+
+    # Scontri diretti ESPN (seasonseries)
+    for ss in d.get("seasonseries") or []:
+        if ss.get("type") == "head-to-head" or ss.get("events"):
+            evs = []
+            for se in (ss.get("events") or [])[:5]:
+                comps = se.get("competitors") or []
+                if len(comps) == 2:
+                    c0, c1 = comps[0], comps[1]
+                    evs.append(f"{(c0.get('team') or {}).get('abbreviation', '')} {c0.get('score', '?')}-{c1.get('score', '?')} {(c1.get('team') or {}).get('abbreviation', '')}".strip())
+            out["h2h"] = {
+                "summary": ss.get("summary") or ss.get("seriesScore") or "",
+                "games": evs,
+            }
+            break
+
+    # Articoli ESPN con descrizione (molto piu' informativi del solo titolo)
+    arts = []
+    for a in ((d.get("news") or {}).get("articles") or [])[:5]:
+        hl = (a.get("headline") or "").strip()
+        desc = (a.get("description") or "").strip()
+        if hl:
+            arts.append(f"{hl} — {desc[:180]}" if desc and desc[:35].lower() != hl[:35].lower() else hl)
+    out["notizie"] = arts
+
+    # Formazioni ufficiali se gia' pubblicate (~60 min prima)
+    rosters = d.get("rosters") or []
+    lineup = {}
+    for r in rosters:
+        side = r.get("homeAway")
+        players = r.get("roster") or []
+        starters = [
+            ((p.get("athlete") or {}).get("shortName") or (p.get("athlete") or {}).get("displayName", ""))
+            for p in players if p.get("starter")
+        ]
+        if side in ("home", "away") and starters:
+            lineup[side] = {"formation": r.get("formation") or "", "xi": starters[:11]}
+    if lineup:
+        out["formazioni"] = lineup
+
     return out
 
 
 def gather(event):
-    """Tutto quello che si sa di una partita, in forma di testo compatto."""
+    """Tutto quello che si sa di una partita da fonti gratuite: news, infortuni, RSS stampa, ESPN, social."""
     home, away = event["home"], event["away"]
     hl, gl, ceid = NEWS_LOCALE.get(event.get("country"), ("en", "US", "US:en"))
-    news = google_news(f"{home} {away}", hl, gl, ceid)
-    if len(news) < 4:
-        news += (google_news(f'"{home}"', hl, gl, ceid, days=2, limit=4)
-                 + google_news(f'"{away}"', hl, gl, ceid, days=2, limit=4))
-    if hl != "en" and len(news) < 5:
-        news += google_news(f"{home} {away}", "en", "US", "US:en", days=3, limit=4)
-    news = list(dict.fromkeys(news))
-    time.sleep(0.4)
-    posts = bluesky(f"{home} {away}")
-    summ = espn_summary((event.get("extra") or {}).get("espn_id", ""))
+    base_lang = hl.split("-")[0]
+    inj_q = INJURY_TERMS.get(base_lang, INJURY_TERMS["en"])
+
+    news_list = google_news(f"{home} {away}", hl, gl, ceid, days=3, limit=7)
+    news_list += google_news(f'("{home}" OR "{away}") ({inj_q})', hl, gl, ceid, days=2, limit=6)
+    if len(news_list) < 5:
+        news_list += (google_news(f'"{home}"', hl, gl, ceid, days=2, limit=4)
+                      + google_news(f'"{away}"', hl, gl, ceid, days=2, limit=4))
+    if base_lang != "en" and len(news_list) < 6:
+        news_list += google_news(f"{home} {away} (injury OR lineup)", "en", "US", "US:en", days=3, limit=5)
+
+    rss_hits = sports_rss_news(home, away, limit=4)
+    news_list = list(dict.fromkeys(rss_hits + news_list))
+
+    time.sleep(0.25)
+    posts = bluesky(f"{home} {away}") if len(news_list) < 10 else []
+    summ = espn_summary((event.get("extra") or {}).get("espn_id", ""), home=home, away=away)
     table = summ.get("classifica", [])
-    pos = [r for r in table if home in r or away in r]
-    return {"notizie": news[:12], "social": posts, "ultime5": summ.get("ultime5", {}),
-            "classifica": pos or [], "notizie_espn": summ.get("notizie", [])}
+    pos = [r for r in table if home.lower() in r.lower() or away.lower() in r.lower()]
+    return {
+        "notizie": news_list[:14],
+        "social": posts,
+        "ultime5": summ.get("ultime5", {}),
+        "classifica": pos or [],
+        "standings_map": summ.get("standings_map", {}),
+        "h2h_espn": summ.get("h2h"),
+        "formazioni": summ.get("formazioni"),
+        "notizie_espn": summ.get("notizie", []),
+    }

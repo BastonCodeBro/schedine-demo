@@ -12,8 +12,9 @@ a siti di scommesse. Tutto gratuito.
 | Partite e risultati di ~220 competizioni (campionati di tutti i continenti, coppe, nazionali) | API pubblica ESPN | No |
 | Quote reali 1X2, Under/Over, handicap | DraftKings (tramite ESPN) | No |
 | Quote di molti bookmaker europei (Serie A, Premier, LaLiga, Bundesliga, Ligue 1, Champions) | [The Odds API](https://the-odds-api.com), piano gratuito | Sì, facoltativa |
-| Notizie e social (titoli, post, ultime 5 gare, classifica) | Google News RSS, Bluesky API, riepilogo ESPN | No |
-| Analisi notizie e agente IA | [Google Gemini](https://aistudio.google.com/apikey), piano gratuito | Sì, facoltativa |
+| Notizie, infortuni, formazioni e live (titoli + estratti, ultime 5, classifica, H2H, live 30s) | Google News RSS, testate sportive RSS, ESPN Summary/Live, Bluesky API | No |
+| Infortuni ufficiali & fixture extra (opzionale) | [API-Football](https://www.api-football.com), piano gratuito (100 req/giorno) | Sì, facoltativa (`API_FOOTBALL_KEY`) |
+| Analisi Dossier & agente IA | [Google Gemini](https://aistudio.google.com/apikey), piano gratuito | Sì, facoltativa (`GEMINI_API_KEY`) |
 
 **Mercati**: oltre a quelli quotati dai bookmaker, il programma calcola le quote di tutti gli altri
 mercati (doppia chance, Draw No Bet, Under/Over da 0.5 a 6.5, Goal/No Goal, Pari/Dispari, gol
@@ -26,13 +27,19 @@ L'API di ESPN è pubblica ma non documentata ufficialmente: se un giorno cambia,
 
 ## I 5 portafogli (1.000 € virtuali ciascuno)
 
+Tutti e 5 gli agenti condividono un **Dossier Partita** completo (forma 5/10 gare, rendimento separato casa/trasferta, classifica, H2H, giorni di riposo/fatica, modello Dixon-Coles e notizie/infortuni), giocano solo sui campionati principali nella finestra pre-match (20 min – 8 ore) e rispettano paletti oggettivi anti-assurdità (`dossier_guardrail`).
+
 | Portafoglio | Strategia |
 |---|---|
-| **Marco** (*lo Sharp*) | Parte dal prezzo "giusto" dei bookmaker più precisi (Pinnacle ed exchange), lo corregge con le notizie e scommette solo se un altro bookmaker paga almeno il 2,5% in più. Prende anche le surebet. Singole, 1/4 di Kelly (max 2% del saldo). |
-| **Giulia** (*la Prudente*) | Singole sulle favorite (55-85%) solo se notizie e social sono a loro favore o neutri: scarta quelle con assenze o problemi. Sceglie la quota migliore disponibile. Puntata fissa 1,5% del saldo, max 4 al giorno. |
-| **Luca** (*il Matematico*) | Modello statistico (Poisson pesato su 8 mesi di risultati reali) corretto con le notizie. Scommette quando il modello vede 4-15 punti di scarto rispetto al mercato e il valore supera il 3%. Singole, 1/8 di Kelly (max 1,5%). |
-| **Sofia** (*l'Analista IA*) | Google Gemini 4 (piano gratuito, con ricerca Google) legge notizie, social, forma, classifica, modello di Luca e i propri errori passati, poi compone 0-3 schedine e spiega il perché. Ogni 4 ore, max 4 schedine al giorno. |
-| **Andrea** (*il Segugio*) | Segue notizie e movimento delle quote: quando una notizia importante non è ancora prezzata o il mercato si muove nella stessa direzione, anticipa il mercato. Singole, puntata 1-2% in base alla fiducia. |
+| **Marco** (*lo Sharp*) | Cerca valore reale rispetto ai bookmaker sharp (Pinnacle ed exchange con power no-vig), integrato con notizie e Dossier. Niente pareggi o quote estreme infondate. Singole 1.40-3.50, 1/4 di Kelly (max 2%). |
+| **Giulia** (*la Prudente*) | Singole solide (56-82%, quote 1.35-2.10) solo su squadre con forma recente e rendimento casa/trasferta positivi, zero crisi o assenze pesanti e notizie favorevoli/neutre. Max 4 al giorno. |
+| **Luca** (*il Matematico*) | Modello statistico Dixon-Coles con forza separata casa/trasferta e dimezzamento a 55 giorni, integrato con notizie e Dossier. Gioca quote 1.50-3.20 con 3,5-11 punti di scarto coerenti con i dati. |
+| **Sofia** (*l'Analista IA*) | Google Gemini (piano gratuito, con ricerca Google) legge l'intero Dossier Partita (forma, casa/trasferta, classifica, H2H, riposo, infortuni, Dixon-Coles, notizie e storico errori), poi compone 0-3 schedine motivate. |
+| **Andrea** (*il Segugio*) | Sfrutta notizie concrete dell'ultima ora (assenze pesanti, turnover, cambi allenatore) su mercati coerenti solo se confermate da fiducia >= 65% e coerenti col Dossier. Max 4 al giorno. |
+
+## Live Match Center (stile Diretta.it)
+
+La dashboard include una vista **🔴 Live** in tempo reale (aggiornamento ogni 30 secondi direttamente via ESPN anche su GitHub Pages) con minuti, marcatori, cartellini rossi, flash sui gol, preferiti ⭐, filtro "In schedina" con stato live delle scommesse e pannello unificato con Dossier, Cronaca/Stats live, Formazioni e Classifica.
 
 ## Nel cloud (PC spento)
 

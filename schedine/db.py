@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS results (
 );
 CREATE INDEX IF NOT EXISTS ix_results_league ON results(league_key, day);
 CREATE TABLE IF NOT EXISTS intel (event_id TEXT PRIMARY KEY, at REAL, data TEXT);
+CREATE TABLE IF NOT EXISTS dossiers (event_id TEXT PRIMARY KEY, at REAL, data TEXT);
 CREATE INDEX IF NOT EXISTS ix_history_bot ON history(bot_id);
 """
 
@@ -82,7 +83,7 @@ class DB:
 
     def wipe(self):
         with self.lock:
-            for t in ("meta", "bots", "events", "event_odds", "slips", "legs", "history", "results", "intel"):
+            for t in ("meta", "bots", "events", "event_odds", "slips", "legs", "history", "results", "intel", "dossiers"):
                 self.conn.execute(f"DELETE FROM {t}")
             self.conn.commit()
             self.conn.execute("VACUUM")
@@ -128,6 +129,8 @@ class DB:
         """Libera spazio: le quote degli eventi chiusi non servono piu'."""
         with self.lock:
             self.conn.execute("DELETE FROM intel WHERE event_id NOT IN (SELECT id FROM events WHERE status='open') "
+                              "AND event_id NOT IN (SELECT DISTINCT event_id FROM legs)")
+            self.conn.execute("DELETE FROM dossiers WHERE event_id NOT IN (SELECT id FROM events WHERE status='open') "
                               "AND event_id NOT IN (SELECT DISTINCT event_id FROM legs)")
             self.conn.execute(
                 """DELETE FROM events WHERE status!='open'

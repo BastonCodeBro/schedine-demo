@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 
 API = "https://generativelanguage.googleapis.com/v1beta"
-CALL_EVERY = 4 * 3600
+CALL_EVERY = 2 * 3600
 
 
 def _post(url, key, body):
@@ -75,14 +75,18 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420):
     blocked = {m: t for m, t in (db.get_meta("ai_blocked") or {}).items() if t > time.time()}
     models = [m for m in models if m not in blocked]
     tried, started, data, model = [], time.time(), None, None
-    search_ok = search and time.time() >= db.get_meta("ai_search_blocked", 0)
-    use_search = search_ok
+    raw_sb = db.get_meta("ai_search_blocked", {})
+    if isinstance(raw_sb, (int, float)):
+        search_blocked = {}
+    else:
+        search_blocked = {m: t for m, t in (raw_sb or {}).items() if t > time.time()}
+    use_search = False
     while models and len(tried) < 8 and time.time() - started < budget_s:
         model = next((m for m in models if m not in tried), None)
         if model is None:
             break
         tried.append(model)
-        use_search = search_ok
+        use_search = bool(search and time.time() >= search_blocked.get(model, 0))
         for attempt in range(4):
             gen = {"temperature": 0.3}
             body = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": gen}
@@ -94,6 +98,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420):
                 resp = _post(f"{API}/models/{model}:generateContent", key, body)
                 parts = resp["candidates"][0]["content"]["parts"]
                 text = "".join(p.get("text", "") for p in parts if not p.get("thought")) or "".join(p.get("text", "") for p in parts)
+                text = re.sub(r"```(?:json)?\s*|\s*```", "", text).strip()
                 data = json.loads(text[text.find("{"): text.rfind("}") + 1])
                 break
             except urllib.error.HTTPError as e:
@@ -106,10 +111,10 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420):
                 hint = re.search(r"use models/([\w.-]+)", detail)
                 if hint and hint.group(1) not in tried and hint.group(1) not in models:
                     models.insert(models.index(model) + 1, hint.group(1))
-                if use_search and e.code in (400, 429):   # ricerca non disponibile: si riprova senza per 24h
+                if use_search and e.code in (400, 429):   # ricerca non disponibile su questo modello: bloccala solo su di lui per 6h
                     use_search = False
-                    search_ok = False
-                    db.set_meta("ai_search_blocked", time.time() + 24 * 3600)
+                    search_blocked[model] = time.time() + 6 * 3600
+                    db.set_meta("ai_search_blocked", search_blocked)
                     continue
                 if e.code == 429:
                     blocked[model] = time.time() + 24 * 3600
@@ -126,6 +131,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420):
         if data is not None:
             break
     db.set_meta("ai_blocked", blocked)
+    db.set_meta("ai_search_blocked", search_blocked)
     for e in errors:
         print(f"[{label}] scartato:", e[:200])
     used = (model + (" + ricerca Google" if use_search else "")) if data is not None else "nessuno"
@@ -138,7 +144,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420):
 
 # --- Sofia ------------------------------------------------------------------------------
 MENU = [("1X2", None), ("DC", None), ("DNB", None), ("OU1.5", None), ("OU2.5", None), ("OU3.5", None),
-        ("GGNG", None), ("MG", "2-4"), ("COMBO", None), ("HT1X2", None)]
+        ("GGNG", None)]
 
 
 def _track_record(db, bot_id="ia"):
@@ -146,69 +152,102 @@ def _track_record(db, bot_id="ia"):
     return summary_for_ai(db, bot_id)
 
 
-def _menu(cands, used, ctx, max_events=25):
+def _fmt_side_dossier(lbl, st, rank, inj):
+    bits = []
+    if rank and rank.get("rank"):
+        bits.append(f"{rank['rank']}°/{rank.get('total', '?')} ({rank.get('pts', '?')}pt, DR {rank.get('gd', '?')})")
+    if st and st.get("n"):
+        bits.append(f"ultime5 {st.get('form5', '?')} ({st.get('ppg5', 0):.1f}pt/g, gf {st.get('gf5', 0):.1f}/gs {st.get('ga5', 0):.1f})")
+        if st.get("split_n"):
+            bits.append(f"sede {st.get('split_form5', '?')} ({st.get('split_ppg', 0):.1f}pt/g)")
+        if st.get("rest_days") is not None:
+            bits.append(f"riposo {st['rest_days']}gg")
+    if inj:
+        bits.append("assenze: " + ", ".join(inj[:3]))
+    return f"  {lbl}: " + (" | ".join(bits) if bits else "n/d")
+
+
+def _menu(cands, used, ctx, max_events=18):
+    from .dossier import CORE_LEAGUES
     by_event = {}
     for c in cands:
-        if c.event["id"] not in used:
-            by_event.setdefault(c.event["id"], []).append(c)
+        ev = c.event
+        if ev["id"] in used:
+            continue
+        if ev.get("provider") != "sim" and ev.get("league_key") not in CORE_LEAGUES:
+            continue
+        by_event.setdefault(ev["id"], []).append(c)
     intel = ctx.get("intel") or {}
+    dossiers = ctx.get("dossiers") or {}
     ratings = ctx.get("ratings")
-    # prima le partite con notizie analizzate e con piu' quote reali
+    # prima le partite con notizie analizzate e dossier completi
     events = sorted(by_event.values(),
-                    key=lambda cs: (cs[0].event["id"] in intel, sum(1 for c in cs if c.real)),
+                    key=lambda cs: (cs[0].event["id"] in intel, cs[0].event["id"] in dossiers, sum(1 for c in cs if c.real)),
                     reverse=True)[:max_events]
     lines, index = [], {}
     for n, cs in enumerate(events, 1):
         ev = cs[0].event
         ex = ev.get("extra") or {}
+        dos = dossiers.get(ev["id"]) or {}
+        it = intel.get(ev["id"]) or {}
         lines.append(f"\nP{n} | {ev['league']} | {ev['home']} - {ev['away']} | {ev['kickoff'][:16].replace('T', ' ')} UTC")
-        if ex.get("home_form") or ex.get("home_rec"):
-            lines.append(f"  forma (ultime 5) casa {ex.get('home_form', '?')} ({ex.get('home_rec', '')}), "
-                         f"ospite {ex.get('away_form', '?')} ({ex.get('away_rec', '')})")
-        it = intel.get(ev["id"])
+        lines.append(_fmt_side_dossier(f"CASA {ev['home']}", dos.get("home_stats"), dos.get("rank_home"), it.get("assenze_casa") or dos.get("injuries_home")))
+        lines.append(_fmt_side_dossier(f"OSPITE {ev['away']}", dos.get("away_stats"), dos.get("rank_away"), it.get("assenze_ospite") or dos.get("injuries_away")))
+        if dos.get("h2h"):
+            h2 = dos["h2h"]
+            lines.append(f"  H2H: {', '.join(h2.get('recent') or [])} (media gol {h2.get('avg_goals', '?')})")
+        if dos.get("flags"):
+            lines.append("  segnali: " + ", ".join(dos["flags"]))
         if it:
-            lines.append(f"  notizie/social: {it.get('sintesi', '')} [impatto casa {it.get('impatto_casa', 0):+}, "
-                         f"gol {it.get('impatto_gol', 0):+}, fiducia {it.get('fiducia', 0)}]")
+            avoid_txt = f" | SCONSIGLIATO: {','.join(it['sconsigliato_su'])}" if it.get("sconsigliato_su") else ""
+            lines.append(f"  notizie/social: {it.get('sintesi', '')} [imp.casa {it.get('impatto_casa', 0):+}, "
+                         f"gol {it.get('impatto_gol', 0):+}, fid {it.get('fiducia', 0)}{avoid_txt}]")
+        elif ex.get("home_form") or ex.get("home_rec"):
+            lines.append(f"  forma ESPN: casa {ex.get('home_form', '?')} ({ex.get('home_rec', '')}), "
+                         f"ospite {ex.get('away_form', '?')} ({ex.get('away_rec', '')})")
         lam = ratings.predict(ev) if ratings else None
         if lam:
-            lines.append(f"  modello di Luca: gol attesi {lam[0]:.2f} - {lam[1]:.2f}")
+            lines.append(f"  modello Dixon-Coles: gol attesi {lam[0]:.2f} - {lam[1]:.2f}")
         for mkt, only in MENU:
             for c in cs:
+                if not c.real:
+                    continue
                 if c.market == mkt and (only is None or c.sel == only):
-                    tag = "" if c.real else " (stima)"
                     sharp = f", sharp {c.sharp * 100:.0f}%" if c.sharp else ""
-                    lines.append(f"  {mkt}:{c.sel} @{c.odds:.2f} prob {c.prob * 100:.0f}%{sharp}{tag}")
+                    lines.append(f"  {mkt}:{c.sel} @{c.odds:.2f} prob {c.prob * 100:.0f}%{sharp}")
                     index[(f"P{n}", mkt, c.sel)] = c
     return "\n".join(lines), index
 
 
-PROMPT = """Sei Sofia, analista professionista di scommesse calcistiche. Gestisci un portafoglio DEMO con
-soldi virtuali (nessun denaro reale, è un gioco). Saldo attuale: {bankroll:.2f} EUR.
-Oggi puoi giocare ancora al massimo {left} schedine.
+PROMPT = """Sei Sofia, analista calcistica professionista. Gestisci un portafoglio DEMO con soldi virtuali.
+Saldo attuale: {bankroll:.2f} EUR. Oggi puoi giocare ancora al massimo {left} schedine.
 
 Il tuo storico recente (impara dai tuoi errori):
 {history}
 
-Partite reali in programma, con: forma, sintesi di notizie e social, gol attesi del modello statistico,
-quote migliori disponibili, probabilità di mercato (media bookmaker senza margine) e "sharp"
-(Pinnacle/exchange, la più affidabile). "(stima)" = quota calcolata da un modello, non da un bookmaker.
-Codici: 1X2, DC doppia chance, DNB draw no bet, OUx Under/Over x gol, GGNG goal/no goal,
-MG multigol, COMBO esito+U/O 2.5, HT1X2 primo tempo.
+Partite dei campionati principali con DOSSIER COMPLETO (classifica, forma 5/10 gare, rendimento casa/trasferta,
+riposo, assenze/infortuni, H2H, modello Dixon-Coles, notizie e quote reali):
+Codici: 1X2, DC doppia chance, DNB draw no bet, OUx Under/Over x gol, GGNG goal/no goal.
 {menu}
 
-Cerca le situazioni in cui le informazioni (assenze, forma, motivazioni, notizie dell'ultima ora che
-puoi verificare anche con la ricerca Google) rendono una quota più alta del dovuto. Evita le multiple
-lunghe: il margine del bookmaker si moltiplica. Evita quote sopra 4.00 salvo notizie fortissime e confermate;
-preferisci quote reali ai mercati "(stima)"; evita di ripetere fasce di quota o mercati dove lo storico
-mostra ROI e CLV negativi. Se non trovi valore, gioca meno o niente.
-Componi da 0 a {left} schedine (1-3 selezioni ciascuna, max una selezione per partita).
-Puntata per schedina tra 0.5 e 3 (percentuale del saldo), più alta quando sei più sicura del valore.
+REGOLE FERREE DI QUALITÀ:
+1. Gioca SOLO quando forma, andamento casa/trasferta, classifica, notizie/assenze e quote puntano nella stessa direzione.
+2. Non giocare MAI un esito indicato in SCONSIGLIATO, né su una squadra in crisi di forma o decimata dalle assenze.
+3. Preferisci singole o al massimo doppie molto ragionate (niente triple speculative). Quote preferite 1.45-3.40.
+4. Verifica con la ricerca Google eventuali formazioni ufficiali o assenze dell'ultima ora se possibile.
+5. Se nessuna partita convince davvero, restituisci 0 schedine.
+
+Componi da 0 a {left} schedine (1-2 selezioni ciascuna, max una selezione per partita).
+Puntata per schedina tra 0.5 e 2.5 (% del saldo).
 Rispondi SOLO con JSON:
-{{"schedine": [{{"puntata_pct": 1.0, "selezioni": [{{"partita": "P1", "mercato": "1X2", "esito": "1"}}],
-  "motivazione": "spiegazione breve in italiano con le notizie decisive"}}]}}"""
+{{"schedine": [{{"puntata_pct": 1.5, "selezioni": [{{"partita": "P1", "mercato": "1X2", "esito": "1"}}],
+  "motivazione": "spiegazione concreta in italiano citando forma, classifica/casa-trasferta e notizie"}}]}}"""
 
 
 def ask_gemini(cands, bankroll, used, ctx):
+    from .dossier import dossier_guardrail
+    from .markets import market_probabilities
+
     db = ctx["db"]
     if not gemini_key(ctx):
         db.set_meta("ai_status", "Chiave GEMINI_API_KEY mancante: Sofia è in pausa.")
@@ -227,18 +266,31 @@ def ask_gemini(cands, bankroll, used, ctx):
         db.set_meta("ai_next_call", time.time() + 50 * 60)
         return []
     db.set_meta("ai_next_call", time.time() + CALL_EVERY)
+    dossiers = ctx.get("dossiers") or {}
+    intel = ctx.get("intel") or {}
+    ratings = ctx.get("ratings")
+    mcache = {}
     out = []
     for s in (data.get("schedine") or [])[:left]:
         legs, seen = [], set()
-        for sel in s.get("selezioni") or []:
+        for sel in (s.get("selezioni") or [])[:2]:
             c = index.get((str(sel.get("partita")), str(sel.get("mercato")), str(sel.get("esito"))))
-            if c and c.event["id"] not in seen:
+            if not c or c.event["id"] in seen:
+                continue
+            eid = c.event["id"]
+            if eid not in mcache and ratings:
+                lam = ratings.predict(c.event)
+                mcache[eid] = market_probabilities(*lam) if lam else None
+            mp = mcache.get(eid) and mcache[eid].get(c.market, {}).get(c.sel)
+            ok, _, _ = dossier_guardrail(dossiers.get(eid), intel.get(eid), c.market, c.sel, c.odds,
+                                         model_p=mp, market_p=c.sharp or c.prob)
+            if ok:
                 legs.append(c)
-                seen.add(c.event["id"])
+                seen.add(eid)
         if not legs:
             continue
         try:
-            pct = min(3.0, max(0.5, float(s.get("puntata_pct", 1))))
+            pct = min(2.5, max(0.5, float(s.get("puntata_pct", 1))))
         except (TypeError, ValueError):
             pct = 1.0
         out.append((max(1.0, round(bankroll * pct / 100 * 2) / 2), legs, str(s.get("motivazione", ""))[:700]))

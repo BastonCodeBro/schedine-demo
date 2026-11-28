@@ -205,7 +205,8 @@ class EspnProvider:
     def __init__(self, db, cfg):
         self.db = db
         self.cfg = cfg
-        self.horizon_h = cfg.get("horizon_hours", 24)
+        self.horizon_h = cfg.get("bot_horizon_hours", 8)
+        self.min_minutes = cfg.get("bot_min_minutes", 20)
         self.catalog_h = cfg.get("catalog_hours", 168)
         self.odds_key = (cfg.get("odds_api") or {}).get("key", "")
         self.last_error = None
@@ -320,7 +321,7 @@ class EspnProvider:
 
     def bettable(self, events):
         now = self.now()
-        lo, hi = now + timedelta(minutes=10), now + timedelta(hours=self.horizon_h)
+        lo, hi = now + timedelta(minutes=self.min_minutes), now + timedelta(hours=self.horizon_h)
         out = []
         for e in events:
             k = datetime.strptime(e["kickoff"][:16], "%Y-%m-%dT%H:%M")
