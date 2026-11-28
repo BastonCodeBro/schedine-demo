@@ -3,11 +3,11 @@
 Chiave gratuita: https://aistudio.google.com/apikey -> variabile d'ambiente GEMINI_API_KEY
 (su GitHub: Settings > Secrets > Actions > GEMINI_API_KEY).
 
-gemini_json() sceglie da solo il modello in base al ruolo:
-  - sofia: preferisce Gemini 4 Hydrogen (v1/interactions, thinking_level=medium), riservato a lei
-  - intel / podcast / posts: Gemini 3.8 Flash / 3.5 Flash-Lite / Gemma 4 (thinking_level=low), mai Hydrogen
-    (posts.py usa Hydrogen solo con la quota avanzata, passando only=...)
-Gestisce 429 RPM con attesa breve (non ban 24h) e banna 18h solo per limiti giornalieri RPD/limit:0.
+gemini_json() sceglie da solo il modello: ogni compito (sofia, intel, podcast, posts) parte da
+Gemini 4 Hydrogen, il gratuito piu' capace, e lo usa finche' ha quota; quando la quota del giorno finisce
+scende al secondo modello piu' potente (3.8 Flash, 3.6 Flash, 3.5 Flash, Flash-Lite, Gemma 4) e cosi' via.
+Gestisce 429 RPM con attesa breve; un limite giornaliero mette in pausa il modello fino alla ricarica
+della quota (mezzanotte del Pacifico), poi torna subito il primo della fila.
 """
 import json
 import os
@@ -30,42 +30,35 @@ PAID_ONLY_MODELS = {
     "gemini-omni-1.1-flash",
 }
 
-ROLE_PRIORITY = {
-    "sofia": [
-        "gemini-4-hydrogen",
-        "gemini-3.8-flash",
-        "gemini-3.6-flash",
-        "gemini-3.5-flash-lite",
-        "gemma-4-31b-it",
-        "gemma-4-26b-a4b-it",
-    ],
-    "intel": [
-        "gemini-3.8-flash",
-        "gemini-3.5-flash-lite",
-        "gemma-4-31b-it",
-        "gemma-4-26b-a4b-it",
-        "gemini-3.6-flash",
-    ],
-    # post degli agenti: il secondo modello piu' potente; Hydrogen solo con la quota avanzata (vedi posts.py)
-    "posts": [
-        "gemini-3.8-flash",
-        "gemini-3.6-flash",
-        "gemini-3.5-flash",
-        "gemini-3.5-flash-lite",
-        "gemma-4-31b-it",
-    ],
-    "podcast": [
-        "gemini-3.8-flash",
-        "gemini-3.5-flash-lite",
-        "gemma-4-31b-it",
-        "gemma-4-26b-a4b-it",
-        "gemini-3.6-flash",
-    ],
-}
+# Modelli gratuiti dal piu' capace al meno capace. Ogni compito parte da Hydrogen e lo usa finche' ha
+# quota (non si spreca niente); quando la quota finisce scende al secondo modello piu' potente e cosi' via.
+# Alla ricarica della quota giornaliera (mezzanotte del Pacifico) Hydrogen torna subito il primo.
+FREE_BY_CAPABILITY = [
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemma-4-31b-it",
+    "gemma-4-26b-a4b-it",
+]
+ROLE_PRIORITY = {role: list(FREE_BY_CAPABILITY) for role in ("sofia", "intel", "posts", "podcast")}
 
-# Il modello piu' potente del piano gratuito e' riservato a chi CREA le schedine (Sofia):
-# notizie, podcast e post non lo usano, cosi' la sua quota giornaliera resta per le giocate.
-SLIP_MODELS = ("gemini-4-hydrogen",)
+# Nessun modello e' piu' riservato a un solo compito.
+SLIP_MODELS = ()
+
+
+def _until_quota_reset(now=None):
+    """Secondi fino alla ricarica delle quote giornaliere gratuite di Gemini (mezzanotte ora del Pacifico)."""
+    import datetime as _dt
+    try:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo("America/Los_Angeles")
+        t = _dt.datetime.fromtimestamp(now or time.time(), tz)
+        nxt = (t + _dt.timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        return max(600, int((nxt - t).total_seconds()) + 120)
+    except Exception:
+        return 12 * 3600
 
 
 def _post(url, headers, body, timeout=150):
@@ -287,8 +280,6 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
     models = [m for m in models if m not in blocked]
     if only:
         models = [m for m in models if m in only]
-    elif role != "sofia":
-        models = [m for m in models if m not in SLIP_MODELS]
 
     paid_search = bool((cfg or {}).get("gemini_paid_search") or os.environ.get("GEMINI_PAID_SEARCH", "").lower() == "true")
     raw_sb = db.get_meta("ai_search_blocked", {})
@@ -328,7 +319,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                 )
                 hint = re.search(r"use models/([\w.-]+)", detail)
                 if (hint and hint.group(1) not in tried and hint.group(1) not in models and hint.group(1) not in PAID_ONLY_MODELS
-                        and not only and (role == "sofia" or hint.group(1) not in SLIP_MODELS)):
+                        and not only):
                     models.insert(models.index(model) + 1, hint.group(1))
                 if use_url and e.code == 400:
                     use_url = False
@@ -340,7 +331,9 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                     continue
                 if e.code == 429:
                     if _is_daily_or_unsupported_429(detail):
-                        blocked[model] = time.time() + 18 * 3600
+                        # quota del giorno finita: torna utilizzabile appena Google la ricarica
+                        blocked[model] = time.time() + _until_quota_reset()
+                        print(f"[{label}] {model}: quota giornaliera finita, passo al modello successivo")
                         break
                     if not rpm_retried and time.time() - started < budget_s - 45:
                         rpm_retried = True

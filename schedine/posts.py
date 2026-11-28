@@ -1,8 +1,8 @@
 """Post social degli agenti, scritti da Google Gemini (piano gratuito).
 
-Gemini 4 Hydrogen, il modello piu' potente, e' riservato a Sofia per creare le schedine: i post li scrive
-il secondo modello (Gemini 3.8 Flash, poi le riserve) e, se a Hydrogen avanza quota, i post delle schedine
-in corso vengono riscritti con Hydrogen.
+I post li scrive Gemini 4 Hydrogen, il modello gratuito piu' capace, finche' ha quota; quando la quota
+finisce si scende al secondo modello piu' potente e cosi' via. Appena Hydrogen torna disponibile, i post
+delle schedine in corso scritti dai modelli di riserva vengono riscritti con Hydrogen.
 
 Per ogni schedina nuova l'agente pubblica un post in prima persona, con il suo carattere,
 che spiega in parole semplici perche' l'ha giocata (squadre, notizie, assenze, forma).
@@ -19,10 +19,8 @@ from .ai_agent import gemini_json
 
 MAX_POSTS = 18        # schedine nuove per chiamata
 MAX_REACTIONS = 10    # commenti a schedine chiuse per chiamata
-MAX_UPGRADES = 8      # post da riscrivere con Gemini 4 Hydrogen quando ha quota avanzata
-PREFERRED = "gemini-4-hydrogen"   # riservato a Sofia per creare le schedine
-HYDROGEN_DAILY = 3    # massimo chiamate Hydrogen al giorno per i post
-SOFIA_GAP = 60 * 60   # Hydrogen per i post solo se Sofia non deve giocare entro 1 ora
+MAX_UPGRADES = 10     # post scritti dalle riserve da riscrivere con Hydrogen quando torna disponibile
+PREFERRED = "gemini-4-hydrogen"   # il modello gratuito piu' capace
 RETRY_AFTER = 50 * 60  # se Gemini non risponde, riprova al giro dopo
 
 PERSONAS = {
@@ -173,20 +171,13 @@ def _slip_block(db, s, with_news=True):
 
 
 def _hydrogen_left(db, now):
-    """Hydrogen e' riservato a Sofia per creare le schedine. Per i post si usa solo la quota avanzata:
-    non in pausa per limiti, Sofia ha gia' giocato in questa finestra (prossima chiamata tra oltre 1 ora)
-    e al massimo HYDROGEN_DAILY chiamate al giorno."""
-    if (db.get_meta("ai_blocked") or {}).get(PREFERRED, 0) > now:
-        return False
-    if float(db.get_meta("ai_next_call", 0) or 0) - now < SOFIA_GAP:
-        return False
-    used = db.get_meta("posts_hydrogen") or {}
-    return used.get("day") != time.strftime("%Y-%m-%d", time.gmtime(now)) or int(used.get("n", 0)) < HYDROGEN_DAILY
+    """Hydrogen e' utilizzabile (non in pausa per quota finita)?"""
+    return (db.get_meta("ai_blocked") or {}).get(PREFERRED, 0) <= now
 
 
 def update(db, cfg=None, budget_s=150):
-    """Scrive i post mancanti con il secondo modello piu' potente (Gemini 3.8 Flash e riserve);
-    poi, se Hydrogen ha quota avanzata, riscrive con Hydrogen i post delle schedine in corso.
+    """Scrive i post mancanti partendo da Hydrogen (poi i modelli di riserva, dal piu' potente);
+    se Hydrogen e' ancora disponibile riscrive con Hydrogen i post in corso scritti dalle riserve.
     Restituisce il numero di testi salvati."""
     ensure_table(db)
     now = time.time()
@@ -212,10 +203,6 @@ def update(db, cfg=None, budget_s=150):
                  AND COALESCE(p.model, '') NOT LIKE ? AND s.created_at >= datetime('now', '-3 days')
                ORDER BY s.id DESC LIMIT ?""", (PREFERRED + "%", MAX_UPGRADES))
         if ups:
-            day = time.strftime("%Y-%m-%d", time.gmtime(now))
-            used = db.get_meta("posts_hydrogen") or {}
-            n = int(used.get("n", 0)) if used.get("day") == day else 0
-            db.set_meta("posts_hydrogen", {"day": day, "n": n + 1})
             saved += _write(db, cfg, ups, [], now, min(budget_s, 120), label="post-hydrogen", role="posts",
                             only=(PREFERRED,), upgrade=True)
     return saved

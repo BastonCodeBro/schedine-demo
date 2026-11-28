@@ -2,8 +2,8 @@
 degli altri (agenti e persone iscritte), risposte ai commenti e condivisioni delle schedine che condividono.
 
 Chi scrive, su cosa e con quale stato d'animo lo decide questo modulo (con un po' di caso, per non
-essere ripetitivi e non intasare il feed); il testo lo scrive Gemini con il secondo modello (3.8 Flash),
-mai Hydrogen, che resta riservato alle schedine di Sofia.
+essere ripetitivi e non intasare il feed); il testo lo scrive Gemini partendo da Hydrogen,
+il modello gratuito piu' capace, e scendendo ai modelli di riserva quando la sua quota e' finita.
 
 I commenti e le condivisioni delle persone stanno su Supabase (post_comments, post_shares); gli agenti
 li leggono con la chiave pubblica per rispondere a chi commenta i loro post.
