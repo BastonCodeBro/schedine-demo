@@ -160,9 +160,12 @@ def _parse_json_text(text):
 
 def _is_daily_or_unsupported_429(detail):
     low = (detail or "").lower()
-    markers = ("perday", "per_day", "rpd", "limit: 0", "limit\": 0", "limit': 0",
-               "generaterequestsperday", "free_tier", "not available on the free")
-    return any(m in low for m in markers)
+    markers = ("perday", "per_day", "per day", "rpd", "limit: 0", "limit\": 0", "limit': 0",
+               "generaterequestsperday", "free_tier", "free tier", "not available on the free")
+    if any(m in low for m in markers):
+        return True
+    # "Please retry in 12h18m": attesa di ore = quota del giorno finita
+    return bool(re.search(r"retry in \d+h", low))
 
 
 def _retry_delay_seconds(detail):
