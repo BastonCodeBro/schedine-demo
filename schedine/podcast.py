@@ -84,7 +84,7 @@ def synthesize_audio(key, items, speakers=None):
                 with open(wav_p, "wb") as f:
                     f.write(raw_bytes)
                 subprocess.run(
-                    [ffmpeg_bin, "-y", "-loglevel", "error", "-i", wav_p, "-codec:a", "libmp3lame", "-b:a", "64k", "-ac", "1", mp3_p],
+                    [ffmpeg_bin, "-y", "-loglevel", "error", "-i", wav_p, "-codec:a", "libmp3lame", "-b:a", "48k", "-ac", "1", mp3_p],
                     check=True,
                     timeout=45,
                 )
@@ -94,12 +94,16 @@ def synthesize_audio(key, items, speakers=None):
                     return mp3_bytes, "mp3", "audio/mpeg"
         except Exception as e:
             print(f"[podcast] conversione mp3 fallita ({type(e).__name__}), uso wav")
+    else:
+        print("[podcast] ffmpeg non trovato, uso wav")
 
     return raw_bytes, "wav", "audio/wav"
 
 
 def _save_asset(db, key, mime, data_bytes):
-    if not data_bytes or len(data_bytes) > 1_800_000:
+    if not data_bytes or len(data_bytes) > 4_500_000:
+        n = len(data_bytes) if data_bytes else 0
+        print(f"[podcast] asset {key} scartato: {n} byte")
         return False
     db.x("INSERT OR REPLACE INTO assets(key, mime, data, at) VALUES(?,?,?,?)", (key, mime, data_bytes, time.time()))
     return True
@@ -223,6 +227,10 @@ def update(db, cfg=None):
                     })
                     db.set_meta("podcast_last", time.time())
                     print(f"[podcast] generato episodio ({len(audio_bytes) // 1024} KB {ext})")
+            else:
+                print("[podcast] sintesi audio bar_latest non riuscita")
+        else:
+            print(f"[podcast] script bar_latest scartato: solo {len(turns)} battute valide")
 
     # 2. Nota vocale di Sofia sulla sua ultima schedina pending
     slip_id = ctx_ep.get("sofia_slip_id")

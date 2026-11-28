@@ -53,6 +53,11 @@ jobs:
             echo "Primo avvio: si parte da zero"
           fi
 
+      - name: Installa ffmpeg per audio podcast MP3
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+
       - name: Gioca le schedine
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
