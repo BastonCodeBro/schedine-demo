@@ -4,8 +4,8 @@ const ESPN_SB = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreb
 const ESPN_SUM = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary";
 const PUBLIC_URL = "https://bastoncodebro.github.io/schedine-demo/";
 const IS_NATIVE_APP = /CombiBetApp\//.test(navigator.userAgent || "");
-const COLORS = { value: "#10b981", favoriti: "#8b5cf6", goal: "#f97316", ia: "#3b82f6", caos: "#ec4899", decision: "#06b6d4" };
-const AV_COLORS = ["#6366f1", "#10b981", "#f97316", "#3b82f6", "#ec4899", "#14b8a6"];
+const COLORS = { value: "#047857", favoriti: "#6D28D9", goal: "#C2410C", ia: "#1D4ED8", caos: "#BE185D", decision: "#0E7490" };
+const AV_COLORS = ["#4338CA", "#047857", "#C2410C", "#1D4ED8", "#BE185D", "#0E7490"];
 const safeColor = c => /^#[0-9a-fA-F]{6}$/.test(String(c || "")) ? String(c) : "#6366f1";
 const safeStatus = st => (st === "won" || st === "lost" || st === "pending" || st === "void") ? st : "pending";
 const col = id => safeColor(COLORS[id] || "#64748b");
@@ -35,10 +35,28 @@ const hm = k => {
   const d = new Date(parseTS(k));
   return isNaN(d) ? "" : d.toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
 };
-const formBoxes = f => f ? `<span class="form-row">${String(f).slice(0, 5).split("").map(c => `<span class="fb ${c === "W" || c === "D" || c === "L" ? c : ""}">${esc(c)}</span>`).join("")}</span>` : "";
+const ago = k => {
+  const t = parseTS(k);
+  if (isNaN(t)) return "";
+  const m = Math.round((Date.now() - t) / 60000);
+  if (m < 1) return "adesso";
+  if (m < 60) return `${m} min fa`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `${h} h fa`;
+  const d = Math.round(h / 24);
+  if (d < 7) return d === 1 ? "ieri" : `${d} giorni fa`;
+  return when(k);
+};
+const growth = (equity, start) => start ? (equity / start - 1) * 100 : 0;
+const IC_DOC = '<svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8"/></svg>';
+const IC_X = '<svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+const IC_COPY = '<svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+const formBoxes = f => f ?`<span class="form-row">${String(f).slice(0, 5).split("").map(c => `<span class="fb ${c === "W" || c === "D" || c === "L" ? c : ""}">${esc(c)}</span>`).join("")}</span>` : "";
 
 let S = null, H = {}, INTEL = [], CATALOG = { labels: {}, events: [] }, DOSSIERS = {}, USERS = [], STATIC = null, ALLSLIPS = [];
-let activeView = "dash", feedBot = "", feedFilter = "", chartFocus = null, lbFilter = "";
+let activeView = "dash", feedTab = "all", chartFocus = null, lbFilter = "";
+let FOLLOW = new Set();
+try { FOLLOW = new Set(JSON.parse(localStorage.getItem("combibet_follow") || "[]") || []); } catch (e) { FOLLOW = new Set(); }
 let radarSearch = "", radarOnlyBets = false;
 let evSearch = "", evLeague = "", evDay = "", evLimit = 25, expandedEvents = new Set();
 let CART = [], stakeVal = "10", noteVal = "", slipMsg = null;
@@ -62,14 +80,65 @@ const TOP_SET = new Set(["730", "3931", "700", "740", "720", "710", "775", "776"
                          "3914", "3921", "3927", "3918", "3954", "3901", "3955", "745", "770", "735", "3946"]);
 const TOP_ORDER = ["730", "775", "700", "740", "720", "710", "776", "20296", "3931", "3914", "725", "715", "3946", "3901", "630", "745", "770"];
 
-function switchView(v) {
+function switchView(v, { scroll = true } = {}) {
+  if (!$(`view-${v}`)) v = "dash";
   activeView = v;
   document.querySelectorAll(".view").forEach(el => el.hidden = el.id !== `view-${v}`);
-  document.querySelectorAll("#mainNav .nav-tab").forEach(b => b.classList.toggle("on", b.dataset.view === v));
+  document.querySelectorAll("#mainNav .nav-tab, #tabBar button").forEach(b => {
+    const on = b.dataset.view === v;
+    b.classList.toggle("on", on);
+    if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+  });
   if (v === "live") { fetchLiveScoreboard(true); }
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  if (v === "dash") { loadFeed(); }
+  renderCartBar();
+  if (scroll) window.scrollTo({ top: 0, behavior: "smooth" });
 }
-document.querySelectorAll("#mainNav .nav-tab").forEach(b => b.onclick = () => switchView(b.dataset.view));
+document.querySelectorAll("[data-view]").forEach(b => b.onclick = () => switchView(b.dataset.view));
+document.querySelectorAll("[data-goto]").forEach(b => b.onclick = () => switchView(b.dataset.goto));
+
+function renderCartBar() {
+  const n = CART.length, bar = $("cartBar"), cnt = $("cartCountM");
+  if (cnt) { cnt.textContent = n; cnt.hidden = !n; }
+  if (!bar) return;
+  const show = n > 0 && !(activeView === "play" && isSlipVisible());
+  bar.hidden = !show;
+  document.body.classList.toggle("has-cart", show);
+  if (!show) return;
+  const tot = CART.reduce((a, x) => a * x.odds, 1);
+  bar.innerHTML = `<span class="cb-n">${n}</span><span>${n === 1 ? "Vedi la tua singola" : "Vedi la tua schedina"}</span><span style="margin-left:auto">Quota ${odd(tot)}</span>`;
+}
+function isSlipVisible() {
+  const el = $("betslip");
+  if (!el) return false;
+  const r = el.getBoundingClientRect();
+  return r.top < window.innerHeight - 80 && r.bottom > 0;
+}
+function goToSlip() {
+  if (activeView !== "play") switchView("play", { scroll: false });
+  requestAnimationFrame(() => {
+    if (window.innerWidth > 980) window.scrollTo({ top: 0, behavior: "smooth" });
+    else $("betslip").scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+}
+$("cartBar").onclick = goToSlip;
+window.addEventListener("scroll", () => { if (activeView === "play" && CART.length) renderCartBar(); }, { passive: true });
+
+function saveFollow() { try { localStorage.setItem("combibet_follow", JSON.stringify([...FOLLOW])); } catch (e) {} }
+function toggleFollow(id) {
+  FOLLOW.has(id) ? FOLLOW.delete(id) : FOLLOW.add(id);
+  saveFollow();
+  if (S) renderAgents(S);
+  renderFeedTabs();
+  if (feedTab === "follow") loadFeed();
+  const db = $("drawerFollow");
+  if (db && db.dataset.follow === id) setFollowBtn(db, FOLLOW.has(id));
+}
+function setFollowBtn(btn, on) {
+  btn.classList.toggle("on", on);
+  btn.setAttribute("aria-pressed", on ? "true" : "false");
+  btn.textContent = on ? "Segui già" : "Segui";
+}
 
 function phaseBadge(kickoff, status, eventId) {
   const lv = eventId ? LIVE_BY_ID[eventId] : null;
@@ -144,21 +213,25 @@ function renderAuthBar() {
   if (!el) return;
   if (ME) {
     const c = safeColor(ME.color);
-    el.innerHTML = `<button class="user-pill" id="meBtn" title="Vedi il tuo storico">
-      <span class="avatar mini" style="--c:${c};width:26px;height:26px;font-size:12px;border-radius:8px">${esc((ME.username || "?")[0].toUpperCase())}</span>
-      <span>${esc(ME.username)}</span><b>${eur(ME.bankroll)}</b></button>
-      <button class="btn" id="logoutBtn" title="Esci">Esci</button>`;
+    el.innerHTML = `<button class="user-pill" id="meBtn" title="Il tuo profilo e le tue schedine">
+      <span class="avatar mini" style="--c:${c};width:32px;height:32px;font-size:13px">${esc((ME.username || "?")[0].toUpperCase())}</span>
+      <span class="u-name">${esc(ME.username)}</span><b>${eur(ME.bankroll)}</b></button>
+      <button class="btn ghost hide-m" id="logoutBtn" title="Esci dall'account">Esci</button>`;
     $("meBtn").onclick = () => openUserDrawer(ME.id);
-    $("logoutBtn").onclick = () => {
-      if (AUTH?.access_token) {
-        fetch(`${SB_URL}/auth/v1/logout`, { method: "POST", headers: sbHeaders(AUTH.access_token) }).catch(() => {});
-      }
-      clearAuth(); renderLeaderboard(); renderSlipBox();
-    };
+    $("logoutBtn").onclick = doLogout;
   } else {
-    el.innerHTML = `<button class="btn primary" id="openAuth">Registrati / Accedi</button>`;
+    el.innerHTML = `<button class="btn ghost" id="openLogin">Accedi</button><button class="btn primary" id="openAuth">Registrati</button>`;
+    $("openLogin").onclick = () => openAuthModal("login");
     $("openAuth").onclick = () => openAuthModal("signup");
   }
+  if ($("miniLb") && S) renderMiniLb();
+}
+function doLogout() {
+  if (AUTH?.access_token) {
+    fetch(`${SB_URL}/auth/v1/logout`, { method: "POST", headers: sbHeaders(AUTH.access_token) }).catch(() => {});
+  }
+  if (drawerBot) closeDrawer();
+  clearAuth(); renderLeaderboard(); renderSlipBox();
 }
 function openAuthModal(mode = "login") {
   authMode = mode;
@@ -410,8 +483,9 @@ function spark(pts, c, start) {
 function renderState(s) {
   S = s;
   const sim = s.mode === "sim";
-  $("clock").innerHTML = `<i></i>${STATIC ? `Aggiornato ${esc(when(s.updated_at))} · ogni ora` : esc(s.clock)}`;
-  document.querySelectorAll(".ctrl").forEach(el => el.hidden = STATIC);
+  $("clock").innerHTML = `<i></i>${STATIC ? `Aggiornato ${esc(hm(s.updated_at) || when(s.updated_at))}` : esc(s.clock)}`;
+  $("clock").title = STATIC ? `Dati aggiornati ${when(s.updated_at)}, ogni ora` : "";
+  $("adminBar").hidden = STATIC;
   if (!STATIC) {
     $("toggle").textContent = s.running ? "Pausa" : "Avvia";
     $("toggle").classList.toggle("primary", !s.running);
@@ -419,44 +493,55 @@ function renderState(s) {
     if (document.activeElement !== $("speed")) $("speed").value = String(s.tick_seconds);
     if (!$("step").disabled) $("step").textContent = sim ? "+1 giornata" : "Aggiorna ora";
   }
-  const err = s.error || (s.provider && s.provider.error);
+  const err = !STATIC && (s.error || (s.provider && s.provider.error));
   $("error").hidden = !err; $("error").textContent = err ? "Errore: " + err : "";
-  const info = [s.intel_status && `<b>Dossier & Notizie:</b> ${esc(s.intel_status)}`, s.ai_status && `<b>Sofia:</b> ${esc(s.ai_status)}`, s.decision_status && `<b>Davide (Decision 1):</b> ${esc(s.decision_status)}`].filter(Boolean);
-  $("ai").hidden = !info.length; $("ai").innerHTML = `<span>🧠</span><span>${info.join("<br>")}</span>`;
+  const info = STATIC ? [] : [s.intel_status && `<b>Dossier e notizie:</b> ${esc(s.intel_status)}`, s.ai_status && `<b>Sofia:</b> ${esc(s.ai_status)}`, s.decision_status && `<b>Davide:</b> ${esc(s.decision_status)}`].filter(Boolean);
+  $("ai").hidden = !info.length; $("ai").innerHTML = `<span>${info.join("<br>")}</span>`;
   const profit = s.bots.reduce((a, b) => a + b.profit, 0);
   $("kpis").innerHTML = [
     ["Schedine giocate", s.slips.toLocaleString("it-IT")],
     ["In corso", s.bots.reduce((a, b) => a + b.pending, 0).toLocaleString("it-IT")],
-    ["Dossier completi", (s.dossier_count ?? 0).toLocaleString("it-IT")],
-    ["Con analisi IA", (s.intel_count ?? 0).toLocaleString("it-IT")],
     ["Partite aperte", (s.open_events ?? 0).toLocaleString("it-IT")],
-    ["Risultato bot", `<span class="${profit > 0 ? "pos" : profit < 0 ? "neg" : ""}">${eur(profit)}</span>`],
+    ["Dossier pronti", (s.dossier_count ?? 0).toLocaleString("it-IT")],
+    ["Con analisi IA", (s.intel_count ?? 0).toLocaleString("it-IT")],
+    ["Risultato agenti", `<span class="${profit > 0 ? "pos" : profit < 0 ? "neg" : ""}">${eur(profit)}</span>`],
   ].map(([k, v]) => `<div class="kpi"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
+  renderAgents(s);
+  renderFeedTabs();
+}
 
+const PAUSE_RE = /mancante|in pausa/i;
+function agentPaused(id) {
+  if (!S) return false;
+  if (id === "ia") return PAUSE_RE.test(S.ai_status || "");
+  if (id === "decision") return PAUSE_RE.test(S.decision_status || "");
+  return false;
+}
+function renderAgents(s) {
   const ranked = [...s.bots].sort((a, b) => b.equity - a.equity);
-  $("players").innerHTML = ranked.map((b, i) => {
-    const done = b.won + b.lost, c = col(b.id);
-    const pts = (H[b.id] || []).map(p => p[1]);
-    return `<article class="player" style="--c:${c}" data-id="${b.id}" tabindex="0" role="button" aria-label="Storico di ${esc(b.name)}">
-      <div class="head"><div class="avatar">${esc(b.name[0])}</div>
-        <div><div class="nm">${esc(b.name)}</div><div class="nick">${esc(b.nick || "")}</div></div>
-        <span class="rank ${i === 0 && b.equity > b.start_bankroll ? "gold" : ""}">#${i + 1}</span></div>
-      <div class="eq">${eur(b.equity)}</div>
-      <span class="pill ${sgn(b.profit)}">${b.profit > 0 ? "▲" : b.profit < 0 ? "▼" : "•"} ${eur(b.profit)} · ROI ${pct(b.roi)}</span>
-      <div style="color:var(--muted)">${spark(pts, c, b.start_bankroll)}</div>
-      <div class="chips"><span class="chip">${b.n} schedine</span><span class="chip">${done ? Math.round(100 * b.won / done) : 0}% vinte</span><span class="chip">${b.pending} in corso</span>${b.clv != null ? `<span class="chip clv ${sgn(b.clv)}">CLV ${pct(b.clv)}</span>` : ""}${b.id === "decision" && s.decision_cal?.samples > 0 ? `<span class="chip clv ${s.decision_cal.brier_decision <= s.decision_cal.brier_market ? "pos" : "neg"}">Brier ${s.decision_cal.brier_decision.toFixed(3)}</span>` : ""}</div>
-      <div class="more">Vedi lo storico →</div></article>`;
+  $("players").innerHTML = ranked.map(b => {
+    const c = col(b.id), g = growth(b.equity, b.start_bankroll), on = FOLLOW.has(b.id);
+    return `<article class="agc" style="--c:${c}">
+      <button type="button" class="agc-main" data-open-bot="${esc(b.id)}" aria-label="Profilo e schedine di ${esc(b.name)}">
+        <span class="agc-top">
+          <span class="agc-ring"><span class="avatar">${esc(b.name[0])}</span></span>
+          <span class="agc-txt"><span class="agc-name">${esc(b.name)}</span><span class="agc-nick">${esc(b.nick || "")}</span></span>
+        </span>
+        <span class="agc-eq">${eur(b.equity)}</span>
+        <span class="agc-roi ${sgn(g)}">${pct(Math.round(g * 10) / 10)}<small> dall'inizio</small></span>
+        ${agentPaused(b.id) ? `<span class="agc-pause">In pausa</span>` : ""}
+      </button>
+      <button type="button" class="btn sm agc-follow ${on ? "on" : ""}" data-follow="${esc(b.id)}" aria-pressed="${on}">${on ? "Segui già" : "Segui"}</button>
+    </article>`;
   }).join("");
-  document.querySelectorAll(".player").forEach(el => {
-    el.onclick = () => openDrawer(el.dataset.id);
-    el.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openDrawer(el.dataset.id); } };
-  });
-  $("feedBots").innerHTML = [["", "Tutti", ""], ...s.bots.map(b => [b.id, b.name, col(b.id)])]
-    .map(([v, l, c]) => `<button class="seg ${feedBot === v ? "on" : ""}" data-b="${v}" style="--c:${c || "var(--muted)"}">${c ? "<i></i>" : ""}${esc(l)}</button>`).join("");
-  document.querySelectorAll("#feedBots .seg").forEach(b => b.onclick = () => { feedBot = b.dataset.b; renderState(S); loadFeed(); });
-  $("feedFilters").innerHTML = [["", "Tutte"], ["pending", "In corso"], ["won", "Vinte"], ["lost", "Perse"]]
-    .map(([v, l]) => `<button class="seg ${feedFilter === v ? "on" : ""}" data-v="${v}">${l}</button>`).join("");
-  document.querySelectorAll("#feedFilters .seg").forEach(b => b.onclick = () => { feedFilter = b.dataset.v; renderState(S); loadFeed(); });
+  $("players").querySelectorAll("[data-open-bot]").forEach(el => el.onclick = () => openDrawer(el.dataset.openBot));
+  $("players").querySelectorAll("[data-follow]").forEach(el => el.onclick = () => toggleFollow(el.dataset.follow));
+}
+function renderFeedTabs() {
+  const nf = FOLLOW.size;
+  $("feedTabs").innerHTML = [["all", "Per te"], ["follow", nf ? `Agenti seguiti (${nf})` : "Agenti seguiti"], ["pending", "In corso"], ["done", "Concluse"]]
+    .map(([v, l]) => `<button type="button" role="tab" aria-selected="${feedTab === v}" class="${feedTab === v ? "on" : ""}" data-ft="${v}">${l}</button>`).join("");
+  $("feedTabs").querySelectorAll("[data-ft]").forEach(b => b.onclick = () => { feedTab = b.dataset.ft; renderFeedTabs(); loadFeed(); });
 }
 
 function renderChart(h) {
@@ -483,7 +568,7 @@ function renderRadar() {
     if (q && !`${r.home} ${r.away} ${r.league} ${r.country} ${r.sintesi}`.toLowerCase().includes(q)) return false;
     return true;
   });
-  $("radarSub").textContent = `${rows.length} partite analizzate (clicca per aprire il Dossier completo)`;
+  $("radarSub").textContent = `${rows.length} partite analizzate: tocca una partita per il dossier completo`;
   if (!rows.length) {
     $("radar").innerHTML = `<div class="card empty" style="grid-column:1/-1">Nessuna partita analizzata trovata con questi filtri.</div>`;
     return;
@@ -496,15 +581,15 @@ function renderRadar() {
     if (r.model_lh && r.model_la) imps.push(`<span class="rpill">xG ${r.model_lh.toFixed(1)}–${r.model_la.toFixed(1)}</span>`);
     imps.push(`<span class="rpill">Fiducia ${Math.round((r.fiducia || 0) * 100)}%</span>`);
     const injTot = (r.assenze_casa?.length || 0) + (r.assenze_ospite?.length || 0);
-    if (injTot) imps.push(`<span class="rpill warn">⚠ ${injTot} assenze</span>`);
+    if (injTot) imps.push(`<span class="rpill warn">${injTot} assenze</span>`);
     if (r.sconsigliato_su?.length) imps.push(`<span class="rpill neg">No: ${esc(r.sconsigliato_su.join(","))}</span>`);
     const dec = r.decision || DOSSIERS[r.event_id]?.decision;
-    if (dec?.probs?.["1X2"]) imps.push(`<span class="rpill">🎯 D1 1:${Math.round((dec.probs["1X2"]["1"] || 0) * 100)}% · O2.5:${Math.round((dec.probs?.["OU2.5"]?.Over || 0) * 100)}%</span>`);
+    if (dec?.probs?.["1X2"]) imps.push(`<span class="rpill">Davide 1:${Math.round((dec.probs["1X2"]["1"] || 0) * 100)}% · O2.5:${Math.round((dec.probs?.["OU2.5"]?.Over || 0) * 100)}%</span>`);
     const tags = (r.notizie_chiave || []).slice(0, 3);
     const rk = (r.rank_home?.rank || r.rank_away?.rank) ? ` · ${r.rank_home?.rank || "?"}° vs ${r.rank_away?.rank || "?"}°` : "";
     return `<article class="rcard" data-open-dos="${esc(r.event_id)}" data-espn="${esc(r.espn_id || "")}">
       <div class="rmeta"><span>${esc(r.country)} · ${esc(r.league)} · ${esc(when(r.kickoff))}${rk}</span>${phaseBadge(r.kickoff, "pending", r.event_id)}</div>
-      <div class="rmatch"><span>${esc(r.home)} – ${esc(r.away)}</span><span class="dos-btn">📋 Dossier</span></div>
+      <div class="rmatch"><span>${esc(r.home)} – ${esc(r.away)}</span><span class="dos-btn">${IC_DOC}Apri</span></div>
       ${(r.home_form || r.away_form) ? `<div style="display:flex;gap:8px;align-items:center;font-size:11.5px;color:var(--muted)">Casa ${formBoxes(r.home_form)} · Ospite ${formBoxes(r.away_form)}</div>` : ""}
       <div class="rimp">${imps.join("")}</div>
       ${r.sintesi ? `<div class="rsint">${esc(r.sintesi)}</div>` : ""}
@@ -521,40 +606,84 @@ function renderRadar() {
 $("radarSearch").oninput = e => { radarSearch = e.target.value; renderRadar(); };
 $("radarOnlyBets").onclick = () => { radarOnlyBets = !radarOnlyBets; $("radarOnlyBets").classList.toggle("on", radarOnlyBets); renderRadar(); };
 
+function lbRows() {
+  const bots = (S?.bots || []).map(b => ({
+    kind: "bot", id: b.id, name: b.name, nick: b.nick || "Agente IA", c: col(b.id), start: b.start_bankroll,
+    equity: b.equity, profit: b.profit, roi: b.roi, won: b.won, lost: b.lost, pending: b.pending, n: b.n,
+  }));
+  const users = (USERS || []).map(u => ({
+    kind: "user", id: u.id, name: u.username, nick: "Giocatore", c: safeColor(u.color), start: u.start_bankroll || 1000,
+    equity: u.equity, profit: u.profit, roi: u.roi, won: u.won, lost: u.lost, pending: u.pending, n: u.n,
+  }));
+  return [...bots, ...users].sort((a, b) => (b.equity - a.equity) || (b.profit - a.profit) || (b.n - a.n));
+}
+function openPlayer(kind, id) { kind === "bot" ? openDrawer(id) : openUserDrawer(id); }
 function renderLeaderboard() {
   $("lbFilters").innerHTML = [["", "Tutti"], ["user", "Persone"], ["bot", "Agenti IA"]]
     .map(([v, l]) => `<button class="seg ${lbFilter === v ? "on" : ""}" data-lb="${v}">${l}</button>`).join("");
   $("lbFilters").querySelectorAll(".seg").forEach(b => b.onclick = () => { lbFilter = b.dataset.lb; renderLeaderboard(); });
-  const bots = (S?.bots || []).map(b => ({
-    kind: "bot", id: b.id, name: b.name, nick: b.nick || "Agente IA", c: col(b.id),
-    equity: b.equity, profit: b.profit, roi: b.roi, won: b.won, lost: b.lost, pending: b.pending, n: b.n,
-  }));
-  const users = (USERS || []).map(u => ({
-    kind: "user", id: u.id, name: u.username, nick: "Giocatore", c: safeColor(u.color),
-    equity: u.equity, profit: u.profit, roi: u.roi, won: u.won, lost: u.lost, pending: u.pending, n: u.n,
-  }));
-  const rows = [...bots, ...users]
-    .filter(r => !lbFilter || r.kind === lbFilter)
-    .sort((a, b) => (b.equity - a.equity) || (b.profit - a.profit) || (b.n - a.n));
-  $("leaderboard").innerHTML = `<tr><th>#</th><th>Giocatore</th><th class="r">Saldo</th><th class="r">Profitto</th><th class="r">ROI</th><th class="r">Vinte</th><th class="r">In corso</th></tr>` +
+  const rows = lbRows().filter(r => !lbFilter || r.kind === lbFilter);
+  $("leaderboard").innerHTML = `<tr><th>#</th><th>Giocatore</th><th class="r">Saldo</th><th class="r hide-m">Profitto</th><th class="r">ROI</th><th class="r hide-m">Vinte</th><th class="r hide-m">In corso</th></tr>` +
     (rows.length ? rows.map((r, i) => {
       const done = r.won + r.lost, isMe = ME && r.kind === "user" && r.id === ME.id;
-      const medal = i === 0 ? "🥇" : i === 1 ? "🥈" : i === 2 ? "🥉" : `#${i + 1}`;
-      return `<tr class="lb-row" data-kind="${r.kind}" data-id="${esc(r.id)}">
-        <td><b>${medal}</b></td>
+      return `<tr class="lb-row ${isMe ? "me" : ""}" data-kind="${r.kind}" data-id="${esc(r.id)}" tabindex="0">
+        <td><span class="rank-n ${i < 3 ? "top" : ""}">${i + 1}</span></td>
         <td><div class="lb-name"><span class="avatar mini" style="--c:${r.c}">${esc((r.name || "?")[0].toUpperCase())}</span>
-          <div><div>${esc(r.name)} <span class="badge-type ${r.kind}">${r.kind === "bot" ? "Agente IA" : "Giocatore"}</span>${isMe ? ` <span class="badge-type me">Tu</span>` : ""}</div>
-            <div class="help" style="margin:0">${esc(r.nick)}</div></div></div></td>
+          <div style="min-width:0"><div>${esc(r.name)} <span class="badge-type ${r.kind}">${r.kind === "bot" ? "Agente IA" : "Persona"}</span>${isMe ? ` <span class="badge-type me">Tu</span>` : ""}</div>
+            <div class="help" style="margin:0;font-weight:500">${esc(r.nick)}</div></div></div></td>
         <td class="r"><b>${eur(r.equity)}</b></td>
-        <td class="r ${sgn(r.profit)}">${eur(r.profit)}</td>
-        <td class="r">${pct(r.roi)}</td>
-        <td class="r">${r.won}/${done}</td>
-        <td class="r">${r.pending}</td>
+        <td class="r hide-m ${sgn(r.profit)}">${eur(r.profit)}</td>
+        <td class="r ${sgn(r.roi)}">${pct(r.roi)}</td>
+        <td class="r hide-m">${r.won}/${done}</td>
+        <td class="r hide-m">${r.pending}</td>
       </tr>`;
     }).join("") : `<tr><td colspan="7" class="empty">Nessun giocatore registrato ancora.</td></tr>`);
-  $("leaderboard").querySelectorAll(".lb-row").forEach(tr => tr.onclick = () => {
-    tr.dataset.kind === "bot" ? openDrawer(tr.dataset.id) : openUserDrawer(tr.dataset.id);
+  $("leaderboard").querySelectorAll(".lb-row").forEach(tr => {
+    tr.onclick = () => openPlayer(tr.dataset.kind, tr.dataset.id);
+    tr.onkeydown = e => { if (e.key === "Enter") openPlayer(tr.dataset.kind, tr.dataset.id); };
   });
+  renderMiniLb();
+}
+function renderMiniLb() {
+  const rows = lbRows(), top = rows.slice(0, 5);
+  const meIdx = ME ? rows.findIndex(r => r.kind === "user" && r.id === ME.id) : -1;
+  const row = (r, i) => `<button type="button" class="mlb-row" data-kind="${r.kind}" data-id="${esc(r.id)}">
+      <span class="rk">${i + 1}</span><span class="avatar mini" style="--c:${r.c};width:28px;height:28px;font-size:12px">${esc((r.name || "?")[0].toUpperCase())}</span>
+      <span class="nm">${esc(r.name)}${ME && r.kind === "user" && r.id === ME.id ? " (tu)" : ""}</span>
+      <span class="vl ${sgn(r.profit)}">${pct(Math.round(growth(r.equity, r.start) * 10) / 10)}</span></button>`;
+  let html = top.length ? top.map(row).join("") : `<div class="help" style="margin:4px 0 0">Classifica in caricamento…</div>`;
+  if (meIdx >= 5) html += row(rows[meIdx], meIdx);
+  if (!ME) html += `<div class="mlb-cta"><span style="flex:1">Hai 1.000 € virtuali: sfida gli agenti.</span><button type="button" class="btn sm primary" id="mlbJoin">Registrati</button></div>`;
+  $("miniLb").innerHTML = html;
+  $("miniLb").querySelectorAll(".mlb-row").forEach(b => b.onclick = () => openPlayer(b.dataset.kind, b.dataset.id));
+  if ($("mlbJoin")) $("mlbJoin").onclick = () => openAuthModal("signup");
+}
+function renderHot() {
+  const now = Date.now(), map = new Map();
+  for (const s of (ALLSLIPS || [])) {
+    if (s.status !== "pending") continue;
+    for (const l of (s.legs || [])) {
+      if (!l.event_id || l.status !== "pending") continue;
+      const t = parseTS(l.kickoff);
+      if (!isNaN(t) && t < now - 130 * 60000) continue;
+      const g = map.get(l.event_id) || { l, bots: new Map(), picks: new Map() };
+      g.bots.set(s.bot_id, s.bot_name);
+      const pk = String(l.market || "").startsWith("OU") ? `${l.selection} ${String(l.market).slice(2)}` : `${l.selection}`;
+      g.picks.set(pk, (g.picks.get(pk) || 0) + 1);
+      map.set(l.event_id, g);
+    }
+  }
+  const list = [...map.values()].sort((a, b) => (b.bots.size - a.bots.size) || (parseTS(a.l.kickoff) - parseTS(b.l.kickoff))).slice(0, 5);
+  if (!list.length) { $("hotList").innerHTML = `<div class="help" style="margin:4px 0 0">Nessuna partita in gioco in questo momento.</div>`; return; }
+  $("hotList").innerHTML = list.map(g => {
+    const top = [...g.picks.entries()].sort((a, b) => b[1] - a[1])[0];
+    const n = g.bots.size;
+    return `<button type="button" class="hot-row" data-ev="${esc(g.l.event_id)}" data-espn="${esc(g.l.espn_id || "")}">
+      <span class="stack">${[...g.bots.entries()].slice(0, 4).map(([id, nm]) => `<span class="avatar" style="--c:${col(id)}">${esc((nm || "?")[0])}</span>`).join("")}</span>
+      <span class="hm"><b>${esc(g.l.home)} – ${esc(g.l.away)}</b><span>${n === 1 ? "1 agente" : `${n} agenti`} · più giocata: ${esc(top[0])} · ${esc(when(g.l.kickoff))}</span></span>
+    </button>`;
+  }).join("");
+  $("hotList").querySelectorAll(".hot-row").forEach(b => b.onclick = () => openMatchModal(b.dataset.ev, b.dataset.espn));
 }
 
 /* ---------- LIVE MATCH CENTER (DIRETTA.IT) ---------- */
@@ -642,12 +771,13 @@ async function fetchLiveScoreboard(manual = false) {
       }
       const b = $("liveBadge");
       if (b) { b.textContent = liveCount; b.hidden = liveCount === 0; }
+      if ($("liveDotM")) $("liveDotM").hidden = liveCount === 0;
     }
     LIVE_MATCHES = list;
     const st = $("liveStamp");
     if (st) st.textContent = `Agg. ${new Date().toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
     if (activeView === "live" || manual) renderLive();
-    if (activeView === "dash") loadFeed();
+    if (activeView === "dash") { loadFeed(); renderHot(); }
   } catch (e) {}
 }
 function toggleFavMatch(id) {
@@ -656,7 +786,7 @@ function toggleFavMatch(id) {
   renderLive();
 }
 function renderLive() {
-  $("liveDays").innerHTML = [[-1, "◀ Ieri"], [0, "Oggi"], [1, "Domani ▶"]]
+  $("liveDays").innerHTML = [[-1, "Ieri"], [0, "Oggi"], [1, "Domani"]]
     .map(([off, lbl]) => `<button type="button" class="${liveDayOffset === off ? "on" : ""}" data-ld="${off}">${lbl}</button>`).join("");
   $("liveDays").querySelectorAll("button").forEach(b => b.onclick = () => { liveDayOffset = +b.dataset.ld; fetchLiveScoreboard(true); });
 
@@ -667,11 +797,11 @@ function renderLive() {
   const cFav = LIVE_MATCHES.filter(m => FAV_MATCHES.has(m.id)).length;
   const cPre = LIVE_MATCHES.filter(m => m.state === "pre").length;
   const cPost = LIVE_MATCHES.filter(m => m.state === "post").length;
-  $("liveSub").textContent = `${cLive} in diretta su ${cAll} partite · auto-aggiornamento 30s`;
+  $("liveSub").textContent = `${cLive} in diretta su ${cAll} partite · si aggiorna da solo ogni 30 secondi`;
 
   $("liveStatusFilters").innerHTML = [
-    ["all", `Tutte (${cAll})`], ["in", `🔴 LIVE (${cLive})`], ["bets", `🎟️ In schedina (${cBets})`],
-    ["fav", `⭐ Preferiti (${cFav})`], ["pre", `In programma (${cPre})`], ["post", `Finite (${cPost})`]
+    ["all", `Tutte (${cAll})`], ["in", `In diretta (${cLive})`], ["bets", `Giocate dagli agenti (${cBets})`],
+    ["fav", `Preferite (${cFav})`], ["pre", `In programma (${cPre})`], ["post", `Finite (${cPost})`]
   ].map(([k, l]) => `<button type="button" class="seg ${liveFilter === k ? "on" : ""}" data-lf="${k}">${l}</button>`).join("");
   $("liveStatusFilters").querySelectorAll(".seg").forEach(b => b.onclick = () => { liveFilter = b.dataset.lf; renderLive(); });
 
@@ -728,10 +858,10 @@ function renderLive() {
           const cls = evRes === true ? "live-won" : evRes === false ? "live-lost" : "";
           const mark = evRes === true ? " ✓" : evRes === false ? " ✗" : "";
           return `<span class="bet-tag ${cls}" style="--c:${col(b.bot_id)}">${esc(b.bot_name)} ${esc(b.sel)}${mark}</span>`;
-        }).join("") + (hasDos ? `<span class="dos-btn">📋 Dossier</span>` : "");
+        }).join("") + (hasDos ? `<span class="dos-btn">${IC_DOC}Dossier</span>` : "");
         return `<div class="m-row ${flash ? "goal-flash" : ""}" data-mid="${esc(m.id)}" data-espn="${esc(m.espn_id)}">
           <button type="button" class="star-btn ${fav ? "on" : ""}" data-fav="${esc(m.id)}" title="Preferito">${fav ? "★" : "☆"}</button>
-          <div class="m-time ${timeCls}">${flash ? "⚽ GOL!" : esc(m.minute)}</div>
+          <div class="m-time ${timeCls}">${flash ? "GOL!" : esc(m.minute)}</div>
           <div class="m-teams">
             <div class="m-team ${hw ? "win" : aw ? "dim" : ""}"><span>${esc(m.home)}</span>${m.redH ? `<span class="red-card" title="Espulso"></span>` : ""}</div>
             <div class="m-team ${aw ? "win" : hw ? "dim" : ""}"><span>${esc(m.away)}</span>${m.redA ? `<span class="red-card" title="Espulso"></span>` : ""}</div>
@@ -820,9 +950,9 @@ function renderMatchModal() {
       <div class="mm-team r">${esc(away)}</div>
     </div>
     <div class="tabs" id="mmTabs" style="margin-top:12px">
-      <button type="button" data-mt="dossier" class="${tab === "dossier" ? "on" : ""}">📋 Dossier & Analisi</button>
-      <button type="button" data-mt="live" class="${tab === "live" ? "on" : ""}">⚽ Cronaca & Stats</button>
-      <button type="button" data-mt="table" class="${tab === "table" ? "on" : ""}">🏆 Classifica</button>
+      <button type="button" data-mt="dossier" class="${tab === "dossier" ? "on" : ""}">Dossier e analisi</button>
+      <button type="button" data-mt="live" class="${tab === "live" ? "on" : ""}">Cronaca e statistiche</button>
+      <button type="button" data-mt="table" class="${tab === "table" ? "on" : ""}">Classifica</button>
     </div>`;
   $("mmTabs").querySelectorAll("button").forEach(b => b.onclick = () => { mmState.tab = b.dataset.mt; renderMatchModal(); });
 
@@ -848,7 +978,7 @@ function renderMatchModal() {
 
     const modelCard = (dos.model_lh || mp || mkp) ? `
       <div class="dos-box">
-        <h4><span>📊 Modello Dixon-Coles vs Mercato</span>${dos.model_lh ? `<span class="rpill">xG ${esc(dos.model_lh)} – ${esc(dos.model_la)}</span>` : ""}</h4>
+        <h4><span>Modello Dixon-Coles e mercato</span>${dos.model_lh ? `<span class="rpill">xG ${esc(dos.model_lh)} – ${esc(dos.model_la)}</span>` : ""}</h4>
         ${(mp && mkp) ? ["1", "X", "2"].map(k => `
           <div class="kv"><span>Segno ${k}</span><b>Modello ${Math.round((mp[k] || 0) * 100)}% · Mercato ${Math.round((mkp[k] || 0) * 100)}%</b></div>`).join("") : ""}
         ${dos.h2h ? `<div class="kv"><span>Scontri diretti (${dos.h2h.n})</span><b>${esc((dos.h2h.recent || []).join(" · ") || dos.h2h.summary || "")}</b></div>` : ""}
@@ -859,7 +989,7 @@ function renderMatchModal() {
     const d1x2 = dec?.probs?.["1X2"];
     const decisionCard = dec ? `
       <div class="dos-box">
-        <h4><span>🎯 Gemini Decision 1 (cieco alle quote)</span>${dec.conf?.["1X2"] != null ? `<span class="rpill">Confidenza ${Math.round(dec.conf["1X2"] * 100)}%</span>` : ""}</h4>
+        <h4><span>Davide · Decision 1 (senza guardare le quote)</span>${dec.conf?.["1X2"] != null ? `<span class="rpill">Confidenza ${Math.round(dec.conf["1X2"] * 100)}%</span>` : ""}</h4>
         ${d1x2 ? ["1", "X", "2"].map(k => `
           <div class="kv"><span>Segno ${k}</span><b>Decision 1 ${Math.round((d1x2[k] || 0) * 100)}%${mkp?.[k] != null ? ` · Mercato ${Math.round(mkp[k] * 100)}%` : ""}${mp?.[k] != null ? ` · DC ${Math.round(mp[k] * 100)}%` : ""}</b></div>`).join("") : ""}
         ${dec.probs?.["OU2.5"] ? `<div class="kv"><span>Over 2.5 / Under 2.5</span><b>${Math.round((dec.probs["OU2.5"].Over || 0) * 100)}% / ${Math.round((dec.probs["OU2.5"].Under || 0) * 100)}%</b></div>` : ""}
@@ -876,7 +1006,7 @@ function renderMatchModal() {
 
     const intelCard = (it.sintesi || (it.notizie_chiave || []).length || dos.af_advice) ? `
       <div class="dos-box">
-        <h4><span>📰 Notizie & Analisi IA</span>${it.fiducia != null ? `<span class="rpill">Fiducia ${Math.round(it.fiducia * 100)}%</span>` : ""}</h4>
+        <h4><span>Notizie e analisi IA</span>${it.fiducia != null ? `<span class="rpill">Fiducia ${Math.round(it.fiducia * 100)}%</span>` : ""}</h4>
         ${it.sintesi ? `<div style="font-size:13px;color:var(--ink2);line-height:1.45">${esc(it.sintesi)}</div>` : ""}
         ${it.sconsigliato_su?.length ? `<div class="rimp"><span class="rpill neg">Esiti sconsigliati: ${esc(it.sconsigliato_su.join(", "))}</span></div>` : ""}
         ${(it.notizie_chiave || []).length ? `<ul class="rtags">${it.notizie_chiave.map(t => `<li>${esc(t)}</li>`).join("")}</ul>` : ""}
@@ -885,7 +1015,7 @@ function renderMatchModal() {
 
     const betsCard = bets.length ? `
       <div class="dos-box">
-        <h4><span>🎟️ Giocate su questa partita</span><span class="rpill">${bets.length}</span></h4>
+        <h4><span>Giocate degli agenti su questa partita</span><span class="rpill">${bets.length}</span></h4>
         ${bets.map(b => `<div style="padding:8px 10px;border-radius:10px;background:var(--chip);font-size:12.5px">
           <b style="color:${col(b.bot_id)}">${esc(b.bot_name)}</b> · <span class="pick">${esc(b.market)}:${esc(b.selection)}</span> @ <b>${odd(b.odds)}</b>
           ${b.note ? `<div style="margin-top:4px;color:var(--ink2)">${esc(b.note)}</div>` : ""}
@@ -896,11 +1026,11 @@ function renderMatchModal() {
     body.innerHTML = hasAny ? `
       <div class="dos-grid">${sideBox(home, hs, rh, dos.espn_form_home, injH, true)}${sideBox(away, aws, ra, dos.espn_form_away, injA, false)}</div>
       ${modelCard}${decisionCard}${intelCard}${betsCard}
-    ` : `<div class="card empty">Dossier dettagliato non ancora disponibile per questa competizione (i bot analizzano i campionati principali). Controlla i tab <b>Cronaca & Stats</b> o <b>Classifica</b>!</div>`;
+    ` : `<div class="card empty">Dossier dettagliato non ancora disponibile per questa competizione (i bot analizzano i campionati principali). Prova le schede <b>Cronaca e statistiche</b> o <b>Classifica</b>.</div>`;
   } else if (tab === "live") {
     if (!summary) { body.innerHTML = `<div class="card empty">Caricamento dati live da ESPN…</div>`; return; }
     const events = (summary.keyEvents || []).filter(ev => ev.text || ev.shortText);
-    const tlHtml = events.length ? `<div class="dos-box"><h4><span>⏱️ Cronaca chiave</span></h4><div class="timeline">${events.map(ev => `
+    const tlHtml = events.length ? `<div class="dos-box"><h4><span>Momenti chiave</span></h4><div class="timeline">${events.map(ev => `
       <div class="tl-item"><div class="tl-min">${esc(ev.clock?.displayValue || (ev.type?.type === "kickoff" ? "0'" : "•"))}</div>
       <div><b>${esc(ev.type?.text || "")}</b> ${esc(ev.text || ev.shortText || "")}</div></div>`).join("")}</div></div>` : "";
 
@@ -918,7 +1048,7 @@ function renderMatchModal() {
             <div class="stat-bar-track"><div class="stat-bar-h" style="width:${(100 * v0 / tot).toFixed(1)}%"></div><div class="stat-bar-a" style="width:${(100 * v1 / tot).toFixed(1)}%"></div></div>
             <b style="text-align:right">${esc(m1[k].displayValue)}</b></div></div>`;
       }).join("");
-      if (rows) statsHtml = `<div class="dos-box"><h4><span>📈 Statistiche partita</span></h4>${rows}</div>`;
+      if (rows) statsHtml = `<div class="dos-box"><h4><span>Statistiche della partita</span></h4>${rows}</div>`;
     }
     const rosters = summary.rosters || [];
     const lineupsHtml = rosters.some(r => (r.roster || []).length) ? `<div class="lineup-grid">${rosters.map(r => {
@@ -1045,7 +1175,7 @@ function renderEvents() {
       <div class="match-top">
         <div style="min-width:0">
           <div class="match-meta"><span>${esc(ev.country)} · ${esc(ev.league)} · ${esc(when(ev.kickoff))}${rk}</span>
-            ${(ev.has_dossier || ev.has_intel) ? `<button type="button" class="dos-btn" data-dos="${esc(ev.id)}" data-espn="${esc(ev.espn_id || "")}">📋 Dossier${ev.has_intel ? " + IA" : ""}</button>` : ""}
+            ${(ev.has_dossier || ev.has_intel) ? `<button type="button" class="dos-btn" data-dos="${esc(ev.id)}" data-espn="${esc(ev.espn_id || "")}">${IC_DOC}Dossier${ev.has_intel ? " + IA" : ""}</button>` : ""}
           </div>
           <div class="match-teams">${esc(ev.home)} – ${esc(ev.away)}</div>
           ${(ev.home_form || ev.away_form) ? `<div style="margin-top:4px;font-size:11px;color:var(--muted);display:flex;gap:8px;flex-wrap:wrap">Casa ${formBoxes(ev.home_form)} · Ospite ${formBoxes(ev.away_form)}</div>` : ""}
@@ -1087,7 +1217,7 @@ function renderSlipBox() {
         <div style="font-weight:700;font-size:13.5px">${esc(x.home)} – ${esc(x.away)}</div>
         <div class="leg-pick" style="margin-top:2px"><span>${esc(x.market_label)}</span><span class="pick">${esc(x.selection)}</span></div></div>
       <div class="leg-odd" style="min-width:60px;padding:5px 8px"><span class="olbl">Quota</span><span class="oval" style="font-size:15px">${odd(x.odds)}</span></div>
-      <button type="button" class="bs-del" data-del="${i}" aria-label="Rimuovi">✕</button>
+      <button type="button" class="bs-del" data-del="${i}" aria-label="Rimuovi ${esc(x.home)} – ${esc(x.away)}">${IC_X}</button>
     </div>`).join("")}</div>` : `<div class="empty" style="padding:26px 16px">Clicca una quota dal palinsesto per costruire la tua schedina.</div>`}
     <div class="slip-cut"></div>
     <div class="bs-body">
@@ -1114,6 +1244,7 @@ function renderSlipBox() {
   $("bsNote").oninput = e => { noteVal = e.target.value; };
   $("bsSubmit").onclick = submitUserSlip;
   if ($("bsWhatsapp")) $("bsWhatsapp").onclick = () => openWhatsApp(formatCartWhatsApp());
+  renderCartBar();
 }
 async function submitUserSlip() {
   if (!CART.length) return;
@@ -1241,11 +1372,22 @@ function formatCartWhatsApp() {
   return lines.join("\n");
 }
 
-function slipHTML(s, compact) {
+function playableEvents() {
+  const lim = Date.now() + 60_000;
+  return new Map((CATALOG?.events || []).filter(ev => Date.parse(ev.kickoff) > lim).map(ev => [ev.id, ev]));
+}
+function copyableLegs(s, evMap = playableEvents()) {
+  if (safeStatus(s.status) !== "pending") return [];
+  return (s.legs || []).filter(l => l.status === "pending" && evMap.get(l.event_id)?.odds?.[l.market]?.[l.selection]);
+}
+function slipHTML(s, compact, evMap) {
   const noteTxt = s.note || "";
+  const isBot = Boolean(S?.bots?.some(b => b.id === s.bot_id));
+  let anyLive = false;
   const legs = s.legs.map(l => {
     const lv = LIVE_BY_ID[l.event_id];
     const hasLive = !l.score && lv && (lv.state === "in" || lv.state === "post") && lv.h != null;
+    if (hasLive && lv.state === "in") anyLive = true;
     const sc = l.score
       ? `<span class="score-badge">${esc(l.score.h)}–${esc(l.score.a)}${l.score.hth != null ? ` <small>(pt ${esc(l.score.hth)}–${esc(l.score.hta)})</small>` : ""}</span>`
       : hasLive
@@ -1257,55 +1399,85 @@ function slipHTML(s, compact) {
       if (evR === true) dotCls = "won";
       else if (evR === false) dotCls = "lost";
     }
-    const book = l.estimated ? `<span class="est">stima</span>` : esc(l.bookmaker);
-    const clv = l.clv != null ? `<span class="clv ${sgn(l.clv)}">CLV ${pct(l.clv)}</span>` : "";
-    const rk = (l.home_rank || l.away_rank) ? `<span class="rpill" style="padding:1px 6px;font-size:10.5px">${esc(l.home_rank || "?")}° vs ${esc(l.away_rank || "?")}°</span>` : "";
+    const est = l.estimated ? `<span class="est" title="Quota stimata dal modello">stima</span>` : "";
+    const clv = l.clv != null ? `<span class="clv ${sgn(l.clv)}" title="Closing line value">CLV ${pct(l.clv)}</span>` : "";
     const injN = (l.assenze_casa?.length || 0) + (l.assenze_ospite?.length || 0);
-    const injBadge = injN ? `<span class="rpill warn" style="padding:1px 6px;font-size:10.5px">⚠ ${injN} ass.</span>` : "";
+    const injBadge = injN ? `<span class="phase soon">${injN} assenze</span>` : "";
     const dosBtn = (l.has_dossier || l.espn_id || String(l.event_id || "").startsWith("espn-"))
-      ? `<button type="button" class="dos-btn" data-open-match="${esc(l.event_id)}" data-espn="${esc(l.espn_id || "")}">📋 Dossier</button>` : "";
+      ? `<button type="button" class="icon-btn" data-open-match="${esc(l.event_id)}" data-espn="${esc(l.espn_id || "")}" title="Dossier della partita" aria-label="Dossier di ${esc(l.home)} – ${esc(l.away)}">${IC_DOC}</button>`
+      : `<span></span>`;
     const showNews = l.news && !noteTxt.includes(l.news.slice(0, 40));
-    return `<div class="leg">
-      <div class="leg-info">
-        <div class="leg-meta"><span>${esc(l.country)} · ${esc(l.league)} · ${esc(when(l.kickoff))}</span>${phaseBadge(l.kickoff, l.status, l.event_id)}${rk}${injBadge}</div>
-        <div class="leg-match"><span class="dot ${dotCls}"></span><span>${esc(l.home)} – ${esc(l.away)}</span>${sc}${dosBtn}</div>
-        <div class="leg-pick"><span>${esc(l.market_label)}</span><span class="pick">${esc(l.selection)}</span><span>${book} · ${Math.round(l.prob * 100)}%</span>${clv}${l.home_form || l.away_form ? `<span style="margin-left:auto">${formBoxes(l.home_form)} · ${formBoxes(l.away_form)}</span>` : ""}</div>
+    return `<div class="pleg">
+      <span class="dot ${dotCls}" title="${esc(ST[dotCls] || "")}"></span>
+      <div class="pleg-info">
+        <div class="pleg-match"><span>${esc(l.home)} – ${esc(l.away)}</span>${sc}</div>
+        <div class="pleg-meta"><b>${esc(l.selection)}</b> · ${esc(l.market_label || l.market)}</div>
+        <div class="pleg-meta" style="margin-top:0">${esc(l.league)} · ${esc(when(l.kickoff))}${phaseBadge(l.kickoff, l.status, l.event_id)}${est}${clv}${injBadge}</div>
       </div>
-      <div class="leg-odd"><span class="olbl">Quota</span><span class="oval">${odd(l.odds)}</span></div>
-      ${showNews ? `<div class="leg-news">📰 ${esc(l.news)}</div>` : ""}
+      <span class="pleg-odd">${odd(l.odds)}</span>
+      ${dosBtn}
+      ${showNews ? `<div class="pleg-news">${esc(l.news)}</div>` : ""}
     </div>`;
   }).join("");
-  const kind = s.legs.length === 1 ? "Singola" : `Multipla · ${s.legs.length}`;
-  const sure = (s.note || "").startsWith("Surebet") ? ` <span class="sure">SUREBET</span>` : "";
+  const kind = s.legs.length === 1 ? "Singola" : `Multipla da ${s.legs.length}`;
+  const sure = noteTxt.startsWith("Surebet") ? `<span class="sure">SUREBET</span>` : "";
   const c = col(s.bot_id);
   const stKey = safeStatus(s.status);
   const shareKey = `${s.bot_id}:${s.id}`;
   SLIP_SHARE_MAP.set(shareKey, s);
-  let outLabel = "Vincita pot.", outVal = eur(s.stake * s.total_odds), outCls = "pot";
-  if (stKey === "won") { outLabel = "Vincita"; outVal = eur(s.payout); outCls = "pos"; }
-  else if (stKey === "lost") { outLabel = "Vincita"; outVal = eur(0); outCls = "neg"; }
-  else if (stKey === "void") { outLabel = "Rimborso"; outVal = eur(s.payout); outCls = ""; }
-  return `<article class="slip ${stKey}" style="--c:${c}">
-    <div class="slip-hd">
-      ${compact ? "" : `<div class="avatar mini" style="--c:${c}">${esc((s.bot_name || "?")[0])}</div>`}
-      <div class="hd-info">
-        <div class="who">${compact ? `${kind}${sure}` : `${esc(s.bot_name)} <span class="kind">${kind}</span>${sure}`}</div>
-        <div class="meta"><span class="tno">${ticketNo(s.id)}</span><span>·</span><span>${esc(when(s.created_at))}</span></div>
-      </div>
-      <div class="slip-hd-right">
-        <button type="button" class="wa-btn wa-mini" data-wa-slip="${esc(shareKey)}" title="Invia schedina su WhatsApp">${WA_SVG}<span>Invia</span></button>
-        <span class="st ${stKey}">${ST[stKey]}</span>
+  const live = stKey === "pending" && anyLive;
+  const nick = isBot ? (S.bots.find(b => b.id === s.bot_id)?.nick || "") : "Giocatore";
+  let sum;
+  if (stKey === "won") sum = `<span>Vinta: <b class="pos">${eur(s.payout)}</b></span><span>giocati ${eur(s.stake)} a quota ${odd(s.total_odds)}</span>`;
+  else if (stKey === "lost") sum = `<span>Persa: <b class="neg">${eur(-s.stake)}</b></span><span>quota ${odd(s.total_odds)}</span>`;
+  else if (stKey === "void") sum = `<span>Rimborsata: <b>${eur(s.payout)}</b></span><span>quota ${odd(s.total_odds)}</span>`;
+  else sum = `<span>Quota <b>${odd(s.total_odds)}</b></span><span>${eur(s.stake)} diventano <b class="pos">${eur(s.stake * s.total_odds)}</b></span>`;
+  const nCopy = copyableLegs(s, evMap).length, canCopy = nCopy > 0;
+  const copyLbl = nCopy === s.legs.length ? "Copia schedina" : `Copia ${nCopy} di ${s.legs.length}`;
+  const head = compact
+    ? `<div class="post-who"><div class="post-name">${kind} ${sure}</div>
+         <div class="post-meta"><span class="tno">${ticketNo(s.id)}</span><span>·</span><span>${esc(when(s.created_at))}</span></div></div>`
+    : `<button type="button" class="avatar" style="--c:${c}" data-open-bot="${esc(s.bot_id)}" data-kind="${isBot ? "bot" : "user"}" aria-label="Profilo di ${esc(s.bot_name)}">${esc((s.bot_name || "?")[0].toUpperCase())}</button>
+       <div class="post-who"><div class="post-name">${esc(s.bot_name)} <span class="nick">${esc(nick)}</span></div>
+         <div class="post-meta"><span title="${esc(when(s.created_at))}">${esc(ago(s.created_at))}</span><span>·</span><span>${kind}</span><span>·</span><span class="tno">${ticketNo(s.id)}</span>${sure}</div></div>`;
+  return `<article class="post" style="--c:${c}">
+    <div class="post-hd">${head}<span class="st ${live ? "live" : stKey}">${live ? "Live" : ST[stKey]}</span></div>
+    ${noteTxt ? `<p class="post-text">${esc(noteTxt)}</p>` : ""}
+    <div class="post-legs">${legs}</div>
+    <div class="post-ft">
+      <div class="post-sum">${sum}</div>
+      <div class="post-actions">
+        <button type="button" class="wa-btn" data-wa-slip="${esc(shareKey)}" title="Condividi su WhatsApp" aria-label="Condividi su WhatsApp">${WA_SVG}<span>Condividi</span></button>
+        ${canCopy ? `<button type="button" class="btn primary" data-copy-slip="${esc(shareKey)}" title="${nCopy === s.legs.length ? "Metti queste selezioni nella tua schedina" : "Le altre selezioni sono già iniziate o non sono nel palinsesto"}">${IC_COPY}${copyLbl}</button>` : ""}
       </div>
     </div>
-    <div class="slip-legs">${legs}</div>
-    <div class="slip-cut"></div>
-    <div class="slip-ft">
-      <div class="fcol"><div class="fk">Importo</div><div class="fv">${eur(s.stake)}</div></div>
-      <div class="fcol c"><div class="fk">Quota totale</div><div class="fv">${odd(s.total_odds)}</div></div>
-      <div class="fcol r"><div class="fk">${outLabel}</div><div class="fv ${outCls}">${outVal}</div></div>
-    </div>
-    ${s.note ? `<div class="slip-note"><span>💬</span><span>${esc(s.note)}</span></div>` : ""}
   </article>`;
+}
+function copySlip(s) {
+  const evMap = playableEvents();
+  const legs = copyableLegs(s, evMap);
+  if (!legs.length) return;
+  let added = 0;
+  for (const l of legs) {
+    const ev = evMap.get(l.event_id), pk = ev.odds[l.market][l.selection];
+    const item = {
+      event_id: ev.id, home: ev.home, away: ev.away, league: ev.league, country: ev.country, kickoff: ev.kickoff,
+      market: l.market, market_label: (CATALOG.labels || {})[l.market] || l.market_label || l.market, selection: l.selection,
+      odds: pk.o, bookmaker: pk.b, estimated: !!pk.e,
+    };
+    const idx = CART.findIndex(x => x.event_id === ev.id);
+    if (idx >= 0) CART[idx] = item;
+    else if (CART.length < 12) CART.push(item);
+    else continue;
+    added += 1;
+  }
+  const skipped = s.legs.length - added;
+  saveCart();
+  slipMsg = { err: false, text: `Hai copiato ${added === 1 ? "1 selezione" : `${added} selezioni`} di ${s.bot_name} alle quote di adesso.`
+    + (skipped ? ` ${skipped === 1 ? "1 selezione non si può copiare" : `${skipped} selezioni non si possono copiare`} (partita già iniziata o mercato non presente nel palinsesto).` : "")
+    + " Scegli l'importo e gioca." };
+  renderEvents(); renderSlipBox();
+  goToSlip();
 }
 function wireDossierButtons(root) {
   root.querySelectorAll("[data-open-match]").forEach(btn => btn.onclick = e => {
@@ -1317,11 +1489,34 @@ function wireDossierButtons(root) {
     const s = SLIP_SHARE_MAP.get(btn.dataset.waSlip);
     if (s) openWhatsApp(formatSlipWhatsApp(s));
   });
+  root.querySelectorAll("[data-copy-slip]").forEach(btn => btn.onclick = e => {
+    e.stopPropagation();
+    const s = SLIP_SHARE_MAP.get(btn.dataset.copySlip);
+    if (s) { if (drawerBot) closeDrawer(); copySlip(s); }
+  });
+  root.querySelectorAll("[data-open-bot]").forEach(btn => btn.onclick = e => {
+    e.stopPropagation();
+    openPlayer(btn.dataset.kind || "bot", btn.dataset.openBot);
+  });
 }
+let feedSeq = 0;
 async function loadFeed() {
-  let rows = STATIC ? ALLSLIPS : await api("api/slips?" + new URLSearchParams({ bot: feedBot, status: feedFilter, limit: 40 }));
-  if (STATIC) rows = rows.filter(s => (!feedBot || s.bot_id === feedBot) && (!feedFilter || s.status === feedFilter)).slice(0, 40);
-  $("feed").innerHTML = rows.length ? rows.map(s => slipHTML(s)).join("") : `<div class="card empty">Nessuna schedina qui.</div>`;
+  const seq = ++feedSeq;
+  let rows = ALLSLIPS || [];
+  if (!STATIC && STATIC !== null) { try { rows = await api("api/slips?limit=120"); } catch (e) {} }
+  if (seq !== feedSeq || !Array.isArray(rows)) return;
+  const filtered = rows.filter(s => {
+    if (feedTab === "follow") return FOLLOW.has(s.bot_id);
+    if (feedTab === "pending") return s.status === "pending";
+    if (feedTab === "done") return s.status !== "pending";
+    return true;
+  }).slice(0, 40);
+  const evMap = playableEvents();
+  let empty = "Nessuna schedina qui per ora.";
+  if (feedTab === "follow" && !FOLLOW.size) empty = "Non segui ancora nessun agente. Apri il profilo di un agente e premi <b>Segui</b>: qui vedrai solo le sue schedine.";
+  else if (feedTab === "follow") empty = "Gli agenti che segui non hanno ancora giocato schedine.";
+  else if (feedTab === "pending") empty = "Nessuna schedina in corso in questo momento.";
+  $("feed").innerHTML = filtered.length ? filtered.map(s => slipHTML(s, false, evMap)).join("") : `<div class="card empty">${empty}</div>`;
   wireDossierButtons($("feed"));
 }
 function renderMarkets(rows) {
@@ -1330,7 +1525,7 @@ function renderMarkets(rows) {
       : `<tr><td colspan="5" class="empty">In attesa dei primi risultati…</td></tr>`);
 }
 function renderLeagues(rows) {
-  $("leagues").innerHTML = `<tr><th>Competizione</th><th class="r">Schedine</th><th class="r">✓</th><th class="r">✗</th></tr>` +
+  $("leagues").innerHTML = `<tr><th>Competizione</th><th class="r">Schedine</th><th class="r">Vinte</th><th class="r">Perse</th></tr>` +
     (rows.length ? rows.map(r => `<tr><td>${esc(r.league)}<div class="help" style="margin:0">${esc(r.country)}</div></td><td class="r">${r.slips}</td><td class="r">${r.won || 0}</td><td class="r">${r.lost || 0}</td></tr>`).join("")
       : `<tr><td colspan="4" class="empty">Nessun dato</td></tr>`);
 }
@@ -1340,7 +1535,7 @@ async function openDrawer(id) {
   drawerBot = id; drawerTab = "slips"; drawerFilter = "";
   $("overlay").classList.add("on"); $("drawer").classList.add("on"); $("drawer").setAttribute("aria-hidden", "false");
   $("drawer").scrollTop = 0; document.body.classList.add("lock");
-  $("dhBar").innerHTML = `<button class="close" id="close" aria-label="Chiudi">✕</button>`;
+  $("dhBar").innerHTML = `<button class="close" id="close" aria-label="Chiudi">${IC_X}</button>`;
   $("close").onclick = closeDrawer; $("dhIntro").hidden = true; $("dhIntro").innerHTML = "";
   $("db").innerHTML = `<div class="empty">Carico lo storico…</div>`;
   try { renderDrawer(await api("api/bot?id=" + encodeURIComponent(id))); }
@@ -1350,7 +1545,7 @@ async function openUserDrawer(id) {
   drawerBot = id; drawerTab = "slips"; drawerFilter = "";
   $("overlay").classList.add("on"); $("drawer").classList.add("on"); $("drawer").setAttribute("aria-hidden", "false");
   $("drawer").scrollTop = 0; document.body.classList.add("lock");
-  $("dhBar").innerHTML = `<button class="close" id="close" aria-label="Chiudi">✕</button>`;
+  $("dhBar").innerHTML = `<button class="close" id="close" aria-label="Chiudi">${IC_X}</button>`;
   $("close").onclick = closeDrawer; $("dhIntro").hidden = true; $("dhIntro").innerHTML = "";
   $("db").innerHTML = `<div class="empty">Carico lo storico…</div>`;
   try {
@@ -1415,12 +1610,18 @@ function renderDrawer(d) {
   $("drawer").style.setProperty("--c", c); $("drawer").scrollTop = 0;
   const done = b.won + b.lost;
   const rows = d.slips.filter(s => !drawerFilter || s.status === drawerFilter);
+  const isBot = Boolean(S?.bots?.some(x => x.id === b.id)), fol = FOLLOW.has(b.id);
   $("dhBar").innerHTML = `<div class="avatar" style="--c:${c}">${esc(b.name[0])}</div>
     <div style="min-width:0"><h3>${esc(b.name)}</h3><div class="nick">${esc(b.nick || "")}</div></div>
-    <button type="button" class="wa-btn" id="drawerWaHead" style="margin-left:auto" title="Invia schedine su WhatsApp">${WA_SVG}<span>WhatsApp</span></button>
-    <button class="close" id="close" style="margin-left:0" aria-label="Chiudi">✕</button>`;
+    <span class="spacer"></span>
+    ${isBot ? `<button type="button" class="btn sm agc-follow ${fol ? "on" : ""}" id="drawerFollow" data-follow="${esc(b.id)}" aria-pressed="${fol}" style="width:auto">${fol ? "Segui già" : "Segui"}</button>` : ""}
+    ${ME && b.id === ME.id ? `<button type="button" class="btn sm ghost" id="drawerLogout">Esci</button>` : ""}
+    <button type="button" class="wa-btn wa-mini" id="drawerWaHead" title="Invia le schedine su WhatsApp" aria-label="Invia le schedine su WhatsApp">${WA_SVG}<span class="hide-m">WhatsApp</span></button>
+    <button class="close" id="close" aria-label="Chiudi">${IC_X}</button>`;
   $("dhIntro").hidden = !b.description; $("dhIntro").innerHTML = b.description ? `<p>${esc(b.description)}</p>` : "";
   $("close").onclick = closeDrawer;
+  if ($("drawerFollow")) $("drawerFollow").onclick = () => toggleFollow(b.id);
+  if ($("drawerLogout")) $("drawerLogout").onclick = doLogout;
   $("drawerWaHead").onclick = () => openWhatsApp(formatPlayerSlipsWhatsApp(d, rows));
   const streak = d.streak && d.streak.n ? `${d.streak.n} ${d.streak.kind === "won" ? (d.streak.n > 1 ? "vinte" : "vinta") : (d.streak.n > 1 ? "perse" : "persa")} di fila` : "—";
   const kp = [["Saldo", eur(b.equity)], ["Profitto", `<span class="${b.profit > 0 ? "pos" : b.profit < 0 ? "neg" : ""}">${eur(b.profit)}</span>`],
@@ -1448,7 +1649,7 @@ function renderDrawer(d) {
     </div>` : "";
   const dc = d.decision_cal;
   const decCard = dc ? `<div class="card learn" style="padding:16px">
-      <div class="learn-head"><h3 style="margin:0; font-size:15px">🎯 Calibrazione Gemini Decision 1</h3>
+      <div class="learn-head"><h3 style="margin:0; font-size:15px">Quanto è calibrato Davide</h3>
         <span class="rpill ${dc.samples > 0 && dc.brier_decision <= dc.brier_market ? "pos" : ""}">${dc.samples} refertate / ${dc.evaluated_total} valutate · blend ${Math.round((dc.blend_weight || 0.32) * 100)}%</span></div>
       <div style="font-size:13px; color:var(--ink2)">${esc(dc.note)}</div>
       ${dc.samples > 0 ? `<table class="tbl">
@@ -1476,7 +1677,7 @@ function renderDrawer(d) {
         .map(([v, l]) => `<button class="seg ${drawerFilter === v ? "on" : ""}" data-f="${v}">${l}</button>`).join("")}</div>
         <button type="button" class="wa-btn" id="drawerWaBtn" style="margin-left:auto">${WA_SVG}<span>Invia su WhatsApp (${rows.length})</span></button>` : ""}
     </div>
-    <div>${drawerTab === "slips" ? (rows.length ? rows.map(s => slipHTML(s, true)).join("") : `<div class="card empty">Nessuna schedina.</div>`) : `<div class="card">${mk}</div>`}</div>`;
+    <div>${drawerTab === "slips" ? (rows.length ? (evm => rows.map(s => slipHTML(s, true, evm)).join(""))(playableEvents()) : `<div class="card empty">Nessuna schedina.</div>`) : `<div class="card">${mk}</div>`}</div>`;
   drawChart($("dChart"), $("dChartBox"), $("dChartTip"), [{ id: "d" + b.id, name: b.name, c, pts: d.equity || [] }], { Hh: 240, start: b.start_bankroll });
   $("db").querySelectorAll(".tabs button").forEach(x => x.onclick = () => { drawerTab = x.dataset.t; renderDrawer(D); });
   $("db").querySelectorAll("[data-f]").forEach(x => x.onclick = () => { drawerFilter = x.dataset.f; renderDrawer(D); });
@@ -1501,11 +1702,11 @@ function renderPwaInstallBox() {
   const box = $("pwaInstallBox");
   if (!box) return;
   if (isStandalone()) {
-    box.innerHTML = `<div class="msg ok">✅ CombiBet è già installata su questo dispositivo.</div>`;
+    box.innerHTML = `<div class="msg ok">CombiBet è già installata su questo dispositivo.</div>`;
     return;
   }
   if (deferredInstallPrompt) {
-    box.innerHTML = `<div class="app-actions"><button type="button" class="btn primary" id="pwaInstallBtn">⚡ Installa CombiBet ora</button></div>`;
+    box.innerHTML = `<div class="app-actions"><button type="button" class="btn primary" id="pwaInstallBtn">Installa CombiBet ora</button></div>`;
     $("pwaInstallBtn").onclick = async () => {
       try {
         await deferredInstallPrompt.prompt();
@@ -1544,6 +1745,11 @@ if ($("openAppModal")) {
   $("openAppModal").onclick = openAppModal;
 }
 if ($("footerAppBtn")) $("footerAppBtn").onclick = openAppModal;
+if ($("railAppBtn")) $("railAppBtn").onclick = openAppModal;
+if (IS_NATIVE_APP) {
+  if ($("railApp")) $("railApp").hidden = true;
+  if ($("footerAppBtn")) $("footerAppBtn").hidden = true;
+}
 if ($("appClose")) $("appClose").onclick = closeAppModal;
 if ($("appModal")) $("appModal").onclick = e => { if (e.target === $("appModal")) closeAppModal(); };
 
@@ -1593,6 +1799,7 @@ async function refresh(full) {
       renderMarkets(m); renderLeagues(l);
       if (STATIC) ALLSLIPS = await api("api/slips");
       else ALLSLIPS = await api("api/slips?limit=150").catch(() => []);
+      renderHot();
       await Promise.all([loadFeed(), loadLeaderboard(), loadMe()]);
       fetchLiveScoreboard(false);
     } else {

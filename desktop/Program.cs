@@ -123,7 +123,7 @@ internal static class Program
             Height = 840;
             MinimumSize = new Size(420, 640);
             StartPosition = FormStartPosition.CenterScreen;
-            BackColor = Color.FromArgb(11, 16, 32);
+            BackColor = Color.FromArgb(244, 245, 247);
 
             try
             {

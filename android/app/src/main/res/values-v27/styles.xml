@@ -1,0 +1,13 @@
+<resources>
+    <!-- Da Android 8.1 la barra di navigazione può essere chiara con icone scure. -->
+    <style name="AppTheme" parent="Base.AppTheme">
+        <item name="android:colorPrimary">@color/colorPrimary</item>
+        <item name="android:colorPrimaryDark">@color/colorPrimaryDark</item>
+        <item name="android:colorAccent">@color/colorAccent</item>
+        <item name="android:statusBarColor">@color/barBackground</item>
+        <item name="android:windowLightStatusBar">@bool/lightSystemBars</item>
+        <item name="android:navigationBarColor">@color/barBackground</item>
+        <item name="android:windowLightNavigationBar">@bool/lightSystemBars</item>
+        <item name="android:windowBackground">@color/windowBackground</item>
+    </style>
+</resources>

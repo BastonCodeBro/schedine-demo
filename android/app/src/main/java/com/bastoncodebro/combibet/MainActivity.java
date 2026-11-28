@@ -41,7 +41,7 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
 
         swipeRefresh = new SwipeRefreshLayout(this);
-        swipeRefresh.setColorSchemeColors(0xFF5B5BF6, 0xFF10B981);
+        swipeRefresh.setColorSchemeColors(0xFF11141A, 0xFF047857);
 
         webView = new WebView(this);
         webView.setLayoutParams(new ViewGroup.LayoutParams(
@@ -80,9 +80,9 @@ public class MainActivity extends Activity {
                     String html = "<!doctype html><html lang='it'><head><meta charset='utf-8'>"
                             + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
                             + "<style>body{margin:0;min-height:100vh;display:grid;place-items:center;"
-                            + "background:#0b1020;color:#eef2ff;font:16px/1.5 system-ui,sans-serif;text-align:center;padding:24px}"
+                            + "background:#f4f5f7;color:#11141a;font:16px/1.5 system-ui,sans-serif;text-align:center;padding:24px}"
                             + "a{display:inline-block;margin-top:14px;padding:10px 20px;border-radius:999px;"
-                            + "background:#5b5bf6;color:#fff;text-decoration:none;font-weight:700}</style></head>"
+                            + "background:#11141a;color:#fff;text-decoration:none;font-weight:700}</style></head>"
                             + "<body><div><h2>Connessione assente</h2>"
                             + "<p>Impossibile caricare CombiBet. Controlla la rete e riprova.</p>"
                             + "<a href='" + HOME_URL + "'>Riprova</a></div></body></html>";

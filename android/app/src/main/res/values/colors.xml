@@ -1,5 +1,10 @@
 <resources>
-    <color name="colorPrimary">#5b5bf6</color>
-    <color name="colorPrimaryDark">#0b1020</color>
-    <color name="colorAccent">#10b981</color>
+    <color name="colorPrimary">#11141a</color>
+    <color name="colorPrimaryDark">#ffffff</color>
+    <color name="colorAccent">#047857</color>
+    <!-- Barre di sistema e sfondo: tema chiaro (design "Spogliatoio") -->
+    <color name="barBackground">#ffffff</color>
+    <color name="windowBackground">#f4f5f7</color>
+    <!-- Android 7-8.0 non sa colorare di scuro le icone della barra di navigazione -->
+    <color name="navBarLegacy">#11141a</color>
 </resources>
