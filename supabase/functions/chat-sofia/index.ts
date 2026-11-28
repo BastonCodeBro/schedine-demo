@@ -76,9 +76,58 @@ function localFallbackReply(message: string, ctx: { dossiers: Record<string, any
   return `${hits.length ? "Ecco cosa dicono i dossier sulle gare cercate" : "Ecco le partite più calde dai nostri dossier di oggi"}:\n${lines.join("\n")}`;
 }
 
+function extractInteractionText(resp: any): string {
+  const chunks: string[] = [];
+  for (const step of resp?.steps || []) {
+    if (step?.type === "model_output") {
+      for (const blk of step?.content || []) {
+        if (blk?.type === "text" && blk?.text) chunks.push(blk.text);
+      }
+    }
+  }
+  if (chunks.length) return chunks.join("").trim();
+  return resp?.output_text ? String(resp.output_text).trim() : "";
+}
+
+async function askInteractions(apiKey: string, model: string, prompt: string): Promise<string | null> {
+  try {
+    const r = await fetch("https://generativelanguage.googleapis.com/v1/interactions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+      body: JSON.stringify({
+        model,
+        input: prompt,
+        generation_config: { thinking_level: "low" },
+      }),
+    });
+    if (!r.ok) {
+      const errTxt = (await r.text()).slice(0, 220);
+      console.error("chat-sofia gemini error (interactions):", model, r.status, errTxt);
+      return null;
+    }
+    const d = await r.json();
+    const txt = extractInteractionText(d);
+    return txt || null;
+  } catch (e) {
+    console.error("chat-sofia gemini exception (interactions):", model, String(e).slice(0, 200));
+    return null;
+  }
+}
+
 async function askGemini(apiKey: string, prompt: string): Promise<{ text: string; model: string } | null> {
-  const models = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemma-4-31b-it"];
+  const models = [
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+    "gemma-4-31b-it",
+    "gemma-4-26b-a4b-it",
+  ];
   for (const model of models) {
+    if (model.startsWith("gemini-4-")) {
+      const txt = await askInteractions(apiKey, model, prompt);
+      if (txt) return { text: txt, model };
+    }
     try {
       const r = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
@@ -91,12 +140,17 @@ async function askGemini(apiKey: string, prompt: string): Promise<{ text: string
           }),
         },
       );
-      if (!r.ok) continue;
+      if (!r.ok) {
+        const errTxt = (await r.text()).slice(0, 220);
+        console.error("chat-sofia gemini error:", model, r.status, errTxt);
+        continue;
+      }
       const d = await r.json();
       const parts = d?.candidates?.[0]?.content?.parts || [];
       const txt = parts.filter((p: any) => !p.thought).map((p: any) => p.text || "").join("").trim();
       if (txt) return { text: txt, model };
-    } catch {
+    } catch (e) {
+      console.error("chat-sofia gemini exception:", model, String(e).slice(0, 200));
       continue;
     }
   }
@@ -129,8 +183,9 @@ Deno.serve(async (req: Request) => {
     if (!message) return json(req, { error: "Scrivi una domanda per Sofia." }, 400);
 
     const ctx = await loadContext();
-    const gemKey = Deno.env.get("GEMINI_API_KEY") || "";
+    const gemKey = (Deno.env.get("GEMINI_API_KEY") || "").trim().replace(/^["']|["']$/g, "");
     if (!gemKey) {
+      console.error("chat-sofia missing GEMINI_API_KEY secret");
       return json(req, { reply: localFallbackReply(message, ctx, cart), model: "dossier-local" });
     }
 
