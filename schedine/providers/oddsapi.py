@@ -105,10 +105,10 @@ def fetch_daily(db, key, espn_events, log=print):
         cache.get("date") == today and slot == "pm" and cache.get("slot") != "pm")
     if need and key:
         matched = {}
-        cutoff_48 = (now_dt + timedelta(hours=48)).strftime("%Y-%m-%dT%H:%M")
+        cutoff_72 = (now_dt + timedelta(hours=72)).strftime("%Y-%m-%dT%H:%M")
         by_league = {}
         for ev in espn_events:
-            if (ev.get("kickoff") or "")[:16] <= cutoff_48:
+            if (ev.get("kickoff") or "")[:16] <= cutoff_72:
                 by_league.setdefault(ev["league_key"], []).append(ev)
         for lid, sport in LEAGUE_MAP.items():
             if lid not in by_league:

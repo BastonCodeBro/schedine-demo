@@ -256,7 +256,7 @@ def load_dossiers(db, event_ids=None):
     return {r["event_id"]: json.loads(r["data"]) for r in rows}
 
 
-def build_dossiers(db, events, ratings=None, cfg=None, summaries=None, af_data=None, horizon_h=56):
+def build_dossiers(db, events, ratings=None, cfg=None, summaries=None, af_data=None, horizon_h=72):
     """Costruisce e aggiorna i Dossier Partita per le gare imminenti e salva in SQLite."""
     idx = TeamHistoryIndex(db)
     existing = load_dossiers(db, [e["id"] for e in events])

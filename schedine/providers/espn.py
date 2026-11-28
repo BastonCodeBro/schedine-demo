@@ -205,7 +205,7 @@ class EspnProvider:
     def __init__(self, db, cfg):
         self.db = db
         self.cfg = cfg
-        self.horizon_h = cfg.get("bot_horizon_hours", 8)
+        self.horizon_h = cfg.get("bot_horizon_hours", 72)
         self.min_minutes = cfg.get("bot_min_minutes", 20)
         self.catalog_h = cfg.get("catalog_hours", 168)
         self.odds_key = (cfg.get("odds_api") or {}).get("key", "")

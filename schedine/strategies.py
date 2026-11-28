@@ -1,6 +1,6 @@
 """I 6 portafogli: sei persone, sei strategie, ognuna con il suo saldo virtuale.
-Tutti condividono il Dossier Partita completo (forma, casa/trasferta, classifica, H2H, riposo,
-Dixon-Coles, notizie/infortuni) e i paletti oggettivi `dossier_guardrail`.
+Tutti giocano esclusivamente multiple e sistemi (correzione d'errore, fisse, integrali)
+su un orizzonte di 72 ore, condividendo il Dossier Partita completo e `dossier_guardrail`.
 
 Per ogni esito il programma conosce:
   odds   = la quota migliore disponibile e chi la offre (book)
@@ -9,8 +9,10 @@ Per ogni esito il programma conosce:
   sharp  = probabilita' secondo i bookmaker piu' precisi (Pinnacle, exchange), se disponibili
   real   = True se la quota e' di un bookmaker vero, False se e' una stima del modello
 """
+import math
 import random
 
+from . import systems
 from .dossier import CORE_LEAGUES, dossier_guardrail
 from .markets import EST_BOOK, consensus_probabilities, is_exclusive, market_probabilities, power_novig
 
@@ -78,12 +80,60 @@ def _round_stake(x):
     return max(1.0, round(x * 2) / 2)
 
 
+def _multi_stake(bankroll, pct, sm=1.0, cap=0.035):
+    return _round_stake(bankroll * min(cap, max(0.005, pct * sm)))
+
+
+def _unique_by_event(pool, get_cand):
+    """Restituisce al massimo una voce per partita, mantenendo l'ordine di punteggio."""
+    seen, out = set(), []
+    for item in pool:
+        eid = get_cand(item).event["id"]
+        if eid in seen:
+            continue
+        seen.add(eid)
+        out.append(item)
+    return out
+
+
+def _multi_label(n_legs):
+    return {2: "Doppia", 3: "Tripla", 4: "Quadrupla", 5: "Quintupla"}.get(n_legs, f"Multipla x{n_legs}")
+
+
+def _legs_summary(cands, limit=5):
+    bits = [f"{c.event['home']}-{c.event['away']} {c.sel} @{c.odds:.2f}" for c in cands[:limit]]
+    if len(cands) > limit:
+        bits.append(f"+{len(cands) - limit}")
+    return ", ".join(bits)
+
+
+def _build_combo_slip(bankroll, pct, cands, reason, sys_code=None, bankers=0, sm=1.0, cap=0.035, kind_label=None):
+    """Costruisce una schedina multipla (sys_code=None) o un sistema vero (4-tupla)."""
+    stake = _multi_stake(bankroll, pct, sm=sm, cap=cap)
+    odds_list = [c.odds for c in cands]
+    if sys_code:
+        spec = systems.make_system(sys_code, odds_list, stake, bankers=bankers)
+        head = systems.describe_system(spec)
+        note = f"{head}. {reason} ({_legs_summary(cands)})."
+        return (stake, cands, note, spec)
+    tot_odds = round(math.prod(odds_list), 2)
+    lbl = kind_label or _multi_label(len(cands))
+    note = f"{lbl} @ {tot_odds:.2f}: {reason} ({_legs_summary(cands)})."
+    return (stake, cands, note, None)
+
+
+def _avg_sm(items, get_sm):
+    if not items:
+        return 1.0
+    return sum(get_sm(x) for x in items) / len(items)
+
+
 class Bot:
     id = name = nick = description = ""
-    daily_max = 5
+    daily_max = 3
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
-        """Restituisce una lista di (puntata, [Candidate, ...], nota)."""
+        """Restituisce una lista di (puntata, [Candidate, ...], nota, system_spec_or_None)."""
         raise NotImplementedError
 
 
@@ -131,96 +181,27 @@ def _model_prob(c, ctx, cache):
     return cache[eid] and cache[eid].get(c.market, {}).get(c.sel)
 
 
-def _dossier_context(dos):
-    """Riassunto compatto forma/classifica da inserire nelle motivazioni."""
-    if not dos:
-        return ""
-    hs = dos.get("home_stats") or {}
-    aws = dos.get("away_stats") or {}
-    rh = dos.get("rank_home") or {}
-    ra = dos.get("rank_away") or {}
-    bits = []
-    if hs.get("form5") or aws.get("form5"):
-        bits.append(f"Forma {hs.get('form5') or dos.get('espn_form_home') or '?'} vs {aws.get('form5') or dos.get('espn_form_away') or '?'}")
-    if rh.get("rank") and ra.get("rank"):
-        bits.append(f"Classifica {rh['rank']}° vs {ra['rank']}°")
-    return (" [" + " · ".join(bits) + "]") if bits else ""
-
-
-def _news_note(item, d):
-    if not item:
-        return ""
-    s = item.get("sintesi", "")
-    if not s:
-        return ""
-    delta_txt = f" ({d * 100:+.1f} punti)" if abs(d) >= 0.005 else ""
-    return f" Notizie: {s}{delta_txt}."
-
-
-def _surebets(cands, bankroll, used, left, ctx):
-    """Combinazioni di quote di bookmaker diversi che garantiscono un guadagno."""
-    groups = {}
-    for c in cands:
-        if c.real and is_exclusive(c.market) and c.event["id"] not in used and _eligible_event(c.event, ctx):
-            groups.setdefault((c.event["id"], c.market), []).append(c)
-    arbs = []
-    for (eid, mkt), cs in groups.items():
-        n_sels = len(cs[0].event["odds"].get(mkt, {}))
-        if len(cs) != n_sels or n_sels < 2:
-            continue
-        picks = []
-        for c in cs:  # stessa fotografia di quote: niente DraftKings in tempo reale
-            price, book = c.best(exclude=(DK,))
-            if not price:
-                break
-            picks.append((c, price, book))
-        if len(picks) != n_sels:
-            continue
-        s = sum(1 / p for _, p, _ in picks)
-        if s < 0.99:
-            arbs.append((s, picks))
-    arbs.sort(key=lambda x: x[0])
-    out, seen = [], set()
-    for s, picks in arbs:
-        eid = picks[0][0].event["id"]
-        if eid in seen or len(out) + len(picks) > left:
-            continue
-        need = s * max(p for _, p, _ in picks) * 1.01
-        total = max(min(bankroll * 0.05, 100.0), need)
-        if total > bankroll * 0.10:
-            continue
-        seen.add(eid)
-        gain = (1 / s - 1) * 100
-        desc = " / ".join(f"{x.sel}@{p:.2f} {b}" for x, p, b in picks)
-        for c, price, book in picks:
-            out.append((round(total * (1 / price) / s, 2), [c.priced(price, book)],
-                        f"Surebet {c.market}: guadagno garantito {gain:+.2f}% ({desc})."))
-    return out
-
-
 class Marco(Bot):
     id, name, nick = "value", "Marco", "lo Sharp"
-    description = ("Cerca valore reale rispetto ai bookmaker sharp (Pinnacle/exchange) sui campionati "
-                   "principali, incrociando Dossier forma, Dixon-Coles e notizie. Niente pareggi o quote "
-                   "estreme senza supporto oggettivo. Singole 1.40-3.50, 1/4 di Kelly (max 2%).")
-    daily_max = 5
+    description = ("Cerca valore reale rispetto ai bookmaker sharp (Pinnacle/exchange) su orizzonte 72h, "
+                   "incrociando Dossier forma, Dixon-Coles e notizie. Compone sistemi sharp (Trixie, 3/4, Yankee) "
+                   "e multiple value 1.35-3.60, niente singole.")
+    daily_max = 3
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
         age = ctx.get("oa_age_h", 99)
-        if age > 18:
+        if age > 28:
             return []
-        out = _surebets(cands, bankroll, used, ctx["left"], ctx) if age <= 8 else []
-        seen = set(used) | {legs[0].event["id"] for _, legs, _ in out}
         mcache = {}
         dossiers = ctx.get("dossiers") or {}
         pool = []
         for c in cands:
-            if not c.sharp or c.market not in ("1X2", "DNB", "OU1.5", "OU2.5", "OU3.5"):
+            if not c.sharp or c.market not in ("1X2", "DNB", "DC", "OU1.5", "OU2.5", "OU3.5"):
                 continue
-            if c.event["id"] in seen or not _eligible_event(c.event, ctx):
+            if c.event["id"] in used or not _eligible_event(c.event, ctx):
                 continue
             price, book = c.best(exclude=SHARP_BOOKS + (DK,))
-            if not price or not 1.40 <= price <= 3.50:
+            if not price or not 1.35 <= price <= 3.60:
                 continue
             if c.market == "1X2" and c.sel == "X" and price > 3.30:
                 continue
@@ -232,7 +213,7 @@ class Marco(Bot):
             if not ok:
                 continue
             d, item = news_adj(c, ctx)
-            if age > 8 and d < 0.015:
+            if age > 12 and d < 0.01:
                 continue
             dos = dossiers.get(c.event["id"])
             mp = _model_prob(c, ctx, mcache)
@@ -241,27 +222,65 @@ class Marco(Bot):
                 continue
             p = c.sharp + d
             ev = p * price - 1
-            min_ev = (0.04 if age > 8 else 0.03) + ev_pen + g_pen
+            min_ev = (0.03 if age > 12 else 0.022) + ev_pen + g_pen
             if ev >= min_ev and p >= 0.25:
-                pool.append((ev, p, d, item, dos, price, book, sm, c))
+                pool.append((ev, p, sm, cand))
         pool.sort(key=lambda x: x[0], reverse=True)
-        for ev, p, d, item, dos, price, book, sm, c in pool:
-            if c.event["id"] in seen or len(out) >= ctx["left"]:
-                continue
-            seen.add(c.event["id"])
-            kelly = ev / (price - 1)
-            out.append((_round_stake(bankroll * min(0.02, 0.25 * kelly) * sm), [c.priced(price, book)],
-                        f"Quota {price:.2f} su {book}: {ev * 100:+.1f}% rispetto al prezzo equo {c.sharp_src} "
-                        f"({1 / c.sharp:.2f}).{_dossier_context(dos)}{_news_note(item, d)}"))
+        picks = _unique_by_event(pool, lambda x: x[3])
+        if len(picks) < 2 or ctx["left"] <= 0:
+            return []
+
+        out = []
+        n = len(picks)
+        if n >= 4:
+            grp = picks[:4]
+            c_list = [x[3] for x in grp]
+            avg_o = sum(c.odds for c in c_list) / 4
+            avg_ev = sum(x[0] for x in grp) / 4 * 100
+            sys_code = "yankee" if avg_o >= 2.05 else "3/4"
+            out.append(_build_combo_slip(
+                bankroll, 0.028 if sys_code == "yankee" else 0.024, c_list,
+                f"Valore medio {avg_ev:+.1f}% vs sharp",
+                sys_code=sys_code, sm=_avg_sm(grp, lambda x: x[2]),
+            ))
+            rest = picks[4:7]
+            if len(rest) >= 2 and len(out) < ctx["left"]:
+                rc = [x[3] for x in rest]
+                rev = sum(x[0] for x in rest) / len(rest) * 100
+                out.append(_build_combo_slip(
+                    bankroll, 0.015, rc,
+                    f"Seconda selezione value (+{rev:.1f}% EV medio)",
+                    sm=_avg_sm(rest, lambda x: x[2]),
+                    kind_label=f"{_multi_label(len(rc))} Value",
+                ))
+        elif n == 3:
+            c_list = [x[3] for x in picks]
+            avg_o = sum(c.odds for c in c_list) / 3
+            avg_ev = sum(x[0] for x in picks) / 3 * 100
+            sys_code = "trixie" if avg_o >= 1.90 else "2/3"
+            out.append(_build_combo_slip(
+                bankroll, 0.022, c_list,
+                f"Valore medio {avg_ev:+.1f}% vs sharp",
+                sys_code=sys_code, sm=_avg_sm(picks, lambda x: x[2]),
+            ))
+        else:
+            c_list = [x[3] for x in picks]
+            avg_ev = sum(x[0] for x in picks) / 2 * 100
+            out.append(_build_combo_slip(
+                bankroll, 0.016, c_list,
+                f"Valore medio {avg_ev:+.1f}% vs bookmaker sharp",
+                sm=_avg_sm(picks, lambda x: x[2]),
+                kind_label="Doppia Value",
+            ))
         return out
 
 
 class Giulia(Bot):
     id, name, nick = "favoriti", "Giulia", "la Prudente"
-    description = ("Singole solide (56-82%, quote 1.35-2.10) solo su squadre con forma recente e rendimento "
-                   "casa/trasferta positivi, zero crisi o assenze pesanti e notizie favorevoli/neutre. "
-                   "Puntata base 1,5% adattata allo storico, max 4 al giorno.")
-    daily_max = 4
+    description = ("Multiple solide e sistemi a correzione d'errore (anche con fisse) su orizzonte 72h: "
+                   "seleziona favorite affidabili (56-85%, quote 1.25-2.10) con forma e sede positive, zero crisi "
+                   "o assenze pesanti. Niente singole.")
+    daily_max = 3
 
     def _side_form_ok(self, dos, market, sel):
         if not dos:
@@ -300,7 +319,7 @@ class Giulia(Bot):
                 continue
             if c.event["id"] in used or not _eligible_event(c.event, ctx):
                 continue
-            if not 1.35 <= c.odds <= 2.10:
+            if not 1.25 <= c.odds <= 2.10:
                 continue
             ok, ev_pen, sm = _learn(ctx, self.id, c)
             if not ok:
@@ -317,29 +336,90 @@ class Giulia(Bot):
             if not g_ok:
                 continue
             p = base_p + d
-            lo_p = 0.62 if c.market in ("OU1.5", "OU2.5", "DC") else 0.56
+            lo_p = 0.60 if c.market in ("OU1.5", "OU2.5", "DC") else 0.56
             ev = p * c.odds - 1
-            if lo_p <= p <= 0.82 and ev >= -0.005 + ev_pen + g_pen:
-                # Bonus graduatoria per forma forte sul lato scelto
+            if lo_p <= p <= 0.85 and ev >= -0.01 + ev_pen + g_pen:
                 form_bonus = 0.015 if dos and (("1" in c.sel and "home_hot" in (dos.get("flags") or [])) or ("2" in c.sel and "away_hot" in (dos.get("flags") or []))) else 0.0
-                pool.append((ev + form_bonus, p, d, item, dos, sm, c))
+                pool.append((ev + form_bonus, p, sm, c))
         pool.sort(key=lambda x: (x[0], x[1]), reverse=True)
-        out, seen = [], set(used)
-        for _, p, d, item, dos, sm, c in pool:
-            if c.event["id"] in seen or len(out) >= ctx["left"]:
-                continue
-            seen.add(c.event["id"])
-            out.append((_round_stake(bankroll * 0.015 * sm), [c],
-                        f"Favorita solida al {p * 100:.0f}% (quota {c.odds:.2f} su {c.book}).{_dossier_context(dos)}{_news_note(item, d)}"))
+        picks = _unique_by_event(pool, lambda x: x[3])
+        if len(picks) < 2 or ctx["left"] <= 0:
+            return []
+
+        out = []
+        n = len(picks)
+        if n >= 5:
+            grp = picks[:5]
+            c_list = [x[3] for x in grp]
+            avg_p = sum(x[1] for x in grp) / 5 * 100
+            if grp[0][1] >= 0.70 and grp[1][1] >= 0.70:
+                sys_code, bankers = "fisse", 2
+                msg = f"2 fisse ad alta affidabilita' + 3 giranti (media {avg_p:.0f}%)"
+            else:
+                sys_code, bankers = "4/5", 0
+                msg = f"Favorite solide con forma positiva (media {avg_p:.0f}%)"
+            out.append(_build_combo_slip(
+                bankroll, 0.025, c_list, msg,
+                sys_code=sys_code, bankers=bankers, sm=_avg_sm(grp, lambda x: x[2]),
+            ))
+            rest = picks[5:9]
+            if len(rest) >= 2 and len(out) < ctx["left"]:
+                rc = [x[3] for x in rest]
+                rp = sum(x[1] for x in rest) / len(rest) * 100
+                out.append(_build_combo_slip(
+                    bankroll, 0.016, rc,
+                    f"Combinazione prudente su squadre in forma (media {rp:.0f}%)",
+                    sm=_avg_sm(rest, lambda x: x[2]),
+                    kind_label=f"{_multi_label(len(rc))} Solida",
+                ))
+        elif n == 4:
+            c_list = [x[3] for x in picks]
+            avg_p = sum(x[1] for x in picks) / 4 * 100
+            if picks[0][1] >= 0.72:
+                sys_code, bankers = "fisse", 1
+                msg = f"1 fissa solida + 3 giranti (media {avg_p:.0f}%)"
+            else:
+                sys_code, bankers = "3/4", 0
+                msg = f"4 favorite con forma e sede coerenti (media {avg_p:.0f}%)"
+            out.append(_build_combo_slip(
+                bankroll, 0.022, c_list, msg,
+                sys_code=sys_code, bankers=bankers, sm=_avg_sm(picks, lambda x: x[2]),
+            ))
+        elif n == 3:
+            c_list = [x[3] for x in picks]
+            avg_o = sum(c.odds for c in c_list) / 3
+            avg_p = sum(x[1] for x in picks) / 3 * 100
+            if avg_o < 1.65:
+                out.append(_build_combo_slip(
+                    bankroll, 0.018, c_list,
+                    f"Tre favorite solide e ben coperte (media {avg_p:.0f}%)",
+                    sm=_avg_sm(picks, lambda x: x[2]),
+                    kind_label="Tripla Solida",
+                ))
+            else:
+                out.append(_build_combo_slip(
+                    bankroll, 0.021, c_list,
+                    f"Copertura su 3 favorite di giornata (media {avg_p:.0f}%)",
+                    sys_code="2/3", sm=_avg_sm(picks, lambda x: x[2]),
+                ))
+        else:
+            c_list = [x[3] for x in picks]
+            avg_p = sum(x[1] for x in picks) / 2 * 100
+            out.append(_build_combo_slip(
+                bankroll, 0.018, c_list,
+                f"Due selezioni solide su forma e classifica (media {avg_p:.0f}%)",
+                sm=_avg_sm(picks, lambda x: x[2]),
+                kind_label="Doppia Solida",
+            ))
         return out
 
 
 class Luca(Bot):
     id, name, nick = "goal", "Luca", "il Matematico"
-    description = ("Modello Dixon-Coles con forza separata casa/trasferta e forma recente (dimezzamento 55 gg), "
-                   "integrato con notizie e Dossier. Gioca quote 1.50-3.20 quando il modello vede 3,5-11 punti "
-                   "di valore coerenti con i dati. Singole, 1/8 di Kelly (max 1,5%).")
-    daily_max = 5
+    description = ("Modello Dixon-Coles su 72 ore con forza separata casa/trasferta, forma recente, "
+                   "notizie e Dossier. Compone sistemi matematici (3/5, 4/5+5/5, 3/4+4/4, Yankee, Trixie) "
+                   "e multiple su quote 1.40-3.40 con vantaggio statistico reale.")
+    daily_max = 3
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
         ratings = ctx.get("ratings")
@@ -348,7 +428,9 @@ class Luca(Bot):
         dossiers = ctx.get("dossiers") or {}
         model_cache, pool = {}, []
         for c in cands:
-            if not c.real or c.market not in ("1X2", "DNB", "OU1.5", "OU2.5", "OU3.5", "GGNG") or not 1.50 <= c.odds <= 3.20:
+            if not c.real or c.market not in ("1X2", "DNB", "DC", "OU1.5", "OU2.5", "OU3.5", "GGNG"):
+                continue
+            if not 1.40 <= c.odds <= 3.40:
                 continue
             if c.event["id"] in used or not _eligible_event(c.event, ctx):
                 continue
@@ -363,7 +445,7 @@ class Luca(Bot):
                 continue
             market_p = c.sharp or c.prob
             gap = mp - market_p
-            if not 0.035 <= gap <= 0.11:
+            if not 0.03 <= gap <= 0.12:
                 continue
             d, item = news_adj(c, ctx)
             if d < -0.005:
@@ -374,28 +456,80 @@ class Luca(Bot):
                 continue
             p = 0.72 * market_p + 0.28 * mp + d
             ev = p * c.odds - 1
-            if ev >= 0.03 + ev_pen + g_pen:
-                lam = ratings.predict(c.event)
-                pool.append((ev, p, mp, market_p, lam, d, item, dos, sm, c))
+            if ev >= 0.025 + ev_pen + g_pen:
+                pool.append((ev, gap, p, sm, c))
         pool.sort(key=lambda x: x[0], reverse=True)
-        out, seen = [], set(used)
-        for ev, p, mp, market_p, lam, d, item, dos, sm, c in pool:
-            if c.event["id"] in seen or len(out) >= ctx["left"]:
-                continue
-            seen.add(c.event["id"])
-            kelly = ev / (c.odds - 1)
-            lam_txt = f" (gol attesi {lam[0]:.2f}-{lam[1]:.2f})" if lam else ""
-            out.append((_round_stake(bankroll * min(0.015, kelly / 8) * sm), [c],
-                        f"Dixon-Coles {mp * 100:.0f}% vs mercato {market_p * 100:.0f}%{lam_txt}: "
-                        f"stima {p * 100:.0f}% @ {c.odds:.2f}.{_dossier_context(dos)}{_news_note(item, d)}"))
+        picks = _unique_by_event(pool, lambda x: x[4])
+        if len(picks) < 2 or ctx["left"] <= 0:
+            return []
+
+        out = []
+        n = len(picks)
+        if n >= 5:
+            grp = picks[:5]
+            c_list = [x[4] for x in grp]
+            avg_o = sum(c.odds for c in c_list) / 5
+            avg_gap = sum(x[1] for x in grp) / 5 * 100
+            sys_code = "3/5" if avg_o >= 2.05 else "4/5+5/5"
+            out.append(_build_combo_slip(
+                bankroll, 0.025, c_list,
+                f"Vantaggio medio Dixon-Coles +{avg_gap:.1f} punti sul mercato",
+                sys_code=sys_code, sm=_avg_sm(grp, lambda x: x[3]),
+            ))
+            rest = picks[5:8]
+            if len(rest) >= 2 and len(out) < ctx["left"]:
+                rc = [x[4] for x in rest]
+                rgap = sum(x[1] for x in rest) / len(rest) * 100
+                out.append(_build_combo_slip(
+                    bankroll, 0.015, rc,
+                    f"Seconda combinazione Dixon-Coles (+{rgap:.1f} punti)",
+                    sm=_avg_sm(rest, lambda x: x[3]),
+                    kind_label=f"{_multi_label(len(rc))} Dixon-Coles",
+                ))
+        elif n == 4:
+            c_list = [x[4] for x in picks]
+            avg_o = sum(c.odds for c in c_list) / 4
+            avg_gap = sum(x[1] for x in picks) / 4 * 100
+            sys_code = "yankee" if avg_o >= 2.15 else "3/4+4/4"
+            out.append(_build_combo_slip(
+                bankroll, 0.024, c_list,
+                f"Vantaggio medio Dixon-Coles +{avg_gap:.1f} punti sul mercato",
+                sys_code=sys_code, sm=_avg_sm(picks, lambda x: x[3]),
+            ))
+        elif n == 3:
+            c_list = [x[4] for x in picks]
+            avg_o = sum(c.odds for c in c_list) / 3
+            avg_gap = sum(x[1] for x in picks) / 3 * 100
+            if avg_o >= 1.85:
+                out.append(_build_combo_slip(
+                    bankroll, 0.022, c_list,
+                    f"Modello Dixon-Coles +{avg_gap:.1f} punti sopra il mercato",
+                    sys_code="trixie", sm=_avg_sm(picks, lambda x: x[3]),
+                ))
+            else:
+                out.append(_build_combo_slip(
+                    bankroll, 0.017, c_list,
+                    f"Tre quote coerenti col modello Dixon-Coles (+{avg_gap:.1f} punti)",
+                    sm=_avg_sm(picks, lambda x: x[3]),
+                    kind_label="Tripla Matematica",
+                ))
+        else:
+            c_list = [x[4] for x in picks]
+            avg_gap = sum(x[1] for x in picks) / 2 * 100
+            out.append(_build_combo_slip(
+                bankroll, 0.015, c_list,
+                f"Doppia su discrepanza Dixon-Coles (+{avg_gap:.1f} punti)",
+                sm=_avg_sm(picks, lambda x: x[3]),
+                kind_label="Doppia Matematica",
+            ))
         return out
 
 
 class Sofia(Bot):
     id, name, nick = "ia", "Sofia", "l'Analista IA"
-    description = ("Intelligenza artificiale (Google Gemini) che legge tutto il Dossier Partita "
-                   "(forma 5/10, casa/trasferta, classifica, H2H, riposo, infortuni, Dixon-Coles e news) "
-                   "e compone 0-3 schedine motivate superando i paletti oggettivi.")
+    description = ("Intelligenza artificiale (Google Gemini) con visione a 72 ore: legge tutto il Dossier "
+                   "Partita (forma 5/10, casa/trasferta, classifica, H2H, riposo, infortuni, Dixon-Coles e news) "
+                   "e compone multiple ragionate e sistemi (2/3, 3/4, 4/5, Trixie, Yankee, fisse). Niente singole.")
     daily_max = 3
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
@@ -405,24 +539,29 @@ class Sofia(Bot):
 
 class Andrea(Bot):
     id, name, nick = "caos", "Andrea", "il Segugio"
-    description = ("Sfrutta notizie concrete dell'ultima ora (assenze pesanti, turnover, cambi allenatore) "
-                   "su mercati coerenti (1X2, DNB, DC, OU2.5, quote 1.45-3.40) solo se confermate da fiducia >= 65% "
-                   "e coerenti con direzione e Dossier. Max 4 al giorno.")
-    daily_max = 4
+    description = ("Sfrutta notizie fresche e assenze pesanti su orizzonte 72h (1X2, DNB, DC, OU2.5, GGNG, "
+                   "quote 1.45-4.00) componendo sistemi a copertura (Patent, Trixie, Yankee, Canadian, 3/4, 3/5) "
+                   "e multiple ad alto potenziale. Niente singole.")
+    daily_max = 3
 
     def _news_direction_ok(self, item, market, sel):
         ic = float(item.get("impatto_casa") or 0)
         ig = float(item.get("impatto_gol") or 0)
         if market in ("1X2", "DNB", "DC"):
             if sel in ("1", "1X"):
-                return ic >= 2.0
+                return ic >= 1.5
             if sel in ("2", "X2"):
-                return ic <= -2.0
-            return False  # Andrea non gioca X o 12 sulle notizie
+                return ic <= -1.5
+            return False
         if market == "OU2.5":
             if sel == "Over":
                 return ig >= 0.15
             if sel == "Under":
+                return ig <= -0.15
+        if market == "GGNG":
+            if sel == "GG":
+                return ig >= 0.15
+            if sel == "NG":
                 return ig <= -0.15
         return False
 
@@ -432,20 +571,20 @@ class Andrea(Bot):
         mcache = {}
         pool = []
         for c in cands:
-            if not c.real or c.market not in ("1X2", "DNB", "DC", "OU2.5") or not 1.45 <= c.odds <= 3.40:
+            if not c.real or c.market not in ("1X2", "DNB", "DC", "OU2.5", "GGNG") or not 1.45 <= c.odds <= 4.00:
                 continue
             eid = c.event["id"]
             if eid in used or eid not in intel or not _eligible_event(c.event, ctx):
                 continue
             item = intel[eid]
-            if float(item.get("fiducia") or 0) < 0.65:
+            if float(item.get("fiducia") or 0) < 0.60:
                 continue
             if not (item.get("notizie_chiave") or item.get("assenze_casa") or item.get("assenze_ospite")):
                 continue
             if not self._news_direction_ok(item, c.market, c.sel):
                 continue
             d, _ = news_adj(c, ctx)
-            if d < 0.025:
+            if d < 0.02:
                 continue
             ok, ev_pen, sm = _learn(ctx, self.id, c)
             if not ok:
@@ -460,29 +599,69 @@ class Andrea(Bot):
             move = mv.get(c.sel, 0.0) / 100.0 if c.market == "1X2" else 0.0
             p = base_p + d * (0.65 if move > 0.02 else 1.0)
             ev = p * c.odds - 1
-            if ev >= 0.035 + ev_pen + g_pen:
-                pool.append((ev, d, move, item, dos, p, sm, c))
+            if ev >= 0.025 + ev_pen + g_pen:
+                pool.append((ev, d, item, sm, c))
         pool.sort(key=lambda x: (x[0], x[1]), reverse=True)
-        out, seen = [], set(used)
-        for ev, d, move, item, dos, p, sm, c in pool:
-            if c.event["id"] in seen or len(out) >= ctx["left"]:
-                continue
-            seen.add(c.event["id"])
-            pct = 0.01 + 0.01 * item.get("fiducia", 0.6)
-            trend = (f" Quote gia' in movimento ({move * 100:+.1f}%)." if move > 0.02
-                     else " Mercato non ancora adeguato.")
-            out.append((_round_stake(bankroll * pct * sm), [c],
-                        f"{item.get('sintesi', '')} Stima {p * 100:.0f}% @ {c.odds:.2f}.{trend}{_dossier_context(dos)}"))
+        picks = _unique_by_event(pool, lambda x: x[4])
+        if len(picks) < 2 or ctx["left"] <= 0:
+            return []
+
+        out = []
+        n = len(picks)
+        if n >= 5:
+            grp = picks[:5]
+            c_list = [x[4] for x in grp]
+            avg_o = sum(c.odds for c in c_list) / 5
+            sys_code = "canadian" if avg_o >= 2.10 else "3/5"
+            out.append(_build_combo_slip(
+                bankroll, 0.028 if sys_code == "canadian" else 0.024, c_list,
+                "Occasioni da notizie e assenze non ancora prezzate",
+                sys_code=sys_code, sm=_avg_sm(grp, lambda x: x[3]),
+            ))
+            rest = picks[5:8]
+            if len(rest) >= 2 and len(out) < ctx["left"]:
+                rc = [x[4] for x in rest]
+                out.append(_build_combo_slip(
+                    bankroll, 0.015, rc,
+                    "Seconda multipla su notizie fresche e assenze pesanti",
+                    sm=_avg_sm(rest, lambda x: x[3]),
+                    kind_label=f"{_multi_label(len(rc))} del Segugio",
+                ))
+        elif n == 4:
+            c_list = [x[4] for x in picks]
+            avg_o = sum(c.odds for c in c_list) / 4
+            sys_code = "yankee" if avg_o >= 2.00 else "3/4"
+            out.append(_build_combo_slip(
+                bankroll, 0.025, c_list,
+                "Occasioni da notizie fresche e assenze chiave",
+                sys_code=sys_code, sm=_avg_sm(picks, lambda x: x[3]),
+            ))
+        elif n == 3:
+            c_list = [x[4] for x in picks]
+            avg_o = sum(c.odds for c in c_list) / 3
+            sys_code = "patent" if avg_o >= 2.40 else "trixie"
+            out.append(_build_combo_slip(
+                bankroll, 0.022, c_list,
+                "Tre colpi ad alto valore su notizie dell'ultima ora",
+                sys_code=sys_code, sm=_avg_sm(picks, lambda x: x[3]),
+            ))
+        else:
+            c_list = [x[4] for x in picks]
+            out.append(_build_combo_slip(
+                bankroll, 0.016, c_list,
+                "Notizie e assenze non ancora riflesse nelle quote",
+                sm=_avg_sm(picks, lambda x: x[3]),
+                kind_label="Doppia del Segugio",
+            ))
         return out
 
 
 class Davide(Bot):
     id, name, nick = "decision", "Davide", "il Calibratore"
-    description = ("Modello decisionale calibrato Google Gemini Decision 1 (cieco alle quote): valuta "
-                   "forma, sede, classifica, H2H, riposo, Dixon-Coles e notizie senza vedere i prezzi, "
-                   "applica blend adattivo su Brier Score e filtri anti-trappola. Singole 1.45-3.40, "
-                   "1/6 di Kelly (max 2%).")
-    daily_max = 4
+    description = ("Modello decisionale calibrato Google Gemini Decision 1 (cieco alle quote) su orizzonte 72h: "
+                   "seleziona fisse a bassa trappola e giranti a valore positivo per comporre sistemi con fisse, "
+                   "correzione d'errore e multiple calibrate (1.35-3.60). Niente singole.")
+    daily_max = 3
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
         decisions = ctx.get("decisions") or {}
@@ -496,7 +675,7 @@ class Davide(Bot):
         for c in cands:
             if not c.real or c.market not in ("1X2", "DNB", "DC", "OU1.5", "OU2.5", "GGNG"):
                 continue
-            if not 1.45 <= c.odds <= 3.40:
+            if not 1.35 <= c.odds <= 3.60:
                 continue
             eid = c.event["id"]
             if eid in used or eid not in decisions or not _eligible_event(c.event, ctx):
@@ -541,7 +720,7 @@ class Davide(Bot):
                 continue
             p_mkt = c.sharp or c.prob
             gap = p_dec - p_mkt
-            if not 0.03 <= gap <= 0.16:
+            if not 0.025 <= gap <= 0.16:
                 continue
 
             d, item = news_adj(c, ctx)
@@ -562,25 +741,86 @@ class Davide(Bot):
                 continue
 
             ev = p_final * c.odds - 1
-            if ev >= 0.03 + ev_pen + g_pen and p_final >= 0.30:
-                pool.append((ev, data_clarity, p_final, p_dec, p_mkt, trap_prob, home_risk, away_risk, dos, sm, c))
+            if ev >= 0.022 + ev_pen + g_pen and p_final >= 0.30:
+                is_banker = trap_prob <= 0.35 and data_clarity >= 2.0 and p_final >= 0.56
+                pool.append((ev, data_clarity, p_final, trap_prob, is_banker, sm, c))
 
         pool.sort(key=lambda x: (x[0], x[1]), reverse=True)
-        out, seen = [], set(used)
-        for ev, data_clarity, p_final, p_dec, p_mkt, trap_prob, home_risk, away_risk, dos, sm, c in pool:
-            if c.event["id"] in seen or len(out) >= ctx["left"]:
-                continue
-            seen.add(c.event["id"])
-            kelly = ev / (c.odds - 1)
-            clarity_mult = 0.75 + 0.35 * min(1.0, data_clarity / 3.0)
-            stake = _round_stake(bankroll * min(0.02, (kelly / 6.0) * clarity_mult) * sm)
-            out.append((
-                stake,
-                [c],
-                f"Decision 1 {p_dec * 100:.0f}% vs mercato {p_mkt * 100:.0f}% "
-                f"(blend {p_final * 100:.0f}% @ {c.odds:.2f}, EV {ev * 100:+.1f}%): "
-                f"chiarezza {data_clarity:.1f}/3, trappola {trap_prob * 100:.0f}%, "
-                f"rischi C {home_risk:.1f}/O {away_risk:.1f}.{_dossier_context(dos)}",
+        picks = _unique_by_event(pool, lambda x: x[6])
+        if len(picks) < 2 or ctx["left"] <= 0:
+            return []
+
+        bankers = [x for x in picks if x[4]]
+        others = [x for x in picks if not x[4]]
+        out = []
+        n = len(picks)
+        if n >= 5:
+            if len(bankers) >= 2 and len(others) >= 3:
+                grp = bankers[:2] + others[:3]
+                sys_code, b_cnt = "fisse", 2
+                msg = "2 fisse a bassa trappola + 3 selezioni calibrate Decision 1"
+                rest = bankers[2:] + others[3:]
+            elif len(bankers) >= 1 and len(others) >= 4:
+                grp = bankers[:1] + others[:4]
+                sys_code, b_cnt = "fisse", 1
+                msg = "1 fissa ad alta chiarezza + 4 selezioni calibrate Decision 1"
+                rest = bankers[1:] + others[4:]
+            else:
+                grp = picks[:5]
+                avg_o = sum(x[6].odds for x in grp) / 5
+                sys_code, b_cnt = ("4/5" if avg_o < 2.05 else "3/5"), 0
+                msg = "5 selezioni calibrate Decision 1 con correzione d'errore"
+                rest = picks[5:]
+            out.append(_build_combo_slip(
+                bankroll, 0.025, [x[6] for x in grp], msg,
+                sys_code=sys_code, bankers=b_cnt, sm=_avg_sm(grp, lambda x: x[5]),
+            ))
+            if len(rest) >= 2 and len(out) < ctx["left"]:
+                rc_items = rest[:3]
+                rc = [x[6] for x in rc_items]
+                out.append(_build_combo_slip(
+                    bankroll, 0.015, rc,
+                    "Seconda multipla calibrata senza guardare le quote",
+                    sm=_avg_sm(rc_items, lambda x: x[5]),
+                    kind_label=f"{_multi_label(len(rc))} Calibrata",
+                ))
+        elif n == 4:
+            if len(bankers) >= 1 and len(others) >= 3:
+                grp = bankers[:1] + others[:3]
+                sys_code, b_cnt = "fisse", 1
+                msg = "1 fissa ad alta chiarezza + 3 selezioni calibrate"
+            else:
+                grp = picks[:4]
+                avg_o = sum(x[6].odds for x in grp) / 4
+                sys_code, b_cnt = ("yankee" if avg_o >= 2.20 else "3/4"), 0
+                msg = "4 selezioni calibrate Decision 1 anti-trappola"
+            out.append(_build_combo_slip(
+                bankroll, 0.023, [x[6] for x in grp], msg,
+                sys_code=sys_code, bankers=b_cnt, sm=_avg_sm(grp, lambda x: x[5]),
+            ))
+        elif n == 3:
+            c_list = [x[6] for x in picks]
+            avg_o = sum(c.odds for c in c_list) / 3
+            if avg_o >= 1.90:
+                out.append(_build_combo_slip(
+                    bankroll, 0.021, c_list,
+                    "Sistema 2/3 su tre valutazioni calibrate Decision 1",
+                    sys_code="2/3", sm=_avg_sm(picks, lambda x: x[5]),
+                ))
+            else:
+                out.append(_build_combo_slip(
+                    bankroll, 0.017, c_list,
+                    "Tre selezioni calibrate Decision 1 convergenti",
+                    sm=_avg_sm(picks, lambda x: x[5]),
+                    kind_label="Tripla Calibrata",
+                ))
+        else:
+            c_list = [x[6] for x in picks]
+            out.append(_build_combo_slip(
+                bankroll, 0.016, c_list,
+                "Doppia su valutazioni cieche alle quote Decision 1",
+                sm=_avg_sm(picks, lambda x: x[5]),
+                kind_label="Doppia Calibrata",
             ))
         return out
 

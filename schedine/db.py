@@ -54,6 +54,8 @@ class DB:
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(slips)")}
         if "note" not in cols:
             self.conn.execute("ALTER TABLE slips ADD COLUMN note TEXT")
+        if "system_json" not in cols:
+            self.conn.execute("ALTER TABLE slips ADD COLUMN system_json TEXT")
         bcols = {r[1] for r in self.conn.execute("PRAGMA table_info(bots)")}
         if "nick" not in bcols:
             self.conn.execute("ALTER TABLE bots ADD COLUMN nick TEXT")

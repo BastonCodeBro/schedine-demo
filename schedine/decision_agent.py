@@ -22,8 +22,9 @@ from .markets import consensus_probabilities, power_novig
 DECISIONS_URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
 DEFAULT_MODEL = "gemini-decision-1"
 EVERY = 90 * 60
-FRESH_SECONDS = 4 * 3600
-MAX_MATCHES = 24
+FRESH_NEAR_SECONDS = 4 * 3600
+FRESH_FAR_SECONDS = 16 * 3600
+MAX_MATCHES = 36
 TPM_SAFE_BUDGET = 38000
 
 
@@ -450,18 +451,25 @@ def load(db):
 def _needs_core_refresh(db, events):
     now = datetime.utcnow()
     lo = (now + timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M")
-    hi = (now + timedelta(hours=10)).strftime("%Y-%m-%dT%H:%M")
-    have = {r["event_id"] for r in db.q("SELECT event_id FROM decisions WHERE at > ?", (time.time() - 6 * 3600,))}
-    return any(
-        ev.get("league_key") in CORE_LEAGUES
-        and lo < (ev.get("kickoff") or "")[:16] < hi
-        and ev["id"] not in have
-        for ev in events
-    )
+    mid = (now + timedelta(hours=14)).strftime("%Y-%m-%dT%H:%M")
+    hi = (now + timedelta(hours=48)).strftime("%Y-%m-%dT%H:%M")
+    have_near = {r["event_id"] for r in db.q("SELECT event_id FROM decisions WHERE at > ?", (time.time() - 6 * 3600,))}
+    have_far = {r["event_id"] for r in db.q("SELECT event_id FROM decisions WHERE at > ?", (time.time() - FRESH_FAR_SECONDS,))}
+    for ev in events:
+        if ev.get("league_key") not in CORE_LEAGUES:
+            continue
+        k = (ev.get("kickoff") or "")[:16]
+        if not (lo < k < hi):
+            continue
+        if k < mid and ev["id"] not in have_near:
+            return True
+        if k >= mid and ev["id"] not in have_far:
+            return True
+    return False
 
 
 def update(db, events, cfg=None, priority_ids=None, dossiers=None, intel_map=None):
-    """Valuta con gemini-decision-1 le partite imminenti Core League (cieco alle quote)."""
+    """Valuta con gemini-decision-1 le partite Core League fino a 72h (cieco alle quote)."""
     if not decision_key(cfg):
         db.set_meta("decision_status", "Chiave GEMINI_API_KEY mancante: Davide è in pausa.")
         return load(db)
@@ -478,25 +486,29 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, intel_map=Non
     dossiers = dossiers or {}
     intel_map = intel_map or {}
     prio = set(priority_ids or ())
-    fresh = {r["event_id"] for r in db.q("SELECT event_id FROM decisions WHERE at > ?", (time.time() - FRESH_SECONDS,))}
+    fresh_near = {r["event_id"] for r in db.q("SELECT event_id FROM decisions WHERE at > ?", (time.time() - FRESH_NEAR_SECONDS,))}
+    fresh_far = {r["event_id"] for r in db.q("SELECT event_id FROM decisions WHERE at > ?", (time.time() - FRESH_FAR_SECONDS,))}
     now = datetime.utcnow()
     pool = []
     for ev in events:
         if ev.get("league_key") not in CORE_LEAGUES:
             continue
         eid = ev["id"]
-        if eid in fresh or eid not in dossiers:
+        if eid not in dossiers:
             continue
         try:
             k = datetime.strptime(ev["kickoff"][:16], "%Y-%m-%dT%H:%M")
         except Exception:
             continue
-        if not (now + timedelta(minutes=20) < k < now + timedelta(hours=12)):
+        if not (now + timedelta(minutes=20) < k < now + timedelta(hours=72)):
             continue
-        pool.append((eid in prio, eid in intel_map, -k.timestamp(), ev))
+        is_near = k < now + timedelta(hours=14)
+        if eid in (fresh_near if is_near else fresh_far):
+            continue
+        pool.append((eid in prio, eid in intel_map, k < now + timedelta(hours=24), -k.timestamp(), ev))
 
-    pool.sort(key=lambda x: x[:3], reverse=True)
-    chosen = [p[3] for p in pool[:MAX_MATCHES]]
+    pool.sort(key=lambda x: x[:4], reverse=True)
+    chosen = [p[4] for p in pool[:MAX_MATCHES]]
     if not chosen:
         db.set_meta("decision_next_call", time.time() + EVERY)
         return load(db)

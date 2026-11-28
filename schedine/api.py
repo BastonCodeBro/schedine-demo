@@ -112,6 +112,8 @@ def slips(engine, bot="", status="", limit=40):
             by.setdefault(l["slip_id"], []).append(l)
         for r in rows:
             r["legs"] = by.get(r["id"], [])
+            sys_raw = r.pop("system_json", None)
+            r["system"] = json.loads(sys_raw) if sys_raw else None
     return rows
 
 
@@ -229,9 +231,9 @@ def intel_feed(engine, limit=40):
             "analyzed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(r["at"])),
             "impatto_casa": ic, "impatto_gol": ig, "fiducia": conf,
             "sintesi": d.get("sintesi", ""), "notizie_chiave": d.get("notizie_chiave") or [],
+            "titoli": d.get("titoli") or [],
             "assenze_casa": d.get("assenze_casa") or dos.get("injuries_home") or [],
             "assenze_ospite": d.get("assenze_ospite") or dos.get("injuries_away") or [],
-            "titoli": d.get("titoli") or [],
             "sconsigliato_su": d.get("sconsigliato_su") or [],
             "consiglio_mercato": d.get("consiglio_mercato") or "",
             "home_form": hs.get("form5") or ex.get("home_form") or "",

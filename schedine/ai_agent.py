@@ -167,7 +167,7 @@ def _fmt_side_dossier(lbl, st, rank, inj):
     return f"  {lbl}: " + (" | ".join(bits) if bits else "n/d")
 
 
-def _menu(cands, used, ctx, max_events=18):
+def _menu(cands, used, ctx, max_events=28):
     from .dossier import CORE_LEAGUES
     by_event = {}
     for c in cands:
@@ -225,26 +225,41 @@ Saldo attuale: {bankroll:.2f} EUR. Oggi puoi giocare ancora al massimo {left} sc
 Il tuo storico recente (impara dai tuoi errori):
 {history}
 
-Partite dei campionati principali con DOSSIER COMPLETO (classifica, forma 5/10 gare, rendimento casa/trasferta,
-riposo, assenze/infortuni, H2H, modello Dixon-Coles, notizie e quote reali):
+Partite dei campionati principali nei prossimi 3 giorni (72 ore) con DOSSIER COMPLETO
+(classifica, forma 5/10 gare, rendimento casa/trasferta, riposo, assenze/infortuni, H2H, modello Dixon-Coles, notizie e quote reali):
 Codici: 1X2, DC doppia chance, DNB draw no bet, OUx Under/Over x gol, GGNG goal/no goal.
 {menu}
 
 REGOLE FERREE DI QUALITÀ:
 1. Gioca SOLO quando forma, andamento casa/trasferta, classifica, notizie/assenze e quote puntano nella stessa direzione.
 2. Non giocare MAI un esito indicato in SCONSIGLIATO, né su una squadra in crisi di forma o decimata dalle assenze.
-3. Preferisci singole o al massimo doppie molto ragionate (niente triple speculative). Quote preferite 1.45-3.40.
-4. Verifica con la ricerca Google eventuali formazioni ufficiali o assenze dell'ultima ora se possibile.
-5. Se nessuna partita convince davvero, restituisci 0 schedine.
+3. VIETATO GIOCARE SINGOLE: ogni schedina deve avere almeno 2 selezioni su partite diverse (max una selezione per partita).
+4. Ragiona su un orizzonte di 2-3 giorni: puoi combinare partite di oggi, domani e dopodomani per costruire schedine solide e coinvolgenti:
+   - "multipla": da 2 a 5 selezioni (doppie, triple, quadruple) su quote coerenti (1.30-3.20).
+   - "sistema": da 3 a 5 selezioni con correzione d'errore ("2/3", "3/4", "4/5", "3/5"), integrali ("trixie", "yankee") oppure con fisse ("fisse", mettendo le 1-2 fisse come prime selezioni nella lista e specificando "fisse": 1 o 2).
+5. Verifica con la ricerca Google eventuali formazioni ufficiali o assenze dell'ultima ora se possibile.
+6. Se non trovi almeno 2 selezioni davvero convincenti, restituisci 0 schedine.
 
-Componi da 0 a {left} schedine (1-2 selezioni ciascuna, max una selezione per partita).
-Puntata per schedina tra 0.5 e 2.5 (% del saldo).
-Rispondi SOLO con JSON:
-{{"schedine": [{{"puntata_pct": 1.5, "selezioni": [{{"partita": "P1", "mercato": "1X2", "esito": "1"}}],
-  "motivazione": "spiegazione concreta in italiano citando forma, classifica/casa-trasferta e notizie"}}]}}"""
+Componi da 0 a {left} schedine (preferisci 1 sistema ragionato + 1 multipla, o 2 multiple/sistemi diversi).
+Puntata per schedina tra 1.0 e 3.5 (% del saldo).
+Rispondi SOLO con JSON valido:
+{{"schedine": [{{
+  "tipo": "sistema",
+  "sistema": "3/4",
+  "fisse": 0,
+  "puntata_pct": 2.5,
+  "selezioni": [
+    {{"partita": "P1", "mercato": "1X2", "esito": "1"}},
+    {{"partita": "P2", "mercato": "OU2.5", "esito": "Over"}},
+    {{"partita": "P3", "mercato": "DC", "esito": "1X"}},
+    {{"partita": "P4", "mercato": "GGNG", "esito": "GG"}}
+  ],
+  "motivazione": "spiegazione concreta in italiano citando forma, classifica/casa-trasferta e notizie"
+}}]}}"""
 
 
 def ask_gemini(cands, bankroll, used, ctx):
+    from . import systems
     from .dossier import dossier_guardrail
     from .markets import market_probabilities
 
@@ -271,13 +286,17 @@ def ask_gemini(cands, bankroll, used, ctx):
     ratings = ctx.get("ratings")
     mcache = {}
     out = []
+    used_in_call = set()
+    orphan_legs = []
     for s in (data.get("schedine") or [])[:left]:
-        legs, seen = [], set()
-        for sel in (s.get("selezioni") or [])[:2]:
+        legs, seen_slip = [], set()
+        for sel in (s.get("selezioni") or [])[:6]:
             c = index.get((str(sel.get("partita")), str(sel.get("mercato")), str(sel.get("esito"))))
-            if not c or c.event["id"] in seen:
+            if not c:
                 continue
             eid = c.event["id"]
+            if eid in seen_slip or eid in used_in_call:
+                continue
             if eid not in mcache and ratings:
                 lam = ratings.predict(c.event)
                 mcache[eid] = market_probabilities(*lam) if lam else None
@@ -286,14 +305,56 @@ def ask_gemini(cands, bankroll, used, ctx):
                                          model_p=mp, market_p=c.sharp or c.prob)
             if ok:
                 legs.append(c)
-                seen.add(eid)
-        if not legs:
+                seen_slip.add(eid)
+        if len(legs) == 1:
+            if legs[0].event["id"] not in used_in_call:
+                orphan_legs.append((legs[0], str(s.get("motivazione", ""))))
             continue
+        if len(legs) < 2:
+            continue
+        for c in legs:
+            used_in_call.add(c.event["id"])
         try:
-            pct = min(2.5, max(0.5, float(s.get("puntata_pct", 1))))
+            pct = min(3.5, max(1.0, float(s.get("puntata_pct", 2.0))))
         except (TypeError, ValueError):
-            pct = 1.0
-        out.append((max(1.0, round(bankroll * pct / 100 * 2) / 2), legs, str(s.get("motivazione", ""))[:700]))
+            pct = 2.0
+        stake = max(1.0, round(bankroll * pct / 100 * 2) / 2)
+        tipo = str(s.get("tipo") or "").strip().lower()
+        sys_code = str(s.get("sistema") or "").strip().lower()
+        try:
+            bankers = int(s.get("fisse") or 0)
+        except (TypeError, ValueError):
+            bankers = 0
+        sys_spec = None
+        if tipo == "sistema" or (sys_code and sys_code != "multipla" and len(legs) >= 3):
+            sys_spec = systems.adapt_system(sys_code or "3/4", [c.odds for c in legs], stake, bankers=bankers)
+        motiv = str(s.get("motivazione", "")).strip()
+        if sys_spec:
+            prefix = systems.describe_system(sys_spec)
+            note = f"{prefix}. {motiv}" if motiv else prefix
+        else:
+            note = motiv
+        out.append((stake, legs, note[:700], sys_spec))
+
+    if len(out) < left and len(orphan_legs) >= 2:
+        comb_legs = []
+        notes = []
+        for c, m in orphan_legs[:4]:
+            if c.event["id"] not in used_in_call:
+                comb_legs.append(c)
+                used_in_call.add(c.event["id"])
+                if m:
+                    notes.append(m[:180])
+        if len(comb_legs) >= 2:
+            stake = max(1.0, round(bankroll * 0.018 * 2) / 2)
+            sys_spec = systems.adapt_system("2/3", [c.odds for c in comb_legs], stake) if len(comb_legs) >= 3 else None
+            base_note = " / ".join(notes) if notes else "Combinazione delle migliori selezioni su orizzonte 72h"
+            if sys_spec:
+                note = f"{systems.describe_system(sys_spec)}. {base_note}"
+            else:
+                note = f"Multipla ragionata ({len(comb_legs)} selezioni): {base_note}"
+            out.append((stake, comb_legs, note[:700], sys_spec))
+
     db.set_meta("ai_status", f"Sofia ha usato {info}: {len(out)} schedine "
                              f"({time.strftime('%d/%m %H:%M', time.gmtime())} UTC).")
     return out

@@ -1,5 +1,6 @@
 """Motore: pubblica le partite, fa giocare i bot, referta le schedine."""
 import json
+import math
 import os
 import random
 import threading
@@ -7,6 +8,7 @@ import time
 import traceback
 from datetime import datetime, timedelta
 
+from . import systems
 from .db import DB
 from .markets import settle_leg
 from .strategies import ALL_BOTS, build_candidates
@@ -101,17 +103,26 @@ class Engine:
             except Exception as e:  # un portafoglio con problemi non blocca gli altri
                 print(f"[{bot.id}] errore: {type(e).__name__}: {e}")
                 continue
-            for stake, legs, note in slips:
+            for item in slips:
+                if len(item) == 4:
+                    stake, legs, note, sys_spec = item
+                else:
+                    stake, legs, note = item
+                    sys_spec = None
                 stake = round(min(stake, bankroll), 2)
                 if stake < 1 or not legs:
                     continue
-                total = 1.0
-                for c in legs:
-                    total *= c.odds
+                if sys_spec:
+                    sys_spec = systems.respec_for_stake(sys_spec, [c.odds for c in legs], stake)
+                    total = sys_spec["effective_odds"]
+                    sys_json = json.dumps(sys_spec, ensure_ascii=False, separators=(",", ":"))
+                else:
+                    total = round(math.prod(c.odds for c in legs), 2)
+                    sys_json = None
                 with self.db.lock:
                     cur = self.db.conn.execute(
-                        "INSERT INTO slips(bot_id, created_at, stake, total_odds, status, payout, note) "
-                        "VALUES(?,?,?,?, 'pending', 0, ?)", (bot.id, now, stake, round(total, 2), note or None))
+                        "INSERT INTO slips(bot_id, created_at, stake, total_odds, status, payout, note, system_json) "
+                        "VALUES(?,?,?,?, 'pending', 0, ?, ?)", (bot.id, now, stake, total, note or None, sys_json))
                     sid = cur.lastrowid
                     self.db.conn.executemany(
                         "INSERT INTO legs(slip_id, event_id, market, selection, odds, bookmaker, prob, status) "
@@ -270,26 +281,28 @@ class Engine:
             self.db.conn.commit()
         now = self._now()
         slips = self.db.q(
-            """SELECT s.id, s.bot_id, s.stake,
-                      SUM(l.status='pending') AS pend, SUM(l.status='lost') AS lost,
-                      SUM(l.status='void') AS voids, COUNT(*) AS n,
-                      GROUP_CONCAT(CASE WHEN l.status='won' THEN l.odds END) AS wodds
-               FROM slips s JOIN legs l ON l.slip_id=s.id
-               WHERE s.status='pending' GROUP BY s.id HAVING pend=0""")
+            """SELECT s.id, s.bot_id, s.stake, s.system_json
+               FROM slips s
+               WHERE s.status='pending'
+                 AND NOT EXISTS (SELECT 1 FROM legs l WHERE l.slip_id=s.id AND l.status='pending')
+                 AND EXISTS (SELECT 1 FROM legs l WHERE l.slip_id=s.id)""")
         with self.db.lock:
             for s in slips:
-                if s["lost"]:
-                    status, payout = "lost", 0.0
-                elif s["voids"] == s["n"]:
-                    status, payout = "void", s["stake"]
-                else:
-                    mult = 1.0
-                    for o in (s["wodds"] or "").split(","):
-                        if o:
-                            mult *= float(o)
-                    status, payout = "won", round(s["stake"] * mult, 2)
-                self.db.conn.execute("UPDATE slips SET status=?, payout=?, settled_at=? WHERE id=?",
-                                     (status, payout, now, s["id"]))
+                legs_rows = [
+                    dict(r) for r in self.db.conn.execute(
+                        "SELECT id, odds, status FROM legs WHERE slip_id=? ORDER BY id ASC", (s["id"],)
+                    ).fetchall()
+                ]
+                sys_spec = json.loads(s["system_json"]) if s.get("system_json") else None
+                status, payout, settle_meta = systems.settle_slip(s["stake"], legs_rows, sys_spec)
+                new_sys_json = s.get("system_json")
+                if sys_spec and settle_meta:
+                    sys_spec.update(settle_meta)
+                    new_sys_json = json.dumps(sys_spec, ensure_ascii=False, separators=(",", ":"))
+                self.db.conn.execute(
+                    "UPDATE slips SET status=?, payout=?, settled_at=?, system_json=? WHERE id=?",
+                    (status, payout, now, new_sys_json, s["id"]),
+                )
                 if payout:
                     self.db.conn.execute("UPDATE bots SET bankroll=bankroll+? WHERE id=?", (payout, s["bot_id"]))
             self.db.conn.commit()

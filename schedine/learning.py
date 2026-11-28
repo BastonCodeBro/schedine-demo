@@ -167,7 +167,7 @@ class BotProfile:
 def summary_for_ai(db, bot_id="ia"):
     """Analisi strutturata delle prestazioni passate per guidare Sofia."""
     slips = db.q(
-        """SELECT id, status, stake, payout, total_odds,
+        """SELECT id, status, stake, payout, total_odds, system_json,
                   (SELECT COUNT(*) FROM legs l WHERE l.slip_id=s.id) AS nlegs,
                   (SELECT GROUP_CONCAT(l.market || ':' || l.selection || '@' || l.odds || '=' || l.status, ', ')
                    FROM legs l WHERE l.slip_id=s.id) AS legs
@@ -188,12 +188,12 @@ def summary_for_ai(db, bot_id="ia"):
         f"Ultime {len(slips)} schedine refertate: {won} vinte, ROI {100 * (ret - staked) / staked:+.1f}%"
         + (f", CLV medio {gs['avg_clv']:+.1f}%." if gs["clv_n"] else ".")
     ]
-    singles = [r for r in slips if (r["nlegs"] or 1) == 1]
-    multis = [r for r in slips if (r["nlegs"] or 1) > 1]
-    if len(singles) >= 2 and len(multis) >= 2:
-        sr = 100 * (sum(r["payout"] for r in singles) - sum(r["stake"] for r in singles)) / sum(r["stake"] for r in singles)
+    multis = [r for r in slips if not r.get("system_json") and (r["nlegs"] or 1) > 1]
+    syss = [r for r in slips if r.get("system_json")]
+    if len(multis) >= 2 and len(syss) >= 2:
         mr = 100 * (sum(r["payout"] for r in multis) - sum(r["stake"] for r in multis)) / sum(r["stake"] for r in multis)
-        lines.append(f"Tipo: Singole ({len(singles)}, ROI {sr:+.1f}%) vs Multiple ({len(multis)}, ROI {mr:+.1f}%).")
+        sr = 100 * (sum(r["payout"] for r in syss) - sum(r["stake"] for r in syss)) / sum(r["stake"] for r in syss)
+        lines.append(f"Tipo: Multiple ({len(multis)}, ROI {mr:+.1f}%) vs Sistemi ({len(syss)}, ROI {sr:+.1f}%).")
     mkts = []
     for k, raw in prof.by_market.items():
         s = _summarize(raw)
@@ -210,7 +210,13 @@ def summary_for_ai(db, bot_id="ia"):
         lines.append("Per fascia quota: " + " | ".join(bkts))
     lines.append("Ultime schedine chiuse:")
     for r in slips[:6]:
-        lines.append(f"- {r['status'].upper()} quota {r['total_odds']}: {r['legs']}")
+        sys_tag = ""
+        if r.get("system_json"):
+            try:
+                sys_tag = f" [{json.loads(r['system_json']).get('short', 'Sistema')}]"
+            except Exception:
+                sys_tag = " [Sistema]"
+        lines.append(f"- {r['status'].upper()}{sys_tag} quota {r['total_odds']}: {r['legs']}")
     return "\n".join(lines)
 
 

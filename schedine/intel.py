@@ -21,7 +21,7 @@ from .markets import market_probabilities
 from .providers import apifootball
 
 EVERY = 2 * 3600
-MAX_MATCHES = 40
+MAX_MATCHES = 48
 BATCH = 6
 
 PROMPT = """Sei l'analista calcistico capo di una squadra di scommettitori (gioco DEMO con soldi virtuali).
@@ -151,21 +151,28 @@ def _headlines(info, limit=6):
 
 
 def _needs_core_refresh(db, events):
-    """True se ci sono partite CORE_LEAGUES nelle prossime 10 ore ancora prive di analisi."""
+    """True se ci sono partite CORE_LEAGUES nelle prossime 48 ore ancora prive di analisi recente."""
     now = datetime.utcnow()
     lo = (now + timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M")
-    hi = (now + timedelta(hours=10)).strftime("%Y-%m-%dT%H:%M")
-    have = {r["event_id"] for r in db.q("SELECT event_id FROM intel WHERE at > ?", (time.time() - 6 * 3600,))}
-    return any(
-        ev.get("league_key") in CORE_LEAGUES
-        and lo < (ev.get("kickoff") or "")[:16] < hi
-        and ev["id"] not in have
-        for ev in events
-    )
+    mid = (now + timedelta(hours=14)).strftime("%Y-%m-%dT%H:%M")
+    hi = (now + timedelta(hours=48)).strftime("%Y-%m-%dT%H:%M")
+    have_near = {r["event_id"] for r in db.q("SELECT event_id FROM intel WHERE at > ?", (time.time() - 6 * 3600,))}
+    have_far = {r["event_id"] for r in db.q("SELECT event_id FROM intel WHERE at > ?", (time.time() - 16 * 3600,))}
+    for ev in events:
+        if ev.get("league_key") not in CORE_LEAGUES:
+            continue
+        k = (ev.get("kickoff") or "")[:16]
+        if not (lo < k < hi):
+            continue
+        if k < mid and ev["id"] not in have_near:
+            return True
+        if k >= mid and ev["id"] not in have_far:
+            return True
+    return False
 
 
 def update(db, events, cfg=None, priority_ids=None, dossiers=None, af_data=None):
-    """Aggiorna l'analisi per le partite imminenti (priorita' alle Core Leagues). Restituisce (intel_map, summaries, af_data)."""
+    """Aggiorna l'analisi per le partite fino a 72h (priorita' alle Core Leagues). Restituisce (intel_map, summaries, af_data)."""
     force = os.environ.get("AI_FORCE", "").lower() == "true"
     key = os.environ.get("GEMINI_API_KEY") or (cfg or {}).get("gemini_api_key", "")
     last_at = db.get_meta("intel_last", 0)
@@ -174,18 +181,22 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, af_data=None)
         return load(db), {}, af_data or {}
 
     now = datetime.utcnow()
-    fresh = {r["event_id"] for r in db.q("SELECT event_id FROM intel WHERE at > ?", (time.time() - 4 * 3600,))}
+    fresh_near = {r["event_id"] for r in db.q("SELECT event_id FROM intel WHERE at > ?", (time.time() - 4 * 3600,))}
+    fresh_far = {r["event_id"] for r in db.q("SELECT event_id FROM intel WHERE at > ?", (time.time() - 16 * 3600,))}
     prio = set(priority_ids or ())
     pool = []
     for ev in events:
         k = datetime.strptime(ev["kickoff"][:16], "%Y-%m-%dT%H:%M")
-        if not now + timedelta(minutes=20) < k < now + timedelta(hours=12) or ev["id"] in fresh:
+        if not now + timedelta(minutes=20) < k < now + timedelta(hours=72):
+            continue
+        is_near = k < now + timedelta(hours=14)
+        if ev["id"] in (fresh_near if is_near else fresh_far):
             continue
         is_core = ev.get("league_key") in CORE_LEAGUES
         books = len(set().union(*[set(b) for b in ev["odds"].get("1X2", {}).values()]) or [])
-        pool.append((is_core, (ev["id"] in prio), books, -k.timestamp(), ev))
-    pool.sort(key=lambda x: x[:4], reverse=True)
-    chosen = [p[4] for p in pool[:MAX_MATCHES]]
+        pool.append((is_core, (ev["id"] in prio), k < now + timedelta(hours=24), books, -k.timestamp(), ev))
+    pool.sort(key=lambda x: x[:5], reverse=True)
+    chosen = [p[5] for p in pool[:MAX_MATCHES]]
     if not chosen:
         db.set_meta("intel_last", time.time())
         return load(db), {}, af_data or {}

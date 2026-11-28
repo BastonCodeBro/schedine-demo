@@ -25,7 +25,7 @@ def main():
     os.makedirs(os.path.dirname(os.path.abspath(args.db)), exist_ok=True)
     cfg = {
         "mode": "real", "db_path": args.db, "start_bankroll": 1000,
-        "bot_horizon_hours": 8, "bot_min_minutes": 20, "horizon_hours": 8, "catalog_hours": 168,
+        "bot_horizon_hours": 72, "bot_min_minutes": 20, "horizon_hours": 72, "catalog_hours": 168,
         "gemini_model": os.environ.get("GEMINI_MODEL", ""),
         "decision_model": os.environ.get("DECISION_MODEL", "gemini-decision-1"),
         "odds_api": {"key": os.environ.get("ODDS_API_KEY", "")},
