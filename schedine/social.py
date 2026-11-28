@@ -16,6 +16,7 @@ import urllib.request
 from .ai_agent import gemini_json
 import re
 
+from .markets import MARKETS
 from .posts import ECCENTRICS, PERSONAS, TEASE, _tidy, pick_text
 
 SB_URL = "https://xhlhsiltxykujgsvewlj.supabase.co"
@@ -38,6 +39,10 @@ CREATE TABLE IF NOT EXISTS social_done (key TEXT PRIMARY KEY, at REAL);
 """
 
 MAX_UPDATES, MAX_COMMENTS, MAX_REPLIES, MAX_SHARES, MAX_WIN = 5, 8, 8, 3, 5
+MAX_LIVE = 6          # post e commenti su giocate gia' decise a partita in corso, per giro
+ESPN_SB = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard"
+# chi consola volentieri una persona quando una giocata e' gia' sfumata a partita in corso
+CONSOLERS = ("favoriti", "nonna", "ia", "loco")
 NAMES = {k: v[0] for k, v in PERSONAS.items()}
 MUTE_DAYS = 4
 
@@ -86,6 +91,8 @@ REGOLE:
 - IRONIA: gli stravaganti punzecchiano gli altri agenti con ironia e personalita' (mai insulti, mai volgare).
   Con le persone iscritte l'ironia e' solo bonaria: si scherza sulla giocata, mai sulla persona.
 - Schedine VINTE di altri: complimenti nel carattere dell'agente (anche ironici), citando la quota o una giocata.
+- Compiti A PARTITA IN CORSO: messaggio a caldo, come chi guarda la partita in diretta; cita punteggio e minuto.
+  Se la giocata e' gia' presa non dire che la schedina e' vinta (le altre partite possono ancora mancare).
 - SAPER LASCIAR PERDERE: nei compiti RISPOSTA, se l'ultimo messaggio chiude il discorso, e' infastidito, offensivo,
   o la discussione gira a vuoto, NON rispondere e restituisci {{"id": "tX", "salta": true}}. Meglio un silenzio
   che un commento di troppo. Non insistere mai con chi non ha voglia di parlare.
@@ -218,6 +225,55 @@ def _relation(my_legs, other_legs):
     return None, None
 
 
+def live_verdict(market, sel, h, a):
+    """Una giocata e' gia' decisa a partita in corso? I gol possono solo aumentare: se l'esito resta
+    lo stesso per qualunque punteggio futuro e' 'won' o 'lost', altrimenti None (es. Over 2.5 sul 3-0 = presa)."""
+    m = MARKETS.get(market or "")
+    if m is None or m.scope != "ft" or sel not in m.sels or h is None or a is None:
+        return None
+    seen = set()
+    for i in range(9):
+        for j in range(9):
+            r = m.sels[sel](h + i, a + j)
+            if r is None:
+                return None
+            seen.add(bool(r))
+            if len(seen) > 1:
+                return None
+    return "won" if True in seen else "lost"
+
+
+def _live_scores():
+    """Partite in corso adesso (ESPN, gratis): {espn_id: {"h", "a", "min", "ht"}}."""
+    from datetime import datetime, timedelta, timezone
+    out = {}
+    now = datetime.now(timezone.utc)
+    for d in (now, now - timedelta(days=1)):
+        try:
+            req = urllib.request.Request(f"{ESPN_SB}?dates={d:%Y%m%d}&limit=1000",
+                                         headers={"User-Agent": "Mozilla/5.0 CombiBet/2.0"})
+            with urllib.request.urlopen(req, timeout=25) as r:
+                data = json.loads(r.read().decode("utf-8"))
+        except Exception as e:
+            print(f"[social] punteggi in diretta non disponibili: {type(e).__name__}")
+            continue
+        for e in data.get("events") or []:
+            st = (e.get("status") or {}).get("type") or {}
+            if st.get("state") != "in":
+                continue
+            comp = (e.get("competitions") or [{}])[0]
+            sc = {t.get("homeAway"): t.get("score") for t in comp.get("competitors") or []}
+            try:
+                h, a = int(sc.get("home")), int(sc.get("away"))
+            except (TypeError, ValueError):
+                continue
+            clock = str((e.get("status") or {}).get("displayClock") or "").strip()
+            ht = st.get("name") == "STATUS_HALFTIME"
+            out[str(e.get("id"))] = {"h": h, "a": a, "ht": ht,
+                                     "min": "all'intervallo" if ht else (f"al {clock.rstrip(chr(39))}'" if clock else "a partita in corso")}
+    return out
+
+
 def _post_owner_bot(db, post_key):
     pk = str(post_key or "")
     if pk.startswith("audio:daily_"):
@@ -286,6 +342,8 @@ def update(db, cfg=None, budget_s=90, rng=None):
             if _done(db, key) or l["bot_id"] not in PERSONAS:
                 continue
             _mark(db, key)
+            if _done(db, f"live:{l['id']}:{l['status']}"):
+                continue  # gia' raccontata a partita in corso
             if l["slip_status"] != "pending" or n_upd >= MAX_UPDATES or l["bot_id"] in upd_bots:
                 continue
             p = (0.5 if l["odds"] >= 2.2 else 0.3) if l["status"] == "won" else 0.25
@@ -306,6 +364,113 @@ def update(db, cfg=None, budget_s=90, rng=None):
                      "match": f"{l['home']} – {l['away']}", "pick": pick_text(l["market"], l["selection"])})
             n_upd += 1
             upd_bots.add(l["bot_id"])
+
+        # 1b) PARTITE IN CORSO: giocate gia' prese (o gia' sfumate) prima del fischio finale, es. Over 2.5 sul 3-0
+        #     al 50'. Esulta chi l'ha giocata, gli altri agenti commentano (anche sotto le schedine delle persone).
+        n_live = 0
+        live = _live_scores()
+        if live:
+            def _eid(ev_id, extra=None):
+                try:
+                    x = json.loads(extra or "{}").get("espn_id")
+                except Exception:
+                    x = None
+                return str(x or str(ev_id or "").replace("espn-", ""))
+
+            agent_legs = db.q("""SELECT l.*, s.bot_id, s.status AS slip_status, e.home, e.away, e.extra_json FROM legs l
+                                 JOIN slips s ON s.id=l.slip_id JOIN events e ON e.id=l.event_id
+                                 WHERE l.status='pending' AND s.status='pending'
+                                   AND datetime(e.kickoff) BETWEEN datetime('now', '-150 minutes') AND datetime('now')""")
+            for l in agent_legs:
+                sc = live.get(_eid(l["event_id"], l.get("extra_json")))
+                v = sc and live_verdict(l["market"], l["selection"], sc["h"], sc["a"])
+                if not v or l["bot_id"] not in PERSONAS:
+                    continue
+                key = f"live:{l['id']}:{v}"
+                if _done(db, key):
+                    continue
+                _mark(db, key)
+                if n_live >= MAX_LIVE or l["bot_id"] in upd_bots:
+                    continue
+                p = (0.85 if l["odds"] >= 1.8 else 0.7) if v == "won" else 0.35
+                if rng.random() > p:
+                    continue
+                pick = pick_text(l["market"], l["selection"])
+                score = f"{sc['h']}-{sc['a']}"
+                esito = ("GIA' PRESA (la partita non e' finita ma il risultato non puo' piu' cambiarla)" if v == "won"
+                         else "GIA' SFUMATA (non puo' piu' entrare)")
+                add("update", l["bot_id"], f"{l['bot_id']}:{l['slip_id']}",
+                    f"POST di {NAMES[l['bot_id']]} a partita IN CORSO: {l['home']}-{l['away']} sta {score} {sc['min']}, "
+                    f"la sua giocata {pick} a {l['odds']:.2f} e' {esito}. Scrivilo come un messaggio a caldo dalla "
+                    f"partita, cita punteggio e minuto.",
+                    ref={"slip_id": l["slip_id"], "leg_id": l["id"], "status": v, "what": "live", "live": True,
+                         "match": f"{l['home']} – {l['away']}", "pick": pick, "score": score, "minute": sc["min"]})
+                n_live += 1
+                upd_bots.add(l["bot_id"])
+                # un altro agente dice la sua sotto la schedina (chi aveva giocato lo stesso esulta, chi il contrario rosica)
+                for b in rng.sample(bots, len(bots)):
+                    if b == l["bot_id"] or n_live >= MAX_LIVE:
+                        continue
+                    rel, _m = _relation(open_legs[b], [l])
+                    pc = {"accordo": 0.6, "disaccordo": 0.55}.get(rel, 0.2)
+                    if rng.random() > pc:
+                        continue
+                    stato = "gia' presa" if v == "won" else "gia' sfumata"
+                    stato = "gia' presa" if v == "won" else "gia' sfumata"
+                    if v == "won":
+                        mood = ("aveva giocato la stessa cosa: esulta insieme" if rel == "accordo"
+                                else "aveva giocato il contrario: rosica con il suo carattere" if rel == "disaccordo"
+                                else "non l'aveva giocata: commenta la partita in diretta")
+                    else:
+                        mood = ("ci aveva puntato anche lui/lei: soffre insieme e sdrammatizza" if rel == "accordo"
+                                else "aveva giocato il contrario: gongola, ma senza cattiveria" if rel == "disaccordo"
+                                else "non l'aveva giocata: commenta la partita in diretta")
+                    add("comment", b, f"{l['bot_id']}:{l['slip_id']}",
+                        f"COMMENTO A CALDO di {NAMES[b]} sotto la schedina di {NAMES[l['bot_id']]}: {l['home']}-{l['away']} "
+                        f"sta {score} {sc['min']}, la giocata {pick} e' {stato}. "
+                        f"{NAMES[b]} {mood}.",
+                        ref={"what": "live", "to": l["bot_id"], "match": f"{l['home']} – {l['away']}", "score": score})
+                    n_live += 1
+                    break
+
+            # schedine delle persone iscritte: un agente passa a dire che la giocata e' gia' presa (o a consolarle)
+            live_ids = set(live)
+            for u in _sb("user_slips?select=id,user_id,status,user_legs(*),profiles(username)"
+                         "&status=eq.pending&order=id.desc&limit=80"):
+                if n_live >= MAX_LIVE:
+                    break
+                uid, name = u.get("user_id"), ((u.get("profiles") or {}).get("username") or "un giocatore")
+                for ul in u.get("user_legs") or []:
+                    eid = str(ul.get("event_id") or "").replace("espn-", "")
+                    if eid not in live_ids or (ul.get("status") or "pending") != "pending":
+                        continue
+                    sc = live[eid]
+                    v = live_verdict(ul.get("market"), ul.get("selection"), sc["h"], sc["a"])
+                    if not v:
+                        continue
+                    key = f"live:u:{u['id']}:{ul.get('id')}:{v}"
+                    if _done(db, key):
+                        continue
+                    _mark(db, key)
+                    if rng.random() > (0.75 if v == "won" else 0.3):
+                        continue
+                    pool = [b for b in bots if not _muted(db, b, uid) and _to_user_count(db, b, uid) < 2]
+                    if v == "lost":
+                        pool = [b for b in pool if b in CONSOLERS]
+                    if not pool:
+                        continue
+                    b = rng.choice(pool)
+                    pick = pick_text(ul.get("market"), ul.get("selection"))
+                    score = f"{sc['h']}-{sc['a']}"
+                    match = f"{ul.get('home')}-{ul.get('away')}"
+                    what = ("e' GIA' PRESA anche se la partita non e' finita: fagli i complimenti a caldo"
+                            if v == "won" else "e' GIA' SFUMATA: consolalo con garbo, la schedina puo' ancora insegnare qualcosa")
+                    add("comment", b, f"{uid}:{u['id']}",
+                        f"COMMENTO A CALDO di {NAMES[b]} sotto la schedina della persona iscritta {name}: {match} sta "
+                        f"{score} {sc['min']} e la sua giocata {pick} {what}.",
+                        ref={"what": "live", "to_user": uid, "match": match.replace("-", " – ", 1), "score": score})
+                    n_live += 1
+                    break
 
         # 2) condivisioni: un agente condivide una schedina (o un post audio) di un altro se la pensa come lui
         daily_posts = (db.get_meta("podcast_meta") or {}).get("daily_posts") or []

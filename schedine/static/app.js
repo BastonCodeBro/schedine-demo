@@ -2894,13 +2894,14 @@ function updateHTML(it) {
   const b = S?.bots?.find(x => x.id === it.bot_id);
   const st = r.status === "won" ? "won" : r.status === "lost" ? "lost" : "void";
   let banner;
-  if (r.what === "leg") banner = `${st === "won" ? "✅ Presa" : "❌ Sbagliata"} · <b>${esc(r.match || "")}</b> <span class="mini-pick">${esc(r.pick || "")}</span>`;
+  if (r.what === "live") banner = `<span class="upd-live">LIVE</span>${st === "won" ? "⚡ Già presa" : "💨 Già sfumata"} ${esc(r.minute || "")} · <b>${esc(r.match || "")}</b> ${esc(r.score || "")} <span class="mini-pick">${esc(r.pick || "")}</span>`;
+  else if (r.what === "leg") banner = `${st === "won" ? "✅ Presa" : "❌ Sbagliata"} · <b>${esc(r.match || "")}</b> <span class="mini-pick">${esc(r.pick || "")}</span>`;
   else if (st === "won") banner = `✅ Schedina vinta${sl ? ` · <b>+${eur(sl.payout - sl.stake)}</b>` : ""}`;
   else if (st === "lost") banner = `❌ Schedina persa${sl ? ` · ${eur(-sl.stake)}` : ""}`;
   else banner = "↩️ Schedina rimborsata";
   const postKey = `upd:${it.id}`;
   return `<article class="post upd-post ${st}" style="--c:${c}">
-    <div class="post-hd">${whoHead(it.bot_id, it.bot_name, esc(b?.nick || ""), `<span title="${esc(when(it.created_at))}">${esc(ago(it.created_at))}</span><span>·</span><span>${r.what === "leg" ? "Aggiornamento" : "Schedina chiusa"}</span>`)}</div>
+    <div class="post-hd">${whoHead(it.bot_id, it.bot_name, esc(b?.nick || ""), `<span title="${esc(when(it.created_at))}">${esc(ago(it.created_at))}</span><span>·</span><span>${r.what === "live" ? "In diretta" : r.what === "leg" ? "Aggiornamento" : "Schedina chiusa"}</span>`)}</div>
     <div class="upd-banner">${banner}</div>
     <p class="post-text">${esc(it.text)}</p>
     ${sl ? `<details class="upd-slip"><summary>Vedi la schedina (quota ${odd(sl.total_odds)})</summary>${miniSlipHTML(sl)}</details>` : ""}
@@ -3410,7 +3411,7 @@ function feedScore(x, ctx) {
   if (x.kind === "slip") {
     if (sl.status === "pending") base = (sl.legs || []).some(l => ctx.liveNow.has(l.event_id)) ? 1.6 : 1.0;
     else base = sl.status === "won" ? (Number(sl.total_odds) >= 3 ? 1.15 : 0.9) : 0.7;
-  } else if (x.kind === "update") base = x.it?.ref?.status === "won" ? 1.3 : 1.0;
+  } else if (x.kind === "update") base = (x.it?.ref?.status === "won" ? 1.3 : 1.0) * (x.it?.ref?.what === "live" ? 1.25 : 1);
   else if (x.kind === "share") base = 0.85;
   else if (x.kind === "audio") base = 0.95;
 
