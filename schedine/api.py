@@ -1,10 +1,47 @@
 """Dati per la dashboard: usati dal server locale e dall'esportazione statica (cloud)."""
 import json
+import re
 import time
+import unicodedata
 
 from . import learning
 from .dossier import CORE_LEAGUES
 from .markets import EST_BOOK, market_label
+
+
+def _norm_team(name):
+    s = unicodedata.normalize("NFD", str(name or ""))
+    s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
+    return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
+
+
+def _logo_from_extra(ex, side):
+    url = (ex or {}).get(f"{side}_logo") or ""
+    if url:
+        return url
+    tid = (ex or {}).get(f"{side}_id")
+    return f"https://a.espncdn.com/i/teamlogos/soccer/500/{tid}.png" if tid else ""
+
+
+def _team_logos_map(db):
+    explicit, fallback = {}, {}
+    for r in db.q("SELECT home, away, extra_json FROM events WHERE extra_json IS NOT NULL AND extra_json != ''"):
+        ex = json.loads(r.get("extra_json") or "null") or {}
+        for side in ("home", "away"):
+            key = _norm_team(r.get(side))
+            if not key:
+                continue
+            url = ex.get(f"{side}_logo") or ""
+            if url and key not in explicit:
+                explicit[key] = url
+            elif not url and ex.get(f"{side}_id") and key not in fallback:
+                fallback[key] = f"https://a.espncdn.com/i/teamlogos/soccer/500/{ex[f'{side}_id']}.png"
+    fallback.update(explicit)
+    return fallback
+
+
+def _resolve_logo(ex, side, team_name, logos_map):
+    return _logo_from_extra(ex, side) or logos_map.get(_norm_team(team_name), "")
 
 
 def state(engine):
@@ -81,6 +118,7 @@ def slips(engine, bot="", status="", limit=40):
            + " ORDER BY s.id DESC LIMIT ?")
     rows = db.q(sql, args + [int(limit)])
     if rows:
+        logos_map = _team_logos_map(db)
         id_list = [r["id"] for r in rows]
         marks = ",".join("?" * len(id_list))
         dos_join = "LEFT JOIN dossiers d ON d.event_id=l.event_id" if _has(db, "dossiers") else ""
@@ -97,8 +135,8 @@ def slips(engine, bot="", status="", limit=40):
             l["score"] = json.loads(l.pop("score_json") or "null")
             ex = json.loads(l.pop("extra_json") or "null") or {}
             l["espn_id"] = ex.get("espn_id") or (l["event_id"].replace("espn-", "") if str(l.get("event_id", "")).startswith("espn-") else "")
-            l["home_logo"] = ex.get("home_logo", "")
-            l["away_logo"] = ex.get("away_logo", "")
+            l["home_logo"] = _resolve_logo(ex, "home", l.get("home"), logos_map)
+            l["away_logo"] = _resolve_logo(ex, "away", l.get("away"), logos_map)
             l["clv"] = round((l["odds"] * l["close_prob"] - 1) * 100, 1) if l.get("close_prob") else None
             it = json.loads(l.pop("intel") or "null")
             dos = json.loads(l.pop("dossier", None) or "null") or {}
@@ -196,6 +234,7 @@ def intel_feed(engine, limit=40):
             WHERE e.status='open'""")
     if not rows:
         return []
+    logos_map = _team_logos_map(db)
     marks = ",".join("?" * len(rows))
     bets_rows = db.q(
         f"""SELECT l.event_id, s.bot_id, b.name AS bot_name, l.market, l.selection, l.odds
@@ -229,8 +268,8 @@ def intel_feed(engine, limit=40):
             "_score": score,
             "event_id": r["event_id"],
             "espn_id": ex.get("espn_id") or dos.get("espn_id") or r["event_id"].replace("espn-", ""),
-            "home_logo": ex.get("home_logo", ""),
-            "away_logo": ex.get("away_logo", ""),
+            "home_logo": _resolve_logo(ex, "home", r["home"], logos_map),
+            "away_logo": _resolve_logo(ex, "away", r["away"], logos_map),
             "home": r["home"], "away": r["away"],
             "league": r["league"], "country": r["country"], "kickoff": r["kickoff"],
             "analyzed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(r["at"])),
@@ -281,6 +320,7 @@ def events_catalog(engine):
     cutoff = (datetime.utcnow() + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M")
     events = [ev for ev in db.open_events() if (ev.get("kickoff") or "")[:16] > cutoff and "1X2" in (ev.get("odds") or {})]
     events.sort(key=lambda ev: ((ev.get("kickoff") or "")[:10], 0 if ev.get("league_key") in TOP_LEAGUES else 1, ev.get("kickoff") or ""))
+    logos_map = _team_logos_map(db)
     out = []
     for ev in events:
         mkts = {}
@@ -304,8 +344,8 @@ def events_catalog(engine):
         out.append({
             "id": ev["id"],
             "espn_id": ex.get("espn_id") or dos.get("espn_id") or ev["id"].replace("espn-", ""),
-            "home_logo": ex.get("home_logo", ""),
-            "away_logo": ex.get("away_logo", ""),
+            "home_logo": _resolve_logo(ex, "home", ev["home"], logos_map),
+            "away_logo": _resolve_logo(ex, "away", ev["away"], logos_map),
             "league_key": ev.get("league_key", ""),
             "league": ev["league"], "country": ev.get("country", ""),
             "home": ev["home"], "away": ev["away"], "kickoff": ev["kickoff"],
@@ -332,6 +372,7 @@ def dossiers_map(engine):
     all_ids = set(intel_rows) | set(dos_rows) | set(dec_rows)
     if not all_ids:
         return {}
+    logos_map = _team_logos_map(db)
     marks = ",".join("?" * len(all_ids))
     ev_rows = {r["id"]: r for r in db.q(f"SELECT id, home, away, league, country, kickoff, status, extra_json FROM events WHERE id IN ({marks})", list(all_ids))}
     bets_by_ev = {}
@@ -355,8 +396,8 @@ def dossiers_map(engine):
         out[eid] = {
             **dos,
             "event_id": eid,
-            "home_logo": ex.get("home_logo", ""),
-            "away_logo": ex.get("away_logo", ""),
+            "home_logo": _resolve_logo(ex, "home", ev["home"], logos_map),
+            "away_logo": _resolve_logo(ex, "away", ev["away"], logos_map),
             "home": ev["home"], "away": ev["away"],
             "league": ev["league"], "country": ev["country"],
             "kickoff": ev["kickoff"], "status": ev["status"],

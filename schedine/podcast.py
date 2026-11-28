@@ -418,7 +418,7 @@ def update(db, cfg=None):
 def _pick_daily_menu(db):
     now_iso = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
     rows = db.q(
-        """SELECT e.id, e.home, e.away, e.league, e.kickoff, eo.odds_json,
+        """SELECT e.id, e.home, e.away, e.league, e.kickoff, e.extra_json, eo.odds_json,
                   i.data AS intel, d.data AS dos
            FROM events e
            JOIN event_odds eo ON eo.event_id=e.id
@@ -435,8 +435,12 @@ def _pick_daily_menu(db):
         odds = json.loads(r["odds_json"] or "{}")
         if not odds:
             continue
+        ex = json.loads(r.get("extra_json") or "null") or {}
+        h_logo = ex.get("home_logo") or (f"https://a.espncdn.com/i/teamlogos/soccer/500/{ex['home_id']}.png" if ex.get("home_id") else "")
+        a_logo = ex.get("away_logo") or (f"https://a.espncdn.com/i/teamlogos/soccer/500/{ex['away_id']}.png" if ex.get("away_id") else "")
         ev_map[r["id"]] = {
             "id": r["id"], "home": r["home"], "away": r["away"],
+            "home_logo": h_logo, "away_logo": a_logo,
             "league": r["league"], "kickoff": r["kickoff"], "odds": odds,
         }
         opts = []
@@ -535,6 +539,8 @@ def _generate_daily_audio_posts(db, cfg, key, today_utc):
                 "event_id": eid,
                 "home": ev["home"],
                 "away": ev["away"],
+                "home_logo": ev.get("home_logo", ""),
+                "away_logo": ev.get("away_logo", ""),
                 "league": ev["league"],
                 "kickoff": ev["kickoff"],
                 "market": mkt,

@@ -140,6 +140,24 @@ def _relation(my_legs, other_legs):
     return None, None
 
 
+def _post_owner_bot(db, post_key):
+    pk = str(post_key or "")
+    if pk.startswith("audio:daily_"):
+        bid = pk[len("audio:daily_"):].split("_", 1)[0]
+        return bid if bid in PERSONAS else None
+    if pk.startswith("podcast:"):
+        return "ia"
+    if pk.startswith("upd:"):
+        try:
+            sid = int(pk[4:])
+        except ValueError:
+            return None
+        row = db.one("SELECT bot_id FROM social WHERE id=?", (sid,))
+        return row["bot_id"] if row and row["bot_id"] in PERSONAS else None
+    owner = pk.split(":")[0]
+    return owner if owner in PERSONAS else None
+
+
 def update(db, cfg=None, budget_s=90, rng=None):
     """Un giro di vita social: decide chi scrive cosa, fa scrivere i testi a Gemini e li salva."""
     ensure_tables(db)
@@ -211,7 +229,8 @@ def update(db, cfg=None, budget_s=90, rng=None):
             n_upd += 1
             upd_bots.add(l["bot_id"])
 
-        # 2) condivisioni: un agente condivide una schedina nuova di un altro se la pensa come lui
+        # 2) condivisioni: un agente condivide una schedina (o un post audio) di un altro se la pensa come lui
+        daily_posts = (db.get_meta("podcast_meta") or {}).get("daily_posts") or []
         n_sh = 0
         for s in db.q("""SELECT s.*, p.post FROM slips s LEFT JOIN slip_posts p ON p.slip_id=s.id
                          WHERE datetime(s.created_at) >= datetime('now', '-8 hours') ORDER BY s.id DESC"""):
@@ -231,8 +250,30 @@ def update(db, cfg=None, budget_s=90, rng=None):
                         ref={"slip_id": s["id"], "author": s["bot_id"], "relation": rel, "match": match})
                     n_sh += 1
                     break
+        for p_aud in daily_posts:
+            pid, pbot = p_aud.get("id"), p_aud.get("bot_id")
+            if not pid or pbot not in PERSONAS:
+                continue
+            key = f"share-check:audio:{pid}"
+            if _done(db, key):
+                continue
+            _mark(db, key)
+            p_legs = [{"event_id": pk.get("event_id"), "market": pk.get("market"), "selection": pk.get("selection"),
+                       "odds": float(pk.get("odds") or 0), "home": pk.get("home"), "away": pk.get("away")}
+                      for pk in (p_aud.get("picks") or [])]
+            for b in rng.sample(bots, len(bots)):
+                if b == pbot or n_sh >= MAX_SHARES:
+                    continue
+                rel, match = _relation(open_legs[b], p_legs)
+                if rel == "accordo" and rng.random() < 0.45:
+                    add("share", b, f"audio:{pid}",
+                        f"CONDIVISIONE: {NAMES[b]} condivide il consiglio audio di {NAMES[pbot]} perche' su {match} "
+                        f"la pensa come lui/lei. Consigli: {_slip_line(p_legs)}",
+                        ref={"audio_id": pid, "author": pbot, "relation": rel, "match": match})
+                    n_sh += 1
+                    break
 
-        # 3) commenti degli agenti ai post nuovi (degli altri agenti e delle persone)
+        # 3) commenti degli agenti ai post nuovi (degli altri agenti, dei post audio e delle persone)
         n_cm = 0
         targets = []
         for s in db.q("""SELECT s.*, p.post FROM slips s LEFT JOIN slip_posts p ON p.slip_id=s.id
@@ -241,6 +282,16 @@ def update(db, cfg=None, budget_s=90, rng=None):
                 targets.append({"post_key": f"{s['bot_id']}:{s['id']}", "author": s["bot_id"],
                                 "author_name": NAMES[s["bot_id"]], "legs": _legs(db, s["id"]),
                                 "text": s.get("post") or "", "human": False})
+        for p_aud in daily_posts:
+            pid, pbot = p_aud.get("id"), p_aud.get("bot_id")
+            if not pid or pbot not in PERSONAS:
+                continue
+            p_legs = [{"event_id": pk.get("event_id"), "market": pk.get("market"), "selection": pk.get("selection"),
+                       "odds": float(pk.get("odds") or 0), "home": pk.get("home"), "away": pk.get("away")}
+                      for pk in (p_aud.get("picks") or [])]
+            targets.append({"post_key": f"audio:{pid}", "author": pbot, "author_name": NAMES[pbot],
+                            "legs": p_legs, "text": f"{p_aud.get('title') or ''} — {p_aud.get('transcript') or ''}",
+                            "human": False})
         for u in _sb("user_slips?select=id,user_id,note,created_at,total_odds,user_legs(*),profiles(username)"
                      "&order=id.desc&limit=15"):
             if (time.time() - _ts(u.get("created_at"))) > 24 * 3600:
@@ -283,7 +334,7 @@ def update(db, cfg=None, budget_s=90, rng=None):
             key = f"reply:a:{c['id']}"
             if _done(db, key) or n_rp >= MAX_REPLIES:
                 continue
-            owner = c["post_key"].split(":")[0]
+            owner = _post_owner_bot(db, c["post_key"])
             target_bot = None
             if c["parent_ref"] and c["parent_ref"].startswith("a:"):
                 par = db.one("SELECT bot_id FROM social WHERE id=?", (int(c["parent_ref"][2:]),))
@@ -291,7 +342,7 @@ def update(db, cfg=None, budget_s=90, rng=None):
                                  (c["post_key"],)))
                 if par and par["bot_id"] != c["bot_id"] and depth < 3:
                     target_bot = par["bot_id"]  # chi era stato chiamato in causa ribatte (al massimo 3 scambi)
-            elif owner in PERSONAS and owner != c["bot_id"]:
+            elif owner and owner != c["bot_id"]:
                 target_bot = owner
             _mark(db, key)
             if not target_bot or rng.random() > (0.6 if c["parent_ref"] is None else 0.35):
@@ -312,9 +363,7 @@ def update(db, cfg=None, budget_s=90, rng=None):
                 par = db.one("SELECT bot_id FROM social WHERE id=?", (int(pr[2:]),))
                 target_bot = par and par["bot_id"]
             else:
-                owner = str(uc.get("post_key") or "").split(":")[0]
-                if owner in PERSONAS:
-                    target_bot = owner
+                target_bot = _post_owner_bot(db, uc.get("post_key"))
             _mark(db, key)
             if not target_bot or rng.random() > 0.85:
                 continue

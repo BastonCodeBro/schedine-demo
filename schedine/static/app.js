@@ -264,12 +264,91 @@ const SOFIA_CHAT = [];
 const SOFIA_TTS_CACHE = new Map();
 let sofiaChatAudio = null, sofiaChatBtn = null;
 
-const teamCrest = (url, cls = "") => {
+const EVENT_LOGOS = new Map();
+const TEAM_LOGOS = new Map();
+const BROKEN_CRESTS = new Set();
+const CREST_COLORS = ["#1d4ed8", "#047857", "#b91c1c", "#6d28d9", "#c2410c", "#0e7490", "#be185d", "#374151", "#15803d", "#4338ca", "#b45309", "#0f766e"];
+const CREST_STOP = new Set(["fc", "cf", "ac", "sc", "as", "us", "ss", "ssc", "cd", "afc", "sv", "vfb", "vfl", "1", "club", "calcio", "real", "sporting"]);
+
+const normTeam = s => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+const isLogoUrl = u => /^https:\/\/[^\s"'<>]+$/i.test(String(u || "")) && !BROKEN_CRESTS.has(String(u));
+
+function regLogoPair(eid, home, away, hLogo, aLogo) {
+  const hl = isLogoUrl(hLogo) ? String(hLogo) : "";
+  const al = isLogoUrl(aLogo) ? String(aLogo) : "";
+  if (eid && (hl || al)) {
+    const cur = EVENT_LOGOS.get(eid) || {};
+    EVENT_LOGOS.set(eid, { home: hl || cur.home || "", away: al || cur.away || "" });
+  }
+  const hk = normTeam(home), ak = normTeam(away);
+  if (hk && hl && !TEAM_LOGOS.has(hk)) TEAM_LOGOS.set(hk, hl);
+  if (ak && al && !TEAM_LOGOS.has(ak)) TEAM_LOGOS.set(ak, al);
+}
+
+function indexTeamLogos() {
+  for (const ev of (CATALOG?.events || [])) regLogoPair(ev.id, ev.home, ev.away, ev.home_logo, ev.away_logo);
+  for (const r of (INTEL || [])) regLogoPair(r.event_id, r.home, r.away, r.home_logo, r.away_logo);
+  for (const [eid, d] of Object.entries(DOSSIERS || {})) regLogoPair(eid, d?.home, d?.away, d?.home_logo, d?.away_logo);
+  for (const m of (LIVE_MATCHES || [])) regLogoPair(m.id, m.home, m.away, m.homeLogo, m.awayLogo);
+  for (const s of [...(ALLSLIPS || []), ...(USER_SLIPS || [])]) {
+    for (const l of (s.legs || [])) regLogoPair(l.event_id, l.home, l.away, l.home_logo, l.away_logo);
+  }
+  for (const p of (PODCAST?.daily_posts || [])) {
+    for (const pk of (p.picks || [])) regLogoPair(pk.event_id, pk.home, pk.away, pk.home_logo, pk.away_logo);
+  }
+}
+
+function resolveLogo(url, eventId, side, teamName) {
+  if (isLogoUrl(url)) return String(url);
+  const ev = eventId ? EVENT_LOGOS.get(eventId) : null;
+  if (ev?.[side] && !BROKEN_CRESTS.has(ev[side])) return ev[side];
+  const lv = eventId ? LIVE_BY_ID[eventId] : null;
+  const lvU = lv?.[side === "home" ? "homeLogo" : "awayLogo"];
+  if (isLogoUrl(lvU)) return String(lvU);
+  const tn = normTeam(teamName);
+  const byName = tn ? TEAM_LOGOS.get(tn) : "";
+  return isLogoUrl(byName) ? byName : "";
+}
+
+function teamMonogram(name) {
+  const words = normTeam(name).split(" ").filter(Boolean);
+  const clean = words.filter(w => !CREST_STOP.has(w) && !/^\d+$/.test(w));
+  const use = clean.length ? clean : words;
+  if (!use.length) return "⚽";
+  if (use.length >= 2) return (use[0][0] + use[1][0]).toUpperCase();
+  return use[0].slice(0, 2).toUpperCase();
+}
+
+function fallbackCrestSVG(name, cls = "") {
+  const key = normTeam(name) || "team";
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) { h ^= key.charCodeAt(i); h = Math.imul(h, 16777619); }
+  const bg = CREST_COLORS[(h >>> 0) % CREST_COLORS.length];
+  const mono = teamMonogram(name);
+  return `<svg class="crest crest-svg ${cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1.8L4 4.8v6.1c0 5.1 3.4 9.5 8 11.1 4.6-1.6 8-6 8-11.1V4.8l-8-3z" fill="${bg}" stroke="rgba(255,255,255,.45)" stroke-width="1.2"/><text x="12" y="14.2" text-anchor="middle" fill="#fff" font-size="${mono.length > 1 ? "8.2" : "10"}" font-weight="800" font-family="system-ui,sans-serif">${esc(mono)}</text></svg>`;
+}
+
+const teamCrest = (url, cls = "", name = "") => {
   const u = String(url || "");
-  return /^https:\/\/[^\s"'<>]+$/i.test(u)
-    ? `<img class="crest ${cls}" src="${esc(u)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
-    : "";
+  return isLogoUrl(u)
+    ? `<img class="crest ${cls}" src="${esc(u)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-crest-name="${esc(name || "")}" data-crest-cls="${esc(cls || "")}">`
+    : fallbackCrestSVG(name, cls);
 };
+
+const legCrest = (obj, side, cls = "") => {
+  const name = obj?.[side] || "";
+  const url = resolveLogo(obj?.[side + "_logo"] || obj?.[side + "Logo"], obj?.event_id || obj?.id, side, name);
+  return teamCrest(url, cls, name);
+};
+
+document.addEventListener("error", e => {
+  const img = e.target;
+  if (!img || img.tagName !== "IMG" || !img.classList?.contains("crest")) return;
+  if (img.src) BROKEN_CRESTS.add(img.src);
+  const tmp = document.createElement("span");
+  tmp.innerHTML = fallbackCrestSVG(img.dataset.crestName || "", img.dataset.crestCls || "");
+  if (tmp.firstElementChild) img.replaceWith(tmp.firstElementChild);
+}, true);
 const weatherPill = (w, always = false) => {
   if (!w || (!always && !w.adverse && (w.rain_mm || 0) < 0.4 && (w.wind_kmh || 0) < 25)) return "";
   return `<span class="weather-pill ${w.adverse ? "adv" : ""}" title="${esc(w.city || "Stadio")}">${esc(w.icon || "🌦️")} ${esc(w.label || "")}${w.temp_c != null ? ` · ${esc(w.temp_c)}°C` : ""}${w.wind_kmh >= 25 ? ` · ${esc(w.wind_kmh)} km/h` : ""}</span>`;
@@ -481,6 +560,7 @@ async function toggleReaction(slipKey, emoji) {
   REACTIONS[slipKey] = REACTIONS[slipKey] || {};
   REACTIONS[slipKey][emoji] = Math.max(0, (REACTIONS[slipKey][emoji] || 0) + (had ? -1 : 1));
   loadFeed();
+  if (slipKey === podcastPostKey()) renderPodcast();
   try {
     if (had) {
       await fetch(`${SB_URL}/rest/v1/slip_reactions?slip_key=eq.${encodeURIComponent(slipKey)}&user_id=eq.${encodeURIComponent(ME.id)}&emoji=eq.${encodeURIComponent(emoji)}`,
@@ -538,11 +618,36 @@ function renderReloadNotice() {
     <button type="button" class="btn primary sm" id="claimReloadBtn">♻️ Ricarica +250 € gratis</button>`;
   $("claimReloadBtn").onclick = () => claimReload($("claimReloadBtn"));
 }
+function podcastPostKey() {
+  return `podcast:${String(PODCAST?.created_at || PODCAST?.daily_date || "latest").slice(0, 10)}`;
+}
+function reactBarHTML(key) {
+  const rMap = REACTIONS[key] || {};
+  return `<div class="reactions">${[["fire", "🔥"], ["clap", "👏"], ["clown", "🤡"]].map(([em, ic]) => {
+    const cnt = rMap[em] || 0, on = MY_REACTIONS.has(`${key}|${em}`);
+    return `<button type="button" class="react-btn ${on ? "on" : ""}" data-react-key="${esc(key)}" data-emoji="${em}">${ic}${cnt ? ` <span>${cnt}</span>` : ""}</button>`;
+  }).join("")}</div>`;
+}
 function renderPodcast() {
   const box = $("podcastBox");
   if (!box) return;
   if (!PODCAST || !PODCAST.audio_url) { box.hidden = true; return; }
   box.hidden = false;
+  const podKey = podcastPostKey();
+  const curAud = $("podAudio");
+  const sameAudio = curAud && curAud.getAttribute("src") === PODCAST.audio_url;
+  if (sameAudio && (!curAud.paused || socialBusy())) {
+    const rEl = box.querySelector(".reactions");
+    if (rEl) {
+      const tmpR = document.createElement("div");
+      tmpR.innerHTML = reactBarHTML(podKey);
+      rEl.replaceWith(tmpR.firstElementChild);
+      wireDossierButtons(box);
+    }
+    const socEl = box.querySelector(".soc");
+    if (socEl && socEl.dataset.soc === podKey && !socialBusy()) rerenderSocial(podKey);
+    return;
+  }
   const fmtT = s => {
     if (!isFinite(s)) return "0:00";
     const m = Math.floor(s / 60), sec = Math.floor(s % 60);
@@ -568,7 +673,10 @@ function renderPodcast() {
       <span id="podDur">—</span>
     </div>
     <audio id="podAudio" preload="none" src="${esc(PODCAST.audio_url)}"></audio>
-    ${turnsHtml}`;
+    ${turnsHtml}
+    <div class="post-ft" style="margin-top:4px">${reactBarHTML(podKey)}</div>
+    ${socialBlock(podKey)}`;
+  wireDossierButtons(box);
   const aud = $("podAudio"), playBtn = $("podPlayBtn"), fill = $("podFill"), cur = $("podCur"), dur = $("podDur"), spdBtn = $("podSpeedBtn");
   const speeds = [1, 1.25, 1.5];
   let spIdx = 0;
@@ -1148,7 +1256,7 @@ function storyLegRow(l, type) {
     mark = r === true ? `<i class="sl-mk ok">✓</i>` : r === false ? `<i class="sl-mk ko">✗</i>` : "";
   }
   return `<div class="sl-leg">
-      <div class="sl-m"><b>${esc(l.home)} – ${esc(l.away)}</b>${sc ? `<span class="sl-sc">${sc}</span>` : ""}<span class="sl-when">${esc(l.league || "")}</span></div>
+      <div class="sl-m"><b>${legCrest(l, "home", "xs")}${esc(l.home)} – ${legCrest(l, "away", "xs")}${esc(l.away)}</b>${sc ? `<span class="sl-sc">${sc}</span>` : ""}<span class="sl-when">${esc(l.league || "")}</span></div>
       ${mark}<span class="sl-pick">${esc(pickText(l))}</span><span class="sl-odd">${odd(l.odds)}</span>
     </div>`;
 }
@@ -1375,7 +1483,7 @@ function renderRadar() {
     const rk = (r.rank_home?.rank && r.rank_away?.rank) ? ` · ${r.rank_home.rank}ª contro ${r.rank_away.rank}ª in classifica` : "";
     return `<article class="rcard" data-open-dos="${esc(r.event_id)}" data-espn="${esc(r.espn_id || "")}">
       <div class="rmeta"><span>${esc(r.country)} · ${esc(r.league)} · ${esc(when(r.kickoff))}${rk}</span>${phaseBadge(r.kickoff, "pending", r.event_id)}${wPill}</div>
-      <div class="rmatch"><span>${teamCrest(r.home_logo)}${esc(r.home)} – ${teamCrest(r.away_logo)}${esc(r.away)}</span><span class="dos-btn">${IC_DOC}Apri</span></div>
+      <div class="rmatch"><span>${legCrest(r, "home")}${esc(r.home)} – ${legCrest(r, "away")}${esc(r.away)}</span><span class="dos-btn">${IC_DOC}Apri</span></div>
       ${(r.home_form || r.away_form) ? `<div style="display:flex;gap:8px;align-items:center;font-size:11.5px;color:var(--muted)"><span style="flex:none">Ultime partite</span><span style="margin-left:auto;display:grid;gap:3px;justify-items:end"><span>${esc(r.home)} ${formBoxes(r.home_form)}</span><span>${esc(r.away)} ${formBoxes(r.away_form)}</span></span></div>` : ""}
       ${imps.length ? `<div class="rimp">${imps.join("")}</div>` : ""}
       ${plainText(r.sintesi) ? `<div class="rsint">${esc(plainText(r.sintesi))}</div>` : ""}
@@ -1506,7 +1614,7 @@ function renderHot() {
     const n = g.bots.size;
     return `<button type="button" class="hot-row" data-ev="${esc(g.l.event_id)}" data-espn="${esc(g.l.espn_id || "")}">
       <span class="stack">${[...g.bots.entries()].slice(0, 4).map(([id, nm]) => avatarHTML(id, nm, col(id))).join("")}</span>
-      <span class="hm"><b>${esc(g.l.home)} – ${esc(g.l.away)}</b><span>${n === 1 ? "1 agente" : `${n} agenti`} · più giocata: ${esc(top[0])} · ${esc(when(g.l.kickoff))}</span></span>
+      <span class="hm"><b>${legCrest(g.l, "home", "xs")}${esc(g.l.home)} – ${legCrest(g.l, "away", "xs")}${esc(g.l.away)}</b><span>${n === 1 ? "1 agente" : `${n} agenti`} · più giocata: ${esc(top[0])} · ${esc(when(g.l.kickoff))}</span></span>
     </button>`;
   }).join("");
   $("hotList").querySelectorAll(".hot-row").forEach(b => b.onclick = () => openMatchModal(b.dataset.ev, b.dataset.espn));
@@ -1665,6 +1773,7 @@ async function fetchLiveScoreboard(manual = false) {
       if ($("liveDotM")) $("liveDotM").hidden = liveCount === 0;
     }
     LIVE_MATCHES = list;
+    indexTeamLogos();
     const st = $("liveStamp");
     if (st) st.textContent = `Aggiornato alle ${new Date().toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit", second: "2-digit" })} · si aggiorna da solo ogni 30 secondi`;
     if (activeView === "live" || manual) renderLive();
@@ -1812,8 +1921,8 @@ function liveRowHTML(m, betsMap, now) {
     <button type="button" class="star-btn ${fav ? "on" : ""}" data-fav="${esc(m.id)}" aria-label="${fav ? "Togli dai preferiti" : "Aggiungi ai preferiti"}" aria-pressed="${fav}">${fav ? "★" : "☆"}</button>
     <div class="m-time ${timeCls}">${timeTxt}</div>
     <div class="m-teams">
-      <div class="m-team ${hw ? "win" : ""}">${teamCrest(m.homeLogo)}<span class="tn">${esc(m.home)}</span>${m.redH ? `<span class="red-card" title="Espulsione"></span>` : ""}</div>
-      <div class="m-team ${aw ? "win" : ""}">${teamCrest(m.awayLogo)}<span class="tn">${esc(m.away)}</span>${m.redA ? `<span class="red-card" title="Espulsione"></span>` : ""}</div>
+      <div class="m-team ${hw ? "win" : ""}">${teamCrest(resolveLogo(m.homeLogo, m.id, "home", m.home), "", m.home)}<span class="tn">${esc(m.home)}</span>${m.redH ? `<span class="red-card" title="Espulsione"></span>` : ""}</div>
+      <div class="m-team ${aw ? "win" : ""}">${teamCrest(resolveLogo(m.awayLogo, m.id, "away", m.away), "", m.away)}<span class="tn">${esc(m.away)}</span>${m.redA ? `<span class="red-card" title="Espulsione"></span>` : ""}</div>
     </div>
     <div class="m-score ${isIn ? "in" : ""}"><span class="${hw ? "w" : ""}">${sc(m.h)}</span><span class="${aw ? "w" : ""}">${sc(m.a)}</span></div>
     <div class="m-side">${faces ? `<span class="lv-faces">${faces}</span>` : ""}${hasDos ? `<span class="lv-doc" title="Analisi e notizie disponibili">${IC_DOC}</span>` : ""}</div>
@@ -1933,19 +2042,19 @@ function renderMatchModal() {
   const aScore = lv.a ?? (ac?.score !== undefined && ac.score !== "" ? ac.score : null);
   const minTxt = isIn ? (lv.phase === "ht" ? "Intervallo" : `${String(lv.minute || st.shortDetail || "").replace(/'+$/, "")}'`) : isPost ? (lv.minute || "Finale") : when(kickoff);
 
-  const homeLogo = dos.home_logo || lv.homeLogo || hc?.team?.logo || "";
-  const awayLogo = dos.away_logo || lv.awayLogo || ac?.team?.logo || "";
+  const homeLogo = resolveLogo(dos.home_logo || lv.homeLogo || hc?.team?.logo, eventId, "home", home);
+  const awayLogo = resolveLogo(dos.away_logo || lv.awayLogo || ac?.team?.logo, eventId, "away", away);
   const wBadge = weatherPill(dos.weather, true);
 
   $("mmHead").innerHTML = `
     <div class="mm-meta">${lv.cc ? flagHTML(lv.cc) : ""}<span>${esc(dos.country || lv.country || "")}${league ? " · " + esc(league) : ""}</span>${isIn || isPost ? `<span>· ${esc(when(kickoff))}</span>` : ""}${wBadge}</div>
     <div class="mm-scoreboard">
-      <div class="mm-team"><span class="mm-team-in">${teamCrest(homeLogo, "lg")}<span>${esc(home)}</span></span></div>
+      <div class="mm-team"><span class="mm-team-in">${teamCrest(homeLogo, "lg", home)}<span>${esc(home)}</span></span></div>
       <div class="mm-mid">
         <div class="big ${isIn ? "in" : ""}">${hScore != null && aScore != null && (isIn || isPost) ? `${esc(hScore)} – ${esc(aScore)}` : "–"}</div>
         <div class="sub ${isIn ? "in" : ""}">${esc(minTxt)}</div>
       </div>
-      <div class="mm-team r"><span class="mm-team-in">${teamCrest(awayLogo, "lg")}<span>${esc(away)}</span></span></div>
+      <div class="mm-team r"><span class="mm-team-in">${teamCrest(awayLogo, "lg", away)}<span>${esc(away)}</span></span></div>
     </div>
     <div class="mm-tabs" id="mmTabs" role="tablist">
       <button type="button" role="tab" data-mt="dossier" aria-selected="${tab === "dossier"}" class="${tab === "dossier" ? "on" : ""}">Analisi</button>
@@ -2180,7 +2289,7 @@ function renderEvents() {
           <div class="match-meta"><span>${esc(ev.country)} · ${esc(ev.league)} · ${esc(when(ev.kickoff))}${rk}</span>${wBadge}${cnsPill}
             ${(ev.has_dossier || ev.has_intel) ? `<button type="button" class="dos-btn" data-dos="${esc(ev.id)}" data-espn="${esc(ev.espn_id || "")}">${IC_DOC}Notizie</button>` : ""}
           </div>
-          <div class="match-teams">${teamCrest(ev.home_logo)}${esc(ev.home)} – ${teamCrest(ev.away_logo)}${esc(ev.away)}</div>
+          <div class="match-teams">${legCrest(ev, "home")}${esc(ev.home)} – ${legCrest(ev, "away")}${esc(ev.away)}</div>
           ${(ev.home_form || ev.away_form) ? `<div style="margin-top:4px;font-size:11px;color:var(--muted);display:flex;gap:8px;flex-wrap:wrap">Casa ${formBoxes(ev.home_form)} · Ospite ${formBoxes(ev.away_form)}</div>` : ""}
         </div>
         <div class="qrow">
@@ -2297,7 +2406,7 @@ function renderSlipBox() {
     </div>
     ${CART.length ? `<div class="bs-legs">${CART.map((x, i) => `<div class="bs-leg">
       <div style="min-width:0"><div class="leg-meta">${esc(x.league)}</div>
-        <div style="font-weight:700;font-size:13.5px">${esc(x.home)} – ${esc(x.away)}</div>
+        <div style="font-weight:700;font-size:13.5px">${legCrest(x, "home", "xs")}${esc(x.home)} – ${legCrest(x, "away", "xs")}${esc(x.away)}</div>
         <div class="leg-pick" style="margin-top:2px"><span>${esc(x.market_label)}</span><span class="pick">${esc(pickText(x))}</span></div></div>
       <div class="leg-odd" style="min-width:60px;padding:5px 8px"><span class="olbl">Quota</span><span class="oval" style="font-size:15px">${odd(x.odds)}</span></div>
       <button type="button" class="bs-del" data-del="${i}" aria-label="Rimuovi ${esc(x.home)} – ${esc(x.away)}">${IC_X}</button>
@@ -2524,7 +2633,7 @@ function slipHTML(s, compact, evMap) {
     return `<div class="pleg">
       <span class="dot ${dotCls}" title="${esc(ST[dotCls] || "")}"></span>
       <div class="pleg-info">
-        <div class="pleg-match">${teamCrest(l.home_logo)} ${esc(l.home)} – ${teamCrest(l.away_logo)} ${esc(l.away)} ${sc}</div>
+        <div class="pleg-match">${legCrest(l, "home")} ${esc(l.home)} – ${legCrest(l, "away")} ${esc(l.away)} ${sc}</div>
         <div class="pleg-meta">${esc(l.league)} · ${esc(when(l.kickoff))}${phaseBadge(l.kickoff, l.status, l.event_id)}${est}${injBadge}</div>
       </div>
       <div class="pleg-bet"><b class="pleg-pick" title="${esc(pickLong(l))}">${esc(pickText(l))}</b><span class="pleg-odd">${odd(l.odds)}</span></div>
@@ -2553,11 +2662,7 @@ function slipHTML(s, compact, evMap) {
   const botVoice = vMeta && vMeta.slip_id === s.id && vMeta.audio_url
     ? `<button type="button" class="voice-btn" data-voice="${esc(vMeta.audio_url)}" data-voice-label="▶ Vocale di ${esc(s.bot_name)}">▶ Vocale di ${esc(s.bot_name)}</button>`
     : "";
-  const rMap = REACTIONS[shareKey] || {};
-  const reactHtml = `<div class="reactions">${[["fire", "🔥"], ["clap", "👏"], ["clown", "🤡"]].map(([em, ic]) => {
-    const cnt = rMap[em] || 0, on = MY_REACTIONS.has(`${shareKey}|${em}`);
-    return `<button type="button" class="react-btn ${on ? "on" : ""}" data-react-key="${esc(shareKey)}" data-emoji="${em}">${ic}${cnt ? ` <span>${cnt}</span>` : ""}</button>`;
-  }).join("")}</div>`;
+  const reactHtml = reactBarHTML(shareKey);
   const head = compact
     ? `<div class="post-who"><div class="post-name">${esc(kind)} ${sure}</div>
          <div class="post-meta"><span class="tno">${ticketNo(s.id)}</span><span>·</span><span>${esc(when(s.created_at))}</span></div></div>`
@@ -2594,6 +2699,8 @@ function normUserSlip(s, u) {
       selection: l.selection, odds: Number(l.odds), bookmaker: l.bookmaker,
       estimated: l.estimated, prob: 1 / Math.max(1.01, Number(l.odds)),
       status: l.status, home: l.home, away: l.away, league: l.league, country: l.country,
+      home_logo: resolveLogo(l.home_logo, l.event_id, "home", l.home),
+      away_logo: resolveLogo(l.away_logo, l.event_id, "away", l.away),
       kickoff: l.kickoff, score: l.score_json,
     })),
   };
@@ -2717,7 +2824,7 @@ function socialBlock(key) {
 function miniSlipHTML(o, limit = 6) {
   const legs = o.legs || [], show = legs.slice(0, limit);
   return `<div class="mini-legs">${show.map(l => `<div class="mini-leg"><span class="dot ${safeStatus(l.status)}"></span>
-      <span class="ml-m">${esc(l.home)} – ${esc(l.away)}</span><b class="mini-pick" title="${esc(pickLong(l))}">${esc(pickText(l))}</b><span class="ml-o">${odd(l.odds)}</span></div>`).join("")}
+      <span class="ml-m">${legCrest(l, "home", "xs")}${esc(l.home)} – ${legCrest(l, "away", "xs")}${esc(l.away)}</span><b class="mini-pick" title="${esc(pickLong(l))}">${esc(pickText(l))}</b><span class="ml-o">${odd(l.odds)}</span></div>`).join("")}
     ${legs.length > show.length ? `<div class="ml-more">+ altre ${legs.length - show.length} partite</div>` : ""}</div>`;
 }
 function whoHead(id, name, sub, meta) {
@@ -2725,6 +2832,35 @@ function whoHead(id, name, sub, meta) {
   return `${avatarHTML(id, name, c, { tag: "button", attrs: `type="button" data-open-bot="${esc(id)}" data-kind="${kind}" aria-label="Profilo di ${esc(name)}"` })}
     <div class="post-who"><div class="post-name"><button type="button" class="name-link" data-open-bot="${esc(id)}" data-kind="${kind}">${esc(name)}</button> <span class="nick">${sub}</span></div>
       <div class="post-meta">${meta}</div></div>`;
+}
+function audioPlayerHTML(id, audioUrl, label) {
+  return `<div class="ap-player" data-ap="${esc(id)}">
+      <button type="button" class="ap-play" aria-label="Riproduci vocale di ${esc(label)}">▶</button>
+      <div class="ap-bar-wrap">
+        <div class="ap-bar"><div class="ap-fill"></div></div>
+        <div class="ap-time"><span class="ap-cur">0:00</span><span class="ap-dur">—</span></div>
+      </div>
+      <button type="button" class="ap-spd">1x</button>
+      <audio class="ap-aud" preload="none" src="${esc(audioUrl)}"></audio>
+    </div>`;
+}
+function resolvePost(key) {
+  const k = String(key || "");
+  if (k.startsWith("audio:")) {
+    const aid = k.slice(6);
+    const p = AUDIO_POST_MAP.get(aid) || (PODCAST?.daily_posts || []).find(x => x && x.id === aid);
+    return p ? { kind: "audio", key: k, post: p, ownerId: p.bot_id, ownerName: p.bot_name || authorName(p.bot_id), isBot: true } : null;
+  }
+  if (k.startsWith("podcast:")) {
+    return PODCAST?.audio_url ? { kind: "podcast", key: k, pod: PODCAST, ownerId: "ia", ownerName: "Sofia & Marco", isBot: true } : null;
+  }
+  if (k.startsWith("upd:")) {
+    const uid = Number(k.slice(4));
+    const it = (SOCIAL || []).find(x => x.kind === "update" && Number(x.id) === uid);
+    return it ? { kind: "update", key: k, it, slip: postByKey(it.post_key), ownerId: it.bot_id, ownerName: it.bot_name || authorName(it.bot_id), isBot: true } : null;
+  }
+  const o = postByKey(k);
+  return o ? { kind: "slip", key: k, slip: o, ownerId: o.bot_id, ownerName: o.bot_name, isBot: isBotId(o.bot_id) } : null;
 }
 function updateHTML(it) {
   const r = it.ref || {}, sl = postByKey(it.post_key), c = col(it.bot_id);
@@ -2735,30 +2871,62 @@ function updateHTML(it) {
   else if (st === "won") banner = `✅ Schedina vinta${sl ? ` · <b>+${eur(sl.payout - sl.stake)}</b>` : ""}`;
   else if (st === "lost") banner = `❌ Schedina persa${sl ? ` · ${eur(-sl.stake)}` : ""}`;
   else banner = "↩️ Schedina rimborsata";
+  const postKey = `upd:${it.id}`;
   return `<article class="post upd-post ${st}" style="--c:${c}">
     <div class="post-hd">${whoHead(it.bot_id, it.bot_name, esc(b?.nick || ""), `<span title="${esc(when(it.created_at))}">${esc(ago(it.created_at))}</span><span>·</span><span>${r.what === "leg" ? "Aggiornamento" : "Schedina chiusa"}</span>`)}</div>
     <div class="upd-banner">${banner}</div>
     <p class="post-text">${esc(it.text)}</p>
     ${sl ? `<details class="upd-slip"><summary>Vedi la schedina (quota ${odd(sl.total_odds)})</summary>${miniSlipHTML(sl)}</details>` : ""}
-    ${socialBlock(it.post_key)}
+    ${socialBlock(postKey)}
   </article>`;
 }
 function shareHTML(x) {
-  const o = postByKey(x.key);
-  if (!o) return "";
-  const oc = col(o.bot_id), ok = isBotId(o.bot_id) ? "bot" : "user";
-  const kind = o.system?.short ? o.system.short : `Multipla da ${(o.legs || []).length}`;
-  const story = slipStory(o, isBotId(o.bot_id));
-  const stKey = safeStatus(o.status);
-  return `<article class="post share-post" style="--c:${col(x.id)}">
-    <div class="post-hd">${whoHead(x.id, x.name, `ha condiviso la schedina di <button type="button" class="name-link" data-open-bot="${esc(o.bot_id)}" data-kind="${ok}">${esc(o.bot_name)}</button>`,
-      `<span title="${esc(when(x.t))}">${esc(ago(x.t))}</span><span>·</span><span>🔁 Condivisione</span>`)}</div>
-    ${x.text ? `<p class="post-text">${esc(x.text)}</p>` : ""}
-    <div class="shared-card" style="--c:${oc}">
+  const res = resolvePost(x.key);
+  if (!res) return "";
+  let sub, card;
+  if (res.kind === "audio") {
+    const p = res.post, oc = col(p.bot_id), picks = p.picks || [];
+    sub = `ha condiviso il post audio di <button type="button" class="name-link" data-open-bot="${esc(p.bot_id)}" data-kind="bot">${esc(res.ownerName)}</button>`;
+    card = `<div class="shared-card" style="--c:${oc}">
+      <div class="shared-hd">${avatarHTML(p.bot_id, res.ownerName, oc, { cls: "xs" })}<b>${esc(res.ownerName)}</b><span>· 🎙️ Consiglio vocale</span></div>
+      ${p.title ? `<div class="ap-title" style="margin:6px 0 4px">${esc(p.title)}</div>` : ""}
+      ${audioPlayerHTML(p.id, p.audio_url, res.ownerName)}
+      ${p.transcript ? `<details class="more-news ap-tr"><summary>📝 Leggi trascrizione</summary><p>${esc(p.transcript)}</p></details>` : ""}
+      ${picks.length ? miniSlipHTML({ legs: picks }) : ""}
+    </div>`;
+  } else if (res.kind === "podcast") {
+    const pod = res.pod;
+    sub = "ha condiviso <b>Il Bar dello Spogliatoio</b>";
+    card = `<div class="shared-card" style="--c:${col("ia")}">
+      <div class="shared-hd">${avatarHTML("ia", "Sofia", col("ia"), { cls: "xs" })}<b>Il Bar dello Spogliatoio</b><span>· 🎙️ Podcast IA</span></div>
+      ${pod.title ? `<div class="ap-title" style="margin:6px 0 2px">${esc(pod.title)}</div>` : ""}
+      ${pod.subtitle ? `<p class="shared-txt" style="margin:0 0 4px">${esc(pod.subtitle)}</p>` : ""}
+      ${audioPlayerHTML("pod", pod.audio_url, "Sofia e Marco")}
+    </div>`;
+  } else if (res.kind === "update") {
+    const it = res.it, r = it.ref || {}, oc = col(it.bot_id), st = r.status === "won" ? "won" : r.status === "lost" ? "lost" : "void";
+    const lbl = r.what === "leg" ? `${st === "won" ? "✅ Presa" : "❌ Sbagliata"} ${r.match || ""}` : ST[st];
+    sub = `ha condiviso l'aggiornamento di <button type="button" class="name-link" data-open-bot="${esc(it.bot_id)}" data-kind="bot">${esc(res.ownerName)}</button>`;
+    card = `<div class="shared-card" style="--c:${oc}">
+      <div class="shared-hd">${avatarHTML(it.bot_id, res.ownerName, oc, { cls: "xs" })}<b>${esc(res.ownerName)}</b><span class="st ${st}">${esc(lbl)}</span></div>
+      <p class="shared-txt">${esc(it.text)}</p>
+      ${res.slip ? miniSlipHTML(res.slip) : ""}
+    </div>`;
+  } else {
+    const o = res.slip, oc = col(o.bot_id), ok = res.isBot ? "bot" : "user";
+    const kind = o.system?.short ? o.system.short : `Multipla da ${(o.legs || []).length}`;
+    const story = slipStory(o, res.isBot), stKey = safeStatus(o.status);
+    sub = `ha condiviso la schedina di <button type="button" class="name-link" data-open-bot="${esc(o.bot_id)}" data-kind="${ok}">${esc(o.bot_name)}</button>`;
+    card = `<div class="shared-card" style="--c:${oc}">
       <div class="shared-hd">${avatarHTML(o.bot_id, o.bot_name, oc, { cls: "xs" })}<b>${esc(o.bot_name)}</b><span>· ${esc(kind)} · quota <b>${odd(o.total_odds)}</b></span><span class="st ${stKey}">${ST[stKey]}</span></div>
       ${story ? `<p class="shared-txt">${esc(story.length > 200 ? story.slice(0, 197) + "…" : story)}</p>` : ""}
       ${miniSlipHTML(o)}
-    </div>
+    </div>`;
+  }
+  return `<article class="post share-post" style="--c:${col(x.id)}">
+    <div class="post-hd">${whoHead(x.id, x.name, sub, `<span title="${esc(when(x.t))}">${esc(ago(x.t))}</span><span>·</span><span>🔁 Condivisione</span>`)}</div>
+    ${x.text ? `<p class="post-text">${esc(x.text)}</p>` : ""}
+    ${card}
     ${socialBlock(x.key)}
   </article>`;
 }
@@ -3014,7 +3182,7 @@ function audioPostHTML(p, evMap) {
     return `<div class="pleg">
       <i class="dot pending"></i>
       <div class="pleg-m">
-        <div class="pleg-match">${esc(pk.home)} – ${esc(pk.away)}</div>
+        <div class="pleg-match">${legCrest(pk, "home")} ${esc(pk.home)} – ${legCrest(pk, "away")} ${esc(pk.away)}</div>
         <div class="pleg-meta"><b title="${esc(pk.market_label || "")}">${esc(pk.pick_label || pickText(pk))}</b></div>
         <div class="pleg-meta" style="margin-top:0">${esc(pk.league)} · ${esc(when(pk.kickoff))}</div>
       </div>
@@ -3023,11 +3191,7 @@ function audioPostHTML(p, evMap) {
     </div>`;
   }).join("");
   const shareKey = `audio:${p.id}`;
-  const rMap = REACTIONS[shareKey] || {};
-  const reactHtml = `<div class="reactions">${[["fire", "🔥"], ["clap", "👏"], ["clown", "🤡"]].map(([em, ic]) => {
-    const cnt = rMap[em] || 0, on = MY_REACTIONS.has(`${shareKey}|${em}`);
-    return `<button type="button" class="react-btn ${on ? "on" : ""}" data-react-key="${esc(shareKey)}" data-emoji="${em}">${ic}${cnt ? ` <span>${cnt}</span>` : ""}</button>`;
-  }).join("")}</div>`;
+  const reactHtml = reactBarHTML(shareKey);
   return `<article class="post post-audio" style="--c:${c}">
     <div class="post-hd">
       ${avatarHTML(p.bot_id, p.bot_name, c, { tag: "button", attrs: `type="button" data-open-bot="${esc(p.bot_id)}" data-kind="bot" aria-label="Profilo di ${esc(p.bot_name)}"` })}
@@ -3038,15 +3202,7 @@ function audioPostHTML(p, evMap) {
       <span class="ap-badge">🎙️ Audio</span>
     </div>
     ${p.title ? `<div class="ap-title">${esc(p.title)}</div>` : ""}
-    <div class="ap-player" data-ap="${esc(p.id)}">
-      <button type="button" class="ap-play" aria-label="Riproduci vocale di ${esc(p.bot_name)}">▶</button>
-      <div class="ap-bar-wrap">
-        <div class="ap-bar"><div class="ap-fill"></div></div>
-        <div class="ap-time"><span class="ap-cur">0:00</span><span class="ap-dur">—</span></div>
-      </div>
-      <button type="button" class="ap-spd">1x</button>
-      <audio class="ap-aud" preload="none" src="${esc(p.audio_url)}"></audio>
-    </div>
+    ${audioPlayerHTML(p.id, p.audio_url, p.bot_name)}
     ${p.transcript ? `<details class="more-news ap-tr"><summary>📝 Leggi trascrizione</summary><p>${esc(p.transcript)}</p></details>` : ""}
     ${legsHtml ? `<div class="post-legs">${legsHtml}</div>` : ""}
     <div class="post-ft">
@@ -3055,6 +3211,7 @@ function audioPostHTML(p, evMap) {
         ${copyable.length ? `<button type="button" class="btn primary" data-copy-audio="${esc(p.id)}">${IC_COPY}Copia consigli (${copyable.length})</button>` : ""}
       </div>
     </div>
+    ${socialBlock(shareKey)}
   </article>`;
 }
 function wireAudioPosts(root) {
@@ -3105,6 +3262,9 @@ async function loadFeed() {
   let rows = ALLSLIPS || [];
   if (!STATIC && STATIC !== null) { try { rows = await api("api/slips?limit=120"); } catch (e) {} }
   if (seq !== feedSeq || !Array.isArray(rows)) return;
+  if (socialBusy()) return;  // non cancellare un commento mentre lo si scrive
+  for (const sl of rows) for (const l of (sl.legs || [])) regLogoPair(l.event_id, l.home, l.away, l.home_logo, l.away_logo);
+  indexTeamLogos();
   const evMap = playableEvents();
   const daily = (PODCAST?.daily_posts || []).filter(p => p && p.audio_url);
   if (feedTab === "audio") {
@@ -3115,7 +3275,6 @@ async function loadFeed() {
     wireAudioPosts($("feed"));
     return;
   }
-  if (socialBusy()) return;  // non cancellare un commento mentre lo si scrive
   const social = feedTab === "all" || feedTab === "follow";
   const entries = [];
   for (const sl of [...rows, ...USER_SLIPS]) entries.push({ t: parseTS(sl.created_at), author: sl.bot_id, html: () => slipHTML(sl, false, evMap), slip: sl });
@@ -3276,18 +3435,36 @@ function profileActivity(d, isBot) {
   }
   return out.sort((a, b) => parseTS(b.t) - parseTS(a.t)).slice(0, 60);
 }
+function postKeyInfo(key) {
+  const k = String(key || "");
+  if (k.startsWith("audio:")) {
+    const aid = k.slice(6), m = aid.match(/^daily_([a-z]+)_/i);
+    const bid = m ? m[1] : (AUDIO_POST_MAP.get(aid)?.bot_id || "");
+    return { owner: bid, what: "il post audio" };
+  }
+  if (k.startsWith("podcast:")) return { owner: "", what: "Il Bar dello Spogliatoio" };
+  if (k.startsWith("upd:")) {
+    const it = (SOCIAL || []).find(x => x.kind === "update" && Number(x.id) === Number(k.slice(4)));
+    return { owner: it?.bot_id || "", what: "l'aggiornamento" };
+  }
+  const idx = k.lastIndexOf(":");
+  return { owner: idx >= 0 ? k.slice(0, idx) : "", what: "la schedina" };
+}
 function activityRowHTML(a) {
-  const owner = a.key ? a.key.slice(0, a.key.lastIndexOf(":")) : "";
+  const info = postKeyInfo(a.key);
+  const owner = info.owner;
   const oName = owner ? authorName(owner) : "";
   const oKind = isBotId(owner) ? "bot" : "user";
   const who = owner ? `<button type="button" class="name-link" data-open-bot="${esc(owner)}" data-kind="${oKind}">${esc(oName)}</button>` : "";
-  const head = a.kind === "share" ? `🔁 Ha condiviso la schedina di ${who}`
-    : a.kind === "reply" ? `↪️ Ha risposto nel post di ${who}`
-    : a.kind === "comment" ? `💬 Ha commentato il post di ${who}`
+  const target = who ? `${info.what} di ${who}` : `<b>${info.what}</b>`;
+  const head = a.kind === "share" ? `🔁 Ha condiviso ${target}`
+    : a.kind === "reply" ? `↪️ Ha risposto su ${target}`
+    : a.kind === "comment" ? `💬 Ha commentato ${target}`
     : `📣 ${a.ref?.status === "won" ? "Ha festeggiato" : a.ref?.status === "lost" ? "Ha commentato una sconfitta" : "Ha pubblicato un aggiornamento"}`;
   return `<div class="act-row"><div class="act-hd">${head}<span>${esc(ago(a.t))}</span></div>${a.text ? `<div class="act-txt">${esc(a.text)}</div>` : ""}</div>`;
 }
 function renderDrawer(d) {
+  indexTeamLogos();
   D = d; const b = d.bot, c = col(b.id);
   $("drawer").style.setProperty("--c", c); $("drawer").scrollTop = 0;
   const done = b.won + b.lost;
@@ -3736,15 +3913,19 @@ async function refresh(full) {
       if (cat && Array.isArray(cat.events)) CATALOG = cat;
       if (dos && typeof dos === "object") DOSSIERS = dos;
       PODCAST = (pod && typeof pod === "object") ? pod : {};
+      indexTeamLogos();
       renderPodcast();
       renderFeedTabs();
       renderState(st); renderChart(h); renderRadar(); renderEvents(); renderSlipBox();
       renderMarkets(m); renderLeagues(l);
       if (STATIC) ALLSLIPS = await api("api/slips");
       else ALLSLIPS = await api("api/slips?limit=150").catch(() => []);
+      indexTeamLogos();
       if (S) renderAgents(S);
       renderHot();
       await Promise.all([loadMe(), loadLeaderboard(), loadReactions(), loadConsensus(), loadSocial()]);
+      indexTeamLogos();
+      renderPodcast();
       await loadFeed();
       fetchLiveScoreboard(false);
     } else {
