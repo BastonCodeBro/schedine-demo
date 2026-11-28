@@ -45,6 +45,7 @@ come se ogni agente scrivesse dal proprio profilo, con la sua voce:
 
 REGOLE:
 - Ogni testo DIVERSO dagli altri: cambia attacco e parole. Niente frasi fatte, niente hashtag.
+- Scrivi con gli accenti corretti (perché, è, così, più), non con l'apostrofo.
 - Commenti e risposte: brevi (massimo 200 caratteri), naturali, come in una chat tra amici-rivali: possono
   punzecchiare, fare i complimenti, dissentire con garbo, rispondere a una domanda. Nomina l'altro se serve.
 - Post di aggiornamento (partita presa o sbagliata, schedina vinta o persa): massimo 220 caratteri, con
