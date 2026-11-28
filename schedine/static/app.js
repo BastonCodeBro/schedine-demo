@@ -863,7 +863,8 @@ function overlayClosed() {
 window.addEventListener("popstate", () => {
   if (skipPop > 0) { skipPop--; return; }
   if (navDepth > 0) navDepth--;
-  if ($("sofiaModal") && !$("sofiaModal").hidden) closeSofiaModal(true);
+  if (storyState) closeStories(true);
+  else if ($("sofiaModal") && !$("sofiaModal").hidden) closeSofiaModal(true);
   else if (!$("authModal").hidden) closeAuthModal(true);
   else if (mmState) closeMatchModal(true);
   else if (drawerBot) closeDrawer(true);
@@ -1067,16 +1068,238 @@ function agentPaused(id) {
   if (id === "decision") return PAUSE_RE.test(S.decision_status || "");
   return false;
 }
+/* ---------- Storie degli agenti (come sui social) ---------- */
+const STORY_HOURS = 36, STORY_MS = 7000;
+let STORY_SEEN = (() => { try { return JSON.parse(localStorage.getItem("cb_story_seen") || "{}") || {}; } catch (e) { return {}; } })();
+let storyState = null;
+function saveStorySeen() {
+  const keys = Object.keys(STORY_SEEN);
+  if (keys.length > 400) keys.sort((a, b) => STORY_SEEN[a] - STORY_SEEN[b]).slice(0, keys.length - 400).forEach(k => delete STORY_SEEN[k]);
+  try { localStorage.setItem("cb_story_seen", JSON.stringify(STORY_SEEN)); } catch (e) {}
+}
+function slipLiveInfo(s) {
+  let live = 0, ok = 0, ko = 0;
+  for (const l of s.legs || []) {
+    const lv = LIVE_BY_ID[l.event_id];
+    if (l.score || !lv || lv.state !== "in" || lv.h == null) continue;
+    live++;
+    const r = evalLiveLeg(l.market, l.selection, lv.h, lv.a);
+    if (r === true) ok++; else if (r === false) ko++;
+  }
+  return { live, ok, ko };
+}
+/* Le novita' di un agente nelle ultime 36 ore: schedine nuove, partite in diretta, schedine chiuse */
+function storyItems(botId) {
+  const now = Date.now(), lim = now - STORY_HOURS * 3600e3, out = [];
+  for (const sl of ALLSLIPS || []) {
+    if (sl.bot_id !== botId || !Array.isArray(sl.legs) || !sl.legs.length) continue;
+    const tc = parseTS(sl.created_at), ts = parseTS(sl.settled_at), st = safeStatus(sl.status);
+    if (tc >= lim) out.push({ key: `${sl.id}:new`, type: "new", t: tc, s: sl });
+    if (st !== "pending" && ts >= lim) out.push({ key: `${sl.id}:${st}`, type: st, t: ts, s: sl });
+    if (st === "pending") {
+      const li = slipLiveInfo(sl);
+      if (li.live) out.push({ key: `${sl.id}:live:${Math.floor(now / 1800e3)}`, type: "live", t: now, s: sl, li });
+    }
+  }
+  out.sort((a, b) => a.t - b.t);
+  return out.slice(-8);
+}
+const STORY_LBL = { live: "In diretta", won: "Ha vinto!", lost: "Persa", void: "Rimborsata", new: "Nuova schedina" };
+function storySummary(botId) {
+  const items = storyItems(botId);
+  const unseen = items.filter(it => !STORY_SEEN[it.key]);
+  const isLive = items.some(it => it.type === "live");
+  let label = "", cls = "";
+  const pick = unseen.length ? unseen : [];
+  for (const t of ["live", "won", "lost", "void", "new"]) {
+    if (pick.some(it => it.type === t)) { label = STORY_LBL[t]; cls = t; break; }
+  }
+  if (unseen.length > 1 && cls === "new") label = `${unseen.length} novità`;
+  if (!label && isLive) { label = STORY_LBL.live; cls = "live"; }
+  const lastUnseen = unseen.length ? unseen[unseen.length - 1].t : 0;
+  return { items, unseen: unseen.length, label, cls, lastUnseen };
+}
+function storyOrder() {
+  if (!S) return [];
+  return [...S.bots].map(b => ({ b, sm: storySummary(b.id) }))
+    .sort((x, y) => (y.sm.unseen > 0) - (x.sm.unseen > 0) || y.sm.lastUnseen - x.sm.lastUnseen || y.b.equity - x.b.equity);
+}
+function storyLegRow(l, type) {
+  const lv = LIVE_BY_ID[l.event_id];
+  let sc = "", mark = "";
+  if (l.score) sc = `${esc(l.score.h)}–${esc(l.score.a)}`;
+  else if (lv && (lv.state === "in" || lv.state === "post") && lv.h != null) sc = `${esc(lv.h)}–${esc(lv.a)}${lv.state === "in" ? ` <small>${esc(lv.minute || "")}</small>` : ""}`;
+  const st = safeStatus(l.status);
+  if (st === "won") mark = `<i class="sl-mk ok">✓</i>`;
+  else if (st === "lost") mark = `<i class="sl-mk ko">✗</i>`;
+  else if (type === "live" && lv && lv.state === "in" && lv.h != null) {
+    const r = evalLiveLeg(l.market, l.selection, lv.h, lv.a);
+    mark = r === true ? `<i class="sl-mk ok">✓</i>` : r === false ? `<i class="sl-mk ko">✗</i>` : "";
+  }
+  return `<div class="sl-leg">
+      <div class="sl-m"><b>${esc(l.home)} – ${esc(l.away)}</b>${sc ? `<span class="sl-sc">${sc}</span>` : ""}<span class="sl-when">${esc(l.league || "")}</span></div>
+      ${mark}<span class="sl-pick">${esc(pickText(l))}</span><span class="sl-odd">${odd(l.odds)}</span>
+    </div>`;
+}
+function storyItemHTML(it) {
+  const sl = it.s, legs = sl.legs || [], show = legs.slice(0, 5);
+  const more = legs.length > show.length ? `<div class="sl-more">+ altre ${legs.length - show.length} partite</div>` : "";
+  const sh = sl.system?.short || "";
+  const kind = sh ? (/^sistema/i.test(sh) ? sh : `Sistema ${sh}`) : `Multipla da ${legs.length}`;
+  let top = "", text = "";
+  if (it.type === "new") {
+    top = `<div class="st-badge">🆕 Nuova schedina · ${esc(kind)}</div>
+      <div class="st-big">Quota ${odd(sl.total_odds)}</div>
+      <div class="st-sub">${eur(sl.stake)} giocati, ne possono arrivare ${eur(sl.stake * sl.total_odds)}</div>`;
+    text = slipStory(sl, true);
+  } else if (it.type === "live") {
+    const li = it.li || slipLiveInfo(sl);
+    top = `<div class="st-badge live"><span class="st-dot"></span>In diretta</div>
+      <div class="st-big">${li.live === 1 ? "1 partita in corso" : `${li.live} partite in corso`}</div>
+      <div class="st-sub">${li.ok ? `${li.ok} per ora ${li.ok === 1 ? "presa" : "prese"}` : "Ancora niente di deciso"}${li.ko ? ` · ${li.ko} per ora ${li.ko === 1 ? "sbagliata" : "sbagliate"}` : ""}</div>`;
+  } else if (it.type === "won") {
+    top = `<div class="st-badge won">✅ Schedina vinta</div>
+      <div class="st-big">+${eur(sl.payout - sl.stake)}</div>
+      <div class="st-sub">Incassati ${eur(sl.payout)} con ${eur(sl.stake)} a quota ${odd(sl.total_odds)}</div>`;
+    text = sl.reaction || "";
+  } else if (it.type === "lost") {
+    top = `<div class="st-badge lost">❌ Schedina persa</div>
+      <div class="st-big">${eur(-sl.stake)}</div>
+      <div class="st-sub">Quota ${odd(sl.total_odds)} · ${esc(kind)}</div>`;
+    text = sl.reaction || "";
+  } else {
+    top = `<div class="st-badge">↩️ Schedina rimborsata</div><div class="st-big">${eur(sl.payout)}</div>`;
+    text = sl.reaction || "";
+  }
+  return `${top}
+    ${text ? `<p class="st-text">${esc(text)}</p>` : ""}
+    <div class="st-legs">${show.map(l => storyLegRow(l, it.type)).join("")}${more}</div>`;
+}
+function openStories(botId) {
+  const order = storyOrder().filter(x => x.sm.items.length).map(x => x.b.id);
+  if (!order.includes(botId)) { openDrawer(botId); return; }
+  if (!storyState) overlayOpened();
+  storyState = { order, bi: order.indexOf(botId), ii: 0, items: [], t0: 0, elapsed: 0, paused: false, raf: 0 };
+  $("storyView").hidden = false; document.body.classList.add("lock");
+  storyLoadBot();
+}
+function storyLoadBot() {
+  const st = storyState, id = st.order[st.bi];
+  st.items = storyItems(id);
+  const firstUnseen = st.items.findIndex(it => !STORY_SEEN[it.key]);
+  st.ii = firstUnseen >= 0 ? firstUnseen : 0;
+  storyShow();
+}
+function storyShow() {
+  const st = storyState;
+  if (!st) return;
+  const it = st.items[st.ii];
+  if (!it) { closeStories(); return; }
+  const b = S.bots.find(x => x.id === st.order[st.bi]) || { id: it.s.bot_id, name: it.s.bot_name };
+  const c = col(b.id);
+  STORY_SEEN[it.key] = Date.now(); saveStorySeen();
+  $("storyFrame").style.setProperty("--c", c);
+  $("storyBars").innerHTML = st.items.map((x, i) => `<span class="sb"><i style="width:${i < st.ii ? 100 : 0}%"></i></span>`).join("");
+  $("storyHead").innerHTML = `${avatarHTML(b.id, b.name, c, { cls: "mini" })}
+    <div class="sh-txt"><b>${esc(b.name)}</b> <span>${esc(b.nick || "")}</span><small>${esc(it.type === "live" ? "adesso" : ago(new Date(it.t).toISOString()))}</small></div>
+    <span class="sh-pause" id="storyPauseTag" hidden>In pausa</span>
+    <button type="button" class="sh-close" id="storyClose" aria-label="Chiudi le storie">${IC_X}</button>`;
+  $("storyBody").innerHTML = storyItemHTML(it);
+  const canCopy = safeStatus(it.s.status) === "pending" && copyableLegs(it.s, playableEvents()).length > 0;
+  $("storyFoot").innerHTML = `<button type="button" class="btn" id="storyProfile">Vedi profilo</button>
+    ${canCopy ? `<button type="button" class="btn primary" id="storyCopy">${IC_COPY}Copia schedina</button>` : ""}`;
+  $("storyClose").onclick = e => { e.stopPropagation(); closeStories(); };
+  $("storyProfile").onclick = e => { e.stopPropagation(); const id = b.id; swapOverlay(closeStories, () => openDrawer(id)); };
+  if ($("storyCopy")) $("storyCopy").onclick = e => { e.stopPropagation(); const sl = it.s; closeStories(); copySlip(sl); };
+  st.elapsed = 0; st.t0 = performance.now(); st.paused = false;
+  cancelAnimationFrame(st.raf);
+  st.raf = requestAnimationFrame(storyTick);
+}
+function storyTick(now) {
+  const st = storyState;
+  if (!st) return;
+  const el = st.paused ? st.elapsed : st.elapsed + (now - st.t0);
+  const bar = $("storyBars").children[st.ii]?.firstElementChild;
+  if (bar) bar.style.width = Math.min(100, el / STORY_MS * 100) + "%";
+  if (!st.paused && el >= STORY_MS) { storyNext(); return; }
+  st.raf = requestAnimationFrame(storyTick);
+}
+function storyPause(on) {
+  const st = storyState;
+  if (!st || st.paused === on) return;
+  if (on) { st.elapsed += performance.now() - st.t0; st.paused = true; }
+  else { st.t0 = performance.now(); st.paused = false; }
+  if ($("storyPauseTag")) $("storyPauseTag").hidden = !on;
+}
+function storyNext() {
+  const st = storyState;
+  if (!st) return;
+  if (st.ii < st.items.length - 1) { st.ii++; storyShow(); return; }
+  if (st.bi < st.order.length - 1) { st.bi++; storyLoadBot(); return; }
+  closeStories();
+}
+function storyPrev() {
+  const st = storyState;
+  if (!st) return;
+  if (st.ii > 0) { st.ii--; storyShow(); return; }
+  if (st.bi > 0) { st.bi--; st.items = storyItems(st.order[st.bi]); st.ii = Math.max(0, st.items.length - 1); storyShow(); return; }
+  storyShow();
+}
+function closeStories(fromPop = false) {
+  if (!storyState) return;
+  cancelAnimationFrame(storyState.raf);
+  storyState = null;
+  $("storyView").hidden = true;
+  if (!drawerBot && !mmState && $("authModal").hidden) document.body.classList.remove("lock");
+  if (fromPop !== true) overlayClosed();
+  if (S) renderAgents(S);
+}
+(() => {
+  const fr = $("storyFrame");
+  if (!fr) return;
+  let down = null, holdT = 0;
+  fr.addEventListener("pointerdown", e => {
+    if (e.target.closest("button, a")) return;
+    down = { x: e.clientX, y: e.clientY, t: performance.now() };
+    holdT = setTimeout(() => storyPause(true), 220);
+  });
+  const end = e => {
+    clearTimeout(holdT);
+    if (!down) return;
+    const d = down; down = null;
+    const dy = e.clientY - d.y, dx = e.clientX - d.x, held = performance.now() - d.t;
+    if (storyState?.paused) storyPause(false);
+    if (dy > 90 && Math.abs(dy) > Math.abs(dx)) { closeStories(); return; }
+    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)) { dx < 0 ? storyNext() : storyPrev(); return; }
+    if (held > 220) return;
+    const r = fr.getBoundingClientRect();
+    (e.clientX - r.left) < r.width * 0.3 ? storyPrev() : storyNext();
+  };
+  fr.addEventListener("pointerup", end);
+  fr.addEventListener("pointercancel", () => { clearTimeout(holdT); down = null; if (storyState?.paused) storyPause(false); });
+  $("storyView").addEventListener("click", e => { if (e.target === $("storyView")) closeStories(); });
+  document.addEventListener("keydown", e => {
+    if (!storyState) return;
+    if (e.key === "Escape") closeStories();
+    else if (e.key === "ArrowRight") storyNext();
+    else if (e.key === "ArrowLeft") storyPrev();
+    else if (e.key === " ") { e.preventDefault(); storyPause(!storyState.paused); }
+  });
+  document.addEventListener("visibilitychange", () => { if (storyState) storyPause(document.hidden); });
+})();
+
 function renderAgents(s) {
-  const ranked = [...s.bots].sort((a, b) => b.equity - a.equity);
-  $("players").innerHTML = ranked.map(b => {
+  const ranked = storyOrder();
+  $("players").innerHTML = ranked.map(({ b, sm }) => {
     const c = col(b.id), g = growth(b.equity, b.start_bankroll), on = FOLLOW.has(b.id);
+    const ring = sm.unseen ? "unseen" : sm.items.length ? "seen" : "";
     return `<article class="agc" style="--c:${c}">
-      <button type="button" class="agc-main" data-open-bot="${esc(b.id)}" aria-label="Profilo e schedine di ${esc(b.name)}">
+      <button type="button" class="agc-main" data-open-story="${esc(b.id)}" aria-label="${sm.items.length ? `Storie di ${esc(b.name)}${sm.unseen ? `, ${sm.unseen} da vedere` : ""}` : `Profilo e schedine di ${esc(b.name)}`}">
         <span class="agc-top">
-          <span class="agc-ring">${avatarHTML(b.id, b.name, c)}</span>
+          <span class="agc-ring ${ring}">${avatarHTML(b.id, b.name, c)}</span>
           <span class="agc-txt"><span class="agc-name">${esc(b.name)}</span><span class="agc-nick">${esc(b.nick || "")}</span></span>
         </span>
+        <span class="agc-story ${sm.cls ? "s-" + sm.cls : ""}${sm.unseen ? "" : " old"}">${sm.cls === "live" ? `<i class="st-dot"></i>` : ""}${esc(sm.label || " ")}</span>
         <span class="agc-eq">${eur(b.equity)}</span>
         <span class="agc-roi ${sgn(g)}">${pct(Math.round(g * 10) / 10)}<small> dall'inizio</small></span>
         ${agentPaused(b.id) ? `<span class="agc-pause">In pausa</span>` : ""}
@@ -1084,7 +1307,7 @@ function renderAgents(s) {
       <button type="button" class="btn sm agc-follow ${on ? "on" : ""}" data-follow="${esc(b.id)}" aria-pressed="${on}">${on ? "Segui già" : "Segui"}</button>
     </article>`;
   }).join("");
-  $("players").querySelectorAll("[data-open-bot]").forEach(el => el.onclick = () => openDrawer(el.dataset.openBot));
+  $("players").querySelectorAll("[data-open-story]").forEach(el => el.onclick = () => openStories(el.dataset.openStory));
   $("players").querySelectorAll("[data-follow]").forEach(el => el.onclick = () => toggleFollow(el.dataset.follow));
 }
 function renderFeedTabs() {
@@ -1434,7 +1657,7 @@ async function fetchLiveScoreboard(manual = false) {
     const st = $("liveStamp");
     if (st) st.textContent = `Aggiornato alle ${new Date().toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit", second: "2-digit" })} · si aggiorna da solo ogni 30 secondi`;
     if (activeView === "live" || manual) renderLive();
-    if (activeView === "dash") { loadFeed(); renderHot(); }
+    if (activeView === "dash") { loadFeed(); renderHot(); if (S && !storyState) renderAgents(S); }
     if (mmState && liveDayOffset === 0 && LIVE_BY_ID[mmState.eventId]) renderMatchModal();
   } catch (e) {
     if (manual && activeView === "live" && !LIVE_MATCHES.length) $("liveList").innerHTML = `<div class="lv-empty">Risultati non raggiungibili, riprovo tra poco.</div>`;
@@ -3170,6 +3393,7 @@ async function refresh(full) {
       renderMarkets(m); renderLeagues(l);
       if (STATIC) ALLSLIPS = await api("api/slips");
       else ALLSLIPS = await api("api/slips?limit=150").catch(() => []);
+      if (S) renderAgents(S);
       renderHot();
       await Promise.all([loadMe(), loadLeaderboard(), loadReactions(), loadConsensus()]);
       await loadFeed();

@@ -169,6 +169,57 @@ h2 small { font-size: 13px; color: var(--muted); font-weight: 500; }
 .agc-nick { font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .agc-eq { font-size: 20px; font-weight: 800; letter-spacing: -.01em; line-height: 1.15; font-variant-numeric: tabular-nums; }
 .agc-roi { font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
+/* storie: anello colorato se ci sono novita' da vedere, grigio se gia' viste */
+.agc-ring.unseen { border: 0; padding: 3px; background: conic-gradient(from 210deg, var(--c), #f59e0b, #ec4899, var(--c)); }
+.agc-ring.unseen .avatar { box-shadow: 0 0 0 2.5px var(--card); }
+.agc-ring.seen { border-color: var(--line); }
+.agc-story { font-size: 12px; font-weight: 700; color: var(--ink2); min-height: 16px; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.agc-story.old { color: var(--muted); font-weight: 600; }
+.agc-story.s-live { color: var(--live); }
+.agc-story.s-won { color: var(--won); }
+.agc-story.s-lost { color: var(--lost); }
+.agc-story.s-new:not(.old) { color: var(--ink); }
+.st-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; display: inline-block; animation: stPulse 1.4s infinite; }
+@keyframes stPulse { 50% { opacity: .35; } }
+/* visore delle storie */
+.story { position: fixed; inset: 0; z-index: 90; background: rgba(5,7,10,.92); display: grid; place-items: center; }
+.story-frame { position: relative; width: min(440px, 100vw); height: min(820px, 100dvh); color: #fff; display: flex; flex-direction: column;
+  background: linear-gradient(165deg, color-mix(in srgb, var(--c) 62%, #0b0d12) 0%, #0d1016 62%); overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
+@media (min-width: 560px) { .story-frame { border-radius: 18px; height: min(820px, 92dvh); box-shadow: 0 24px 80px rgba(0,0,0,.6); } }
+.story-bars { display: flex; gap: 4px; padding: calc(10px + env(safe-area-inset-top)) 12px 0; }
+.story-bars .sb { flex: 1; height: 3px; border-radius: 3px; background: rgba(255,255,255,.3); overflow: hidden; }
+.story-bars .sb i { display: block; height: 100%; background: #fff; }
+.story-head { display: flex; align-items: center; gap: 10px; padding: 10px 12px 6px; }
+.story-head .avatar { box-shadow: 0 0 0 2px rgba(255,255,255,.85); }
+.sh-txt { flex: 1; min-width: 0; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sh-txt span { opacity: .75; font-size: 13px; }
+.sh-txt small { display: block; opacity: .7; font-size: 12px; }
+.sh-pause { font-size: 11.5px; font-weight: 700; background: rgba(255,255,255,.18); padding: 2px 8px; border-radius: 999px; }
+.sh-close { width: 40px; height: 40px; border: 0; border-radius: 50%; background: rgba(255,255,255,.12); color: #fff; display: grid; place-items: center; cursor: pointer; }
+.story-body { flex: 1; min-height: 0; overflow: hidden; padding: 14px 18px 8px; display: flex; flex-direction: column; gap: 10px; }
+.st-badge { align-self: flex-start; display: inline-flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 800; padding: 5px 11px; border-radius: 999px; background: rgba(255,255,255,.16); }
+.st-badge.live { background: #dc2626; }
+.st-badge.won { background: rgba(16,185,129,.9); }
+.st-badge.lost { background: rgba(239,68,68,.85); }
+.st-big { font-size: 34px; font-weight: 800; letter-spacing: -.02em; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.st-sub { font-size: 14px; opacity: .85; }
+.st-text { margin: 4px 0 2px; font-size: 16.5px; line-height: 1.45; font-weight: 600; background: rgba(255,255,255,.1); border-radius: 16px; padding: 12px 14px;
+  display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
+.st-legs { display: grid; gap: 6px; margin-top: 2px; }
+.sl-leg { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 8px; background: rgba(0,0,0,.28); border-radius: 12px; padding: 8px 10px; }
+.sl-m { min-width: 0; display: grid; line-height: 1.3; }
+.sl-m b { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sl-sc { font-size: 12.5px; font-weight: 800; color: #fecaca; }
+.sl-sc small { font-weight: 600; opacity: .8; }
+.sl-when { font-size: 11.5px; opacity: .65; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sl-pick { font-size: 13.5px; font-weight: 800; border: 1.5px solid rgba(255,255,255,.85); border-radius: 8px; padding: 3px 8px; max-width: 120px; text-align: center; line-height: 1.2; }
+.sl-odd { font-weight: 800; font-variant-numeric: tabular-nums; }
+.sl-mk { font-style: normal; font-weight: 900; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; }
+.sl-mk.ok { background: #10b981; } .sl-mk.ko { background: #ef4444; }
+.sl-more { font-size: 13px; opacity: .75; padding-left: 4px; }
+.story-foot { display: flex; gap: 8px; padding: 10px 14px calc(14px + env(safe-area-inset-bottom)); }
+.story-foot .btn { flex: 1; min-height: 46px; justify-content: center; background: rgba(255,255,255,.14); color: #fff; border-color: transparent; }
+.story-foot .btn.primary { background: #fff; color: #11141a; }
 .agc-roi.zero { color: var(--muted); }
 .agc-pause { font-size: 11.5px; font-weight: 700; color: var(--pend); background: var(--pend-bg); padding: 2px 8px; border-radius: 999px; justify-self: start; }
 .agc-follow { min-height: 40px; width: 100%; }
@@ -190,7 +241,8 @@ button.avatar { cursor: pointer; }
   .agc-txt { justify-items: center; }
   .agc-name { font-size: 12px; }
   .agc-nick, .agc-eq, .agc .agc-follow { display: none; }
-  .agc-roi { font-size: 11.5px; }
+  .agc-roi { display: none; }
+  .agc-story { font-size: 10.5px; justify-content: center; max-width: 74px; overflow: hidden; }
   .agc-roi small { display: none; }
   .agc-pause { font-size: 10px; padding: 1px 6px; justify-self: center; }
 }
@@ -1155,6 +1207,14 @@ footer a, footer .link-btn { color: var(--ink2); font-weight: 600; }
   </div>
 </div>
 
+<div class="story" id="storyView" hidden role="dialog" aria-modal="true" aria-label="Storie degli agenti">
+      <div class="story-frame" id="storyFrame">
+        <div class="story-bars" id="storyBars"></div>
+        <div class="story-head" id="storyHead"></div>
+        <div class="story-body" id="storyBody"></div>
+        <div class="story-foot" id="storyFoot"></div>
+      </div>
+    </div>
 <script src="app.js" defer></script>
 </body>
 </html>
