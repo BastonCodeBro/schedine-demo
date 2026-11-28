@@ -349,8 +349,10 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                         continue
                     blocked[model] = time.time() + 180  # cooldown breve 3 minuti, non 24h
                     break
-                if e.code in (500, 503) and attempt < 3:
-                    time.sleep(15 * (attempt + 1))
+                # sovraccarico momentaneo: due tentativi brevi, poi si passa al modello successivo
+                # (senza pausa: al giro dopo si riprova di nuovo dal piu' capace)
+                if e.code in (500, 503) and attempt < 2 and time.time() - started < budget_s * 0.4:
+                    time.sleep(8 * (attempt + 1))
                     continue
                 break
             except Exception as e:
