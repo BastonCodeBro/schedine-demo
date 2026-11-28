@@ -177,6 +177,10 @@ class Engine:
                "intel_cal": learning.intel_calibration(self.db),
                "decision_cal": learning.decision_calibration(self.db),
                "profiles": {b.id: learning.BotProfile(self.db, b.id) for b in ALL_BOTS}}
+        by_event = {}
+        for c in cands or ():
+            by_event.setdefault(c.event["id"], []).append(c)
+        ctx["by_event"] = by_event  # tutti i mercati di ogni partita (per scegliere quello giusto)
         if self.provider.name != "real":
             return ctx
         cache = self.db.get_meta("oa_cache") or {}

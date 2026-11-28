@@ -68,8 +68,30 @@ const AGENT_WHY = {
   caos: "Ha fiutato un'occasione che i bookmaker stanno sottovalutando.",
   decision: "Ha studiato la partita senza guardare le quote e la vede diversamente dai bookmaker.",
 };
+/* Giocata con la notazione del mercato, come sulla schedina del bookmaker: "1", "X2", "Over 2.5", "GG", "Multigol 2-4" */
 function pickText(l) {
-  const m = String(l.market || ""), s = String(l.selection || ""), H = l.home || "la squadra di casa", A = l.away || "la squadra ospite";
+  const m = String(l.market || ""), s = String(l.selection || l.sel || "");
+  const ln = x => (Number(x) > 0 ? "+" : "") + Number(x);
+  let r;
+  if (m === "1X2" || m === "DC") return s;
+  if (m === "HT1X2") return `${s} 1°T`;
+  if (m === "DNB") return `DNB ${s}`;
+  if ((r = m.match(/^OU(\d+(?:\.\d+)?)$/))) return `${s} ${r[1]}`;
+  if ((r = m.match(/^HTOU(\d+(?:\.\d+)?)$/))) return `${s} ${r[1]} 1°T`;
+  if ((r = m.match(/^([HA])OU(\d+(?:\.\d+)?)$/))) return `${r[1] === "H" ? "Casa" : "Ospite"} ${s} ${r[2]}`;
+  if (m === "GGNG" || m === "PD") return s;
+  if (m === "MG") return `Multigol ${s}`;
+  if (m === "CS") return s === "Altro" ? "Esatto Altro" : `Esatto ${s}`;
+  if (m === "COMBO" && (r = s.match(/^([12X])\+(Over|Under)$/))) return `${r[1]} + ${r[2]} 2.5`;
+  if ((r = m.match(/^AH([+-]\d+(?:\.\d+)?)$/))) {
+    const L = Number(r[1]);
+    return `Handicap ${s} (${ln(s === "2" ? -L : L)})`;
+  }
+  return s ? `${s} · ${l.market_label || m}` : (l.market_label || m);
+}
+/* La stessa giocata spiegata a parole (per il suggerimento al passaggio del mouse) */
+function pickLong(l) {
+  const m = String(l.market || ""), s = String(l.selection || l.sel || ""), H = l.home || "la squadra di casa", A = l.away || "la squadra ospite";
   const esito = x => x === "1" ? `Vince ${H}` : x === "2" ? `Vince ${A}` : x === "X" ? "Pareggio" : x;
   const gol = n => n === 1 ? "1 gol" : `${n} gol`;
   let r;
@@ -353,6 +375,21 @@ function evalLiveLeg(market, sel, h, a) {
   }
   if (market === "GGNG") return sel === "GG" ? (h > 0 && a > 0) : !(h > 0 && a > 0);
   if (market === "PD") return (tot % 2 === 0) ? sel === "Pari" : sel === "Dispari";
+  let r;
+  if ((r = market.match(/^([HA])OU(\d+(?:\.\d+)?)$/))) {
+    const g = r[1] === "H" ? h : a, line = Number(r[2]);
+    return sel === "Over" ? g > line : g < line;
+  }
+  if (market === "MG" && (r = String(sel).match(/^(\d+)-(\d+)$/))) return tot >= +r[1] && tot <= +r[2];
+  if (market === "CS") return sel === "Altro" ? (h > 3 || a > 3) : sel === `${h}-${a}`;
+  if (market === "COMBO" && (r = String(sel).match(/^([12X])\+(Over|Under)$/))) {
+    const e = r[1] === "1" ? h > a : r[1] === "2" ? a > h : h === a;
+    return e && (r[2] === "Over" ? tot > 2.5 : tot < 2.5);
+  }
+  if ((r = market.match(/^AH([+-]\d+(?:\.\d+)?)$/))) {
+    const L = Number(r[1]);
+    return sel === "1" ? h + L > a : h + L < a;
+  }
   return null;
 }
 
@@ -1974,7 +2011,7 @@ function renderSlipBox() {
     ${CART.length ? `<div class="bs-legs">${CART.map((x, i) => `<div class="bs-leg">
       <div style="min-width:0"><div class="leg-meta">${esc(x.league)}</div>
         <div style="font-weight:700;font-size:13.5px">${esc(x.home)} – ${esc(x.away)}</div>
-        <div class="leg-pick" style="margin-top:2px"><span>${esc(x.market_label)}</span><span class="pick">${esc(x.selection)}</span></div></div>
+        <div class="leg-pick" style="margin-top:2px"><span>${esc(x.market_label)}</span><span class="pick">${esc(pickText(x))}</span></div></div>
       <div class="leg-odd" style="min-width:60px;padding:5px 8px"><span class="olbl">Quota</span><span class="oval" style="font-size:15px">${odd(x.odds)}</span></div>
       <button type="button" class="bs-del" data-del="${i}" aria-label="Rimuovi ${esc(x.home)} – ${esc(x.away)}">${IC_X}</button>
     </div>`).join("")}</div>` : `<div class="empty" style="padding:26px 16px">Clicca una quota dal palinsesto per costruire la tua schedina.</div>`}
@@ -2145,7 +2182,7 @@ function formatCartWhatsApp() {
   ];
   for (const x of CART) {
     lines.push(`• *${x.home} - ${x.away}* (${x.league})`);
-    lines.push(`  ${x.market_label}: *${x.selection}* @ ${odd(x.odds)}`);
+    lines.push(`  *${pickText(x)}* @ ${odd(x.odds)}`);
   }
   lines.push("");
   lines.push(`💶 Importo: ${eur(stake)} · Quota tot: *${odd(totOdds)}* · Vincita pot: *${eur(stake * totOdds)}*`);
@@ -2201,7 +2238,7 @@ function slipHTML(s, compact, evMap) {
       <span class="dot ${dotCls}" title="${esc(ST[dotCls] || "")}"></span>
       <div class="pleg-info">
         <div class="pleg-match">${teamCrest(l.home_logo)} ${esc(l.home)} – ${teamCrest(l.away_logo)} ${esc(l.away)} ${sc}</div>
-        <div class="pleg-meta"><b>${esc(pickText(l))}</b></div>
+        <div class="pleg-meta"><b title="${esc(pickLong(l))}">${esc(pickText(l))}</b></div>
         <div class="pleg-meta" style="margin-top:0">${esc(l.league)} · ${esc(when(l.kickoff))}${phaseBadge(l.kickoff, l.status, l.event_id)}${est}${injBadge}</div>
       </div>
       <span class="pleg-odd">${odd(l.odds)}</span>

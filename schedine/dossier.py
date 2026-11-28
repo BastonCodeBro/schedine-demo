@@ -371,12 +371,16 @@ def dossier_guardrail(dossier, intel_item, market, sel, odds, model_p=None, mark
         return False, 0.0, [f"esito {sel} sconsigliato dalle notizie"]
 
     side = None
-    if market in ("1X2", "DNB") and sel in ("1", "2"):
+    if (market in ("1X2", "DNB", "HT1X2") or market.startswith("AH")) and sel in ("1", "2"):
         side = sel
     elif market == "DC" and sel == "1X":
         side = "1"
     elif market == "DC" and sel == "X2":
         side = "2"
+    elif market == "COMBO" and sel[:1] in ("1", "2"):
+        side = sel[:1]
+    over_bet = ((market in ("OU2.5", "OU3.5", "OU4.5", "OU5.5", "OU6.5") and sel == "Over")
+                or (market == "COMBO" and sel.endswith("Over")) or (market == "MG" and sel in ("3-5", "4-6")))
 
     if side and ((side == "1" and ("home" in avoid or "1" in avoid)) or (side == "2" and ("away" in avoid or "2" in avoid))):
         return False, 0.0, [f"lato {side} sconsigliato dalle notizie"]
@@ -411,7 +415,7 @@ def dossier_guardrail(dossier, intel_item, market, sel, odds, model_p=None, mark
             return False, 0.0, ["quota alta senza supporto convergente"]
 
     # 5. Coerenza modello-mercato su mercati principali
-    if model_p is not None and market_p is not None and market in ("1X2", "DNB", "OU1.5", "OU2.5", "OU3.5"):
+    if model_p is not None and market_p is not None and market not in ("DC", "CS", "PD"):
         if model_p < market_p - 0.08:
             return False, 0.0, ["modello statistico nettamente contrario"]
 
@@ -423,7 +427,7 @@ def dossier_guardrail(dossier, intel_item, market, sel, odds, model_p=None, mark
         ev_pen += 0.025
         warnings.append("fatica calendario ospite")
 
-    if market in ("OU2.5", "OU3.5") and sel == "Over":
+    if over_bet:
         if "low_scoring_env" in flags or ("home_scoring_drought" in flags and "away_scoring_drought" in flags):
             return False, 0.0, ["tendenza gol fortemente contraria all'Over"]
         if "home_scoring_drought" in flags or "away_scoring_drought" in flags:

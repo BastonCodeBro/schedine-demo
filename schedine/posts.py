@@ -59,8 +59,11 @@ REGOLE (importantissime):
 - Ogni testo deve essere DIVERSO da tutti gli altri e dai post recenti indicati: cambia attacco, struttura e parole.
   Vietato iniziare due testi nello stesso modo. Vietate frasi fatte generiche tipo "ho trovato una quota piu' alta del normale".
 - Cita sempre squadre e motivi CONCRETI presi dai dati (forma, casa/trasferta, assenze, notizie, classifica, derby...).
-- Linguaggio semplice per chi non e' esperto: niente sigle o gergo (vietati EV, Kelly, Dixon-Coles, xG, CLV, Brier,
+- Linguaggio semplice per chi non e' esperto: niente gergo tecnico (vietati EV, Kelly, Dixon-Coles, xG, CLV, Brier,
   "valore atteso", percentuali, decimali delle quote). Puoi dire "quota bassa/alta", "favorita", "sorpresa".
+- Quando citi una giocata usa la NOTAZIONE DEL MERCATO esattamente come in "giocata = ..." (es. "1", "X2", "Over 2.5",
+  "Under 3.5", "GG", "NG", "Multigol 2-4", "Casa Over 1.5", "1 + Over 2.5", "Handicap 1 (-1.5)", "Over 0.5 1°T"),
+  MAI frasi lunghe tipo "almeno 3 gol in tutto" o "vince il Milan" al posto del mercato.
 - Non inventare fatti che non sono nei dati. Niente inviti a scommettere soldi veri.
 - POST di una schedina nuova: 1-3 frasi, massimo 260 caratteri, al massimo 1 emoji.
 - REAZIONE a una schedina chiusa: 1-2 frasi, massimo 160 caratteri, nel carattere dell'agente
@@ -83,42 +86,32 @@ def ensure_table(db):
         db.conn.commit()
 
 
-def pick_text(market, sel, home, away):
-    """Versione Python (ridotta) del testo semplice della giocata usato nella dashboard."""
-    m, s, H, A = str(market or ""), str(sel or ""), home or "casa", away or "ospite"
-    esito = {"1": f"vince {H}", "2": f"vince {A}", "X": "pareggio"}
-    if m == "1X2":
-        return esito.get(s, s)
+def pick_text(market, sel, home=None, away=None):
+    """La giocata con la notazione del mercato, come nella dashboard: "1", "X2", "Over 2.5", "GG", "Multigol 2-4"."""
+    m, s = str(market or ""), str(sel or "")
+    if m in ("1X2", "DC", "GGNG", "PD"):
+        return s
     if m == "HT1X2":
-        return f"{esito.get(s, s)} nel primo tempo"
-    if m == "DC":
-        return {"1X": f"{H} non perde", "X2": f"{A} non perde", "12": "non finisce pari"}.get(s, s)
+        return f"{s} 1°T"
     if m == "DNB":
-        return f"{esito.get(s, s)} (rimborso se pari)"
+        return f"DNB {s}"
     r = re.match(r"^(HT)?OU(\d+(?:\.\d+)?)$", m)
     if r:
-        line = float(r.group(2))
-        tempo = " nel primo tempo" if r.group(1) else ""
-        return (f"almeno {int(line) + 1} gol{tempo}" if s == "Over" else
-                (f"nessun gol{tempo}" if int(line) == 0 else f"al massimo {int(line)} gol{tempo}"))
+        return f"{s} {r.group(2)}" + (" 1°T" if r.group(1) else "")
     r = re.match(r"^([HA])OU(\d+(?:\.\d+)?)$", m)
     if r:
-        team, line = (H if r.group(1) == "H" else A), float(r.group(2))
-        return f"{team} segna almeno {int(line) + 1} gol" if s == "Over" else f"{team} segna al massimo {int(line)} gol"
-    if m == "GGNG":
-        return "segnano entrambe" if s == "GG" else "almeno una non segna"
-    if m == "CS":
-        return f"risultato esatto {s}"
+        return f"{'Casa' if r.group(1) == 'H' else 'Ospite'} {s} {r.group(2)}"
     if m == "MG":
-        return f"tra {s.replace('-', ' e ')} gol in tutto"
+        return f"Multigol {s}"
+    if m == "CS":
+        return f"Esatto {s}"
     r = re.match(r"^([12X])\+(Over|Under)$", s) if m == "COMBO" else None
     if r:
-        return f"{esito.get(r.group(1), r.group(1))} e {'almeno 3 gol' if r.group(2) == 'Over' else 'al massimo 2 gol'}"
-    if m == "PD":
-        return f"totale gol {s.lower()}"
+        return f"{r.group(1)} + {r.group(2)} 2.5"
     r = re.match(r"^AH([+-]\d+(?:\.\d+)?)$", m)
     if r:
-        return f"handicap {r.group(1)} su {H if s == '1' else A}"
+        line = float(r.group(1)) * (-1 if s == "2" else 1)
+        return f"Handicap {s} ({line:+g})"
     return f"{m} {s}"
 
 

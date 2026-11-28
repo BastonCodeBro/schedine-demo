@@ -9,6 +9,7 @@ import html
 import json
 import os
 import urllib.request
+from .posts import pick_text
 
 PUBLIC_URL = "https://bastoncodebro.github.io/schedine-demo/"
 
@@ -76,7 +77,7 @@ def notify(db):
             (s["id"],),
         )
         legs_lines = "\n".join(
-            f"• <b>{html.escape(l['home'])} – {html.escape(l['away'])}</b>: {html.escape(l['market'])} {html.escape(l['selection'])} @ {l['odds']:.2f}"
+            f"• <b>{html.escape(l['home'])} – {html.escape(l['away'])}</b>: {html.escape(pick_text(l['market'], l['selection']))} @ {l['odds']:.2f}"
             for l in legs[:5]
         )
         msg = (

@@ -11,6 +11,8 @@ Per ogni esito il programma conosce:
 """
 import math
 import random
+import time
+import zlib
 
 from . import systems
 from .dossier import CORE_LEAGUES, dossier_guardrail
@@ -181,6 +183,159 @@ def _model_prob(c, ctx, cache):
     return cache[eid] and cache[eid].get(c.market, {}).get(c.sel)
 
 
+# --- Tutti i mercati -----------------------------------------------------------------------
+# Ogni portafoglio trova la sua lettura della partita sui mercati principali (dove ci sono le
+# quote reali dei bookmaker), poi la esprime nel mercato che la paga meglio: handicap, multigol,
+# gol di una squadra, combo, primo tempo, GG/NG, pari/dispari... Per farlo sposta i gol attesi
+# del modello finche' riproducono la sua probabilita' e ricalcola tutti gli altri mercati.
+
+def mkt_family(market):
+    if market == "HT1X2" or market.startswith("HTOU"):
+        return "HT"
+    if market.startswith(("HOU", "AOU")):
+        return "SQUADRA"
+    if market.startswith("AH"):
+        return "AH"
+    if market.startswith("OU"):
+        return "OU"
+    return market
+
+
+def _lever(market, sel):
+    """Quale leva del modello muove l'esito: supremazia casa, gol totali o gol di una squadra."""
+    if market in ("1X2", "DNB", "HT1X2") or market.startswith("AH"):
+        return {"1": ("sup", 1), "2": ("sup", -1)}.get(sel)
+    if market == "DC":
+        return {"1X": ("sup", 1), "X2": ("sup", -1)}.get(sel)
+    if market.startswith(("OU", "HTOU")):
+        return {"Over": ("tot", 1), "Under": ("tot", -1)}.get(sel)
+    if market == "GGNG":
+        return {"GG": ("tot", 1), "NG": ("tot", -1)}.get(sel)
+    if market.startswith("HOU"):
+        return {"Over": ("home", 1), "Under": ("home", -1)}.get(sel)
+    if market.startswith("AOU"):
+        return {"Over": ("away", 1), "Under": ("away", -1)}.get(sel)
+    return None
+
+
+def _view_probs(c, p_view, cache, min_delta=0.008):
+    """Probabilita' di tutti i mercati secondo la lettura del portafoglio (p_view sull'esito c)."""
+    ex = c.event.get("extra") or {}
+    lh, la, lev = ex.get("lh"), ex.get("la"), _lever(c.market, c.sel)
+    if not lh or not la or not lev:
+        return None
+    delta = max(0.0, p_view - (c.sharp or c.prob))
+    if delta < min_delta:
+        return None
+    key = (c.event["id"], c.market, c.sel, round(delta, 3))
+    if key in cache:
+        return cache[key]
+    p0 = (market_probabilities(lh, la).get(c.market) or {}).get(c.sel)
+    if p0 is None:
+        cache[key] = None
+        return None
+    target = min(0.97, p0 + delta)
+    kind, sgn = lev
+
+    def lam(x):
+        e = math.exp(x)
+        if kind == "sup":
+            return lh * e, la / e
+        if kind == "tot":
+            return lh * e, la * e
+        if kind == "home":
+            return lh * e, la
+        return lh, la * e
+
+    if delta < 0.002:
+        cache[key] = market_probabilities(lh, la)
+        return cache[key]
+    lo, hi = (0.0, 0.8) if sgn > 0 else (-0.8, 0.0)
+    for _ in range(14):
+        mid = (lo + hi) / 2
+        p = market_probabilities(*lam(mid))[c.market][c.sel]
+        if (p < target) == (sgn > 0):
+            lo = mid
+        else:
+            hi = mid
+    cache[key] = market_probabilities(*lam((lo + hi) / 2))
+    return cache[key]
+
+
+def _family_penalty(ctx, bot_id, market):
+    """Spinge a ruotare i mercati: penalizza le famiglie gia' giocate spesso negli ultimi giorni."""
+    hist = ctx.setdefault("_mkt_hist", {})
+    if bot_id not in hist:
+        cnt = {}
+        db = ctx.get("db")
+        if db is not None:
+            try:
+                for r in db.q("""SELECT l.market FROM legs l JOIN slips s ON s.id=l.slip_id
+                                 WHERE s.bot_id=? AND s.created_at >= datetime('now', '-5 days')""", (bot_id,)):
+                    f = mkt_family(r["market"])
+                    cnt[f] = cnt.get(f, 0) + 1
+            except Exception:
+                cnt = {}
+        hist[bot_id] = cnt
+    cnt = hist[bot_id]
+    run = ctx.setdefault("_mkt_run", {})
+    ctx.setdefault("_day", time.strftime("%Y-%m-%d"))
+    fam = mkt_family(market)
+    tot = sum(cnt.values())
+    share = cnt.get(fam, 0) / tot if tot >= 4 else 0.0
+    jitter = (zlib.crc32(f"{bot_id}|{market}|{ctx.get('_day', '')}".encode()) % 1000) / 1000 * 0.015
+    return 0.10 * share + 0.02 * run.get(fam, 0) + jitter
+
+
+def _express(bot_id, c, p, ev, sm, ctx, mcache, *, odds_rng, p_rng, min_ev, exclude=(), max_ratio=1.3,
+             align=0.01, min_delta=0.008, p_weight=0.0):
+    """Sceglie il mercato con cui giocare la stessa lettura della partita.
+
+    c, p, ev, sm: la selezione trovata dal portafoglio sul mercato principale. Restituisce
+    (selezione, probabilita', valore atteso, moltiplicatore puntata) sul mercato scelto,
+    che puo' essere quello di partenza se nessun altro lo esprime meglio."""
+    options = [(ev + p_weight * p - _family_penalty(ctx, bot_id, c.market), c, p, ev, sm)]
+    view = _view_probs(c, p, ctx.setdefault("_view_cache", {}), min_delta=min_delta)
+    if view:
+        eid = c.event["id"]
+        dos = (ctx.get("dossiers") or {}).get(eid)
+        item = (ctx.get("intel") or {}).get(eid)
+        ex = c.event.get("extra") or {}
+        base = _view_probs(c, c.sharp or c.prob, ctx["_view_cache"], min_delta=0.0) if ex.get("lh") else None
+        for a in (ctx.get("by_event") or {}).get(eid, ()):
+            if a.market == c.market:
+                continue
+            pv = (view.get(a.market) or {}).get(a.sel)
+            pm = a.sharp or a.prob
+            # confronto con la stessa partita letta dal mercato (per le quote stimate: gli stessi gol attesi)
+            ref = pm if a.real or not base else (base.get(a.market) or {}).get(a.sel, pm)
+            if not pv or not pm or not ref or pv < ref + align or pv / ref > max_ratio:
+                continue  # solo esiti che la lettura spinge davvero, senza esagerare
+            if a.real and exclude:
+                price, book = a.best(exclude=exclude)
+                if not price:
+                    continue
+                a = a.priced(price, book)
+            if not odds_rng[0] <= a.odds <= odds_rng[1] or not p_rng[0] <= pv <= p_rng[1]:
+                continue
+            ok, ev_pen, a_sm = _learn(ctx, bot_id, a)
+            if not ok:
+                continue
+            g_ok, g_pen, _ = dossier_guardrail(dos, item, a.market, a.sel, a.odds,
+                                               model_p=_model_prob(a, ctx, mcache), market_p=pm)
+            if not g_ok:
+                continue
+            ev_a = pv * a.odds - 1
+            if ev_a < min_ev + ev_pen + g_pen:
+                continue
+            options.append((ev_a + p_weight * pv - _family_penalty(ctx, bot_id, a.market), a, pv, ev_a, a_sm))
+    best = max(options, key=lambda o: o[0])
+    run = ctx.setdefault("_mkt_run", {})
+    fam = mkt_family(best[1].market)
+    run[fam] = run.get(fam, 0) + 1  # la selezione successiva tendera' a un altro mercato
+    return best[1], best[2], best[3], best[4]
+
+
 class Marco(Bot):
     id, name, nick = "value", "Marco", "lo Sharp"
     description = ("Cerca valore reale rispetto ai bookmaker sharp (Pinnacle/exchange) su orizzonte 72h, "
@@ -224,6 +379,9 @@ class Marco(Bot):
             ev = p * price - 1
             min_ev = (0.03 if age > 12 else 0.022) + ev_pen + g_pen
             if ev >= min_ev and p >= 0.25:
+                cand, p, _, sm = _express(self.id, cand, p, ev, sm, ctx, mcache, odds_rng=(1.35, 3.60),
+                                           p_rng=(0.25, 0.90), min_ev=min_ev - ev_pen - g_pen,
+                                           exclude=SHARP_BOOKS + (DK,))
                 pool.append((ev, p, sm, cand))
         pool.sort(key=lambda x: x[0], reverse=True)
         picks = _unique_by_event(pool, lambda x: x[3])
@@ -339,6 +497,9 @@ class Giulia(Bot):
             lo_p = 0.60 if c.market in ("OU1.5", "OU2.5", "DC") else 0.56
             ev = p * c.odds - 1
             if lo_p <= p <= 0.85 and ev >= -0.01 + ev_pen + g_pen:
+                c, p, _, sm = _express(self.id, c, p, ev, sm, ctx, mcache, odds_rng=(1.25, 2.10),
+                                        p_rng=(0.60, 0.86), min_ev=-0.06, align=-0.002, min_delta=0.0,
+                                        max_ratio=1.25, p_weight=0.25)
                 form_bonus = 0.015 if dos and (("1" in c.sel and "home_hot" in (dos.get("flags") or [])) or ("2" in c.sel and "away_hot" in (dos.get("flags") or []))) else 0.0
                 pool.append((ev + form_bonus, p, sm, c))
         pool.sort(key=lambda x: (x[0], x[1]), reverse=True)
@@ -457,6 +618,8 @@ class Luca(Bot):
             p = 0.72 * market_p + 0.28 * mp + d
             ev = p * c.odds - 1
             if ev >= 0.025 + ev_pen + g_pen:
+                c, p, _, sm = _express(self.id, c, p, ev, sm, ctx, model_cache, odds_rng=(1.40, 3.40),
+                                        p_rng=(0.28, 0.85), min_ev=0.025)
                 pool.append((ev, gap, p, sm, c))
         pool.sort(key=lambda x: x[0], reverse=True)
         picks = _unique_by_event(pool, lambda x: x[4])
@@ -539,7 +702,7 @@ class Sofia(Bot):
 
 class Andrea(Bot):
     id, name, nick = "caos", "Andrea", "il Segugio"
-    description = ("Sfrutta notizie fresche e assenze pesanti su orizzonte 72h (1X2, DNB, DC, OU2.5, GGNG, "
+    description = ("Sfrutta notizie fresche e assenze pesanti su orizzonte 72h (su tutti i mercati, "
                    "quote 1.45-4.00) componendo sistemi a copertura (Patent, Trixie, Yankee, Canadian, 3/4, 3/5) "
                    "e multiple ad alto potenziale. Niente singole.")
     daily_max = 3
@@ -600,6 +763,8 @@ class Andrea(Bot):
             p = base_p + d * (0.65 if move > 0.02 else 1.0)
             ev = p * c.odds - 1
             if ev >= 0.025 + ev_pen + g_pen:
+                c, p, _, sm = _express(self.id, c, p, ev, sm, ctx, mcache, odds_rng=(1.45, 4.00),
+                                        p_rng=(0.24, 0.80), min_ev=0.025, max_ratio=1.6)
                 pool.append((ev, d, item, sm, c))
         pool.sort(key=lambda x: (x[0], x[1]), reverse=True)
         picks = _unique_by_event(pool, lambda x: x[4])
@@ -742,6 +907,8 @@ class Davide(Bot):
 
             ev = p_final * c.odds - 1
             if ev >= 0.022 + ev_pen + g_pen and p_final >= 0.30:
+                c, p_final, _, sm = _express(self.id, c, p_final, ev, sm, ctx, mcache, odds_rng=(1.35, 3.60),
+                                              p_rng=(0.30, 0.88), min_ev=0.022)
                 is_banker = trap_prob <= 0.35 and data_clarity >= 2.0 and p_final >= 0.56
                 pool.append((ev, data_clarity, p_final, trap_prob, is_banker, sm, c))
 
