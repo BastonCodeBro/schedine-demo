@@ -75,7 +75,8 @@ def slips(engine, bot="", status="", limit=40):
         where.append("s.bot_id=?"); args.append(bot)
     if status:
         where.append("s.status=?"); args.append(status)
-    sql = ("SELECT s.*, b.name AS bot_name FROM slips s JOIN bots b ON b.id=s.bot_id "
+    sql = ("SELECT s.*, b.name AS bot_name, p.post, p.reaction FROM slips s JOIN bots b ON b.id=s.bot_id "
+           "LEFT JOIN slip_posts p ON p.slip_id=s.id "
            + ("WHERE " + " AND ".join(where) if where else "")
            + " ORDER BY s.id DESC LIMIT ?")
     rows = db.q(sql, args + [int(limit)])

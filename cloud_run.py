@@ -41,6 +41,11 @@ def main():
         engine.last_error = f"{type(e).__name__}: {e}"
         traceback.print_exc()
     try:
+        from schedine import posts
+        posts.update(engine.db, engine.cfg)
+    except Exception as e:
+        print(f"[post] errore: {type(e).__name__}: {e}")
+    try:
         from schedine import podcast
         podcast.update(engine.db, engine.cfg)
     except Exception as e:
@@ -54,9 +59,10 @@ def main():
         src = os.path.join(static_dir, asset)
         if os.path.exists(src):
             shutil.copy(src, os.path.join(args.site, asset))
-    icons_src = os.path.join(static_dir, "icons")
-    if os.path.isdir(icons_src):
-        shutil.copytree(icons_src, os.path.join(args.site, "icons"), dirs_exist_ok=True)
+    for sub in ("icons", "avatars"):
+        sub_src = os.path.join(static_dir, sub)
+        if os.path.isdir(sub_src):
+            shutil.copytree(sub_src, os.path.join(args.site, sub), dirs_exist_ok=True)
     try:
         from schedine import telegram_notify
         telegram_notify.notify(engine.db)

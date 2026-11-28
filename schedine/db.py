@@ -48,6 +48,9 @@ CREATE TABLE IF NOT EXISTS assets (
     key TEXT PRIMARY KEY, mime TEXT, data BLOB, at REAL
 );
 CREATE INDEX IF NOT EXISTS ix_history_bot ON history(bot_id);
+CREATE TABLE IF NOT EXISTS slip_posts (
+    slip_id INTEGER PRIMARY KEY, post TEXT, reaction TEXT, model TEXT, at REAL, tries INTEGER DEFAULT 0
+);
 """
 
 
@@ -106,7 +109,7 @@ class DB:
 
     def wipe(self):
         with self.lock:
-            for t in ("meta", "bots", "events", "event_odds", "slips", "legs", "history", "results", "intel", "dossiers", "decisions", "match_embeddings", "assets"):
+            for t in ("meta", "bots", "events", "event_odds", "slips", "legs", "history", "results", "intel", "dossiers", "decisions", "match_embeddings", "assets", "slip_posts"):
                 self.conn.execute(f"DELETE FROM {t}")
             self.conn.commit()
             self.conn.execute("VACUUM")

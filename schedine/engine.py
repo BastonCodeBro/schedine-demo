@@ -352,6 +352,7 @@ class Engine:
             with self.db.lock:
                 for t in ("legs", "slips", "history"):
                     self.db.conn.execute(f"DELETE FROM {t}")
+                self.db.conn.execute("DELETE FROM slip_posts")
                 self.db.conn.execute("DELETE FROM meta WHERE key IN ('ai_next_call', 'decision_next_call')")
                 self.db.conn.execute("UPDATE bots SET bankroll=start_bankroll")
                 for b in ALL_BOTS:
@@ -366,6 +367,9 @@ class Engine:
                 try:
                     self.tick()
                     self.last_error = None
+                    if self.provider.name == "real":
+                        from . import posts
+                        posts.update(self.db, self.cfg, budget_s=90)
                 except Exception as e:
                     self.last_error = f"{type(e).__name__}: {e}"
                     traceback.print_exc()

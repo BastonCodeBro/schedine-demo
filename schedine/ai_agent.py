@@ -46,6 +46,13 @@ ROLE_PRIORITY = {
         "gemini-3.6-flash",
         "gemini-4-hydrogen",
     ],
+    "posts": [
+        "gemini-4-hydrogen",
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+        "gemini-3.5-flash-lite",
+        "gemma-4-31b-it",
+    ],
     "podcast": [
         "gemini-3.8-flash",
         "gemini-3.5-flash-lite",
@@ -278,7 +285,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
     raw_sb = db.get_meta("ai_search_blocked", {})
     search_blocked = {} if isinstance(raw_sb, (int, float)) else {m: t for m, t in (raw_sb or {}).items() if t > time.time()}
 
-    thinking_level = "low" if role in ("intel", "podcast") else "medium"
+    thinking_level = "low" if role in ("intel", "podcast", "posts") else "medium"
     tried, started, data, model = [], time.time(), None, None
     used_search, used_url = False, False
 
