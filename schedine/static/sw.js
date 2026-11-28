@@ -1,8 +1,9 @@
-const CACHE_NAME = "combibet-shell-v8";
+const CACHE_NAME = "combibet-shell-v9";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
   "./app.js",
+  "./theme.js",
   "./logo.svg",
   "./logo-full.svg",
   "./og-card.png",

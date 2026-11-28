@@ -17,17 +17,7 @@
 <meta name="twitter:image" content="https://bastoncodebro.github.io/schedine-demo/og-card.png">
 <meta name="application-name" content="CombiBet">
 <meta name="theme-color" content="#ffffff" id="themeColor">
-<script>
-/* Tema chiaro/scuro: scelta salvata dall'utente, altrimenti quello del dispositivo */
-(function () {
-  var t = null;
-  try { t = localStorage.getItem("cb_theme"); } catch (e) {}
-  if (t !== "light" && t !== "dark") t = window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  document.documentElement.setAttribute("data-theme", t);
-  var m = document.getElementById("themeColor");
-  if (m) m.setAttribute("content", t === "dark" ? "#0e1116" : "#ffffff");
-})();
-</script>
+<script src="theme.js"></script>
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="CombiBet">
@@ -106,6 +96,13 @@ select.btn { appearance: none; }
 .theme-btn .t-sun { display: none; }
 :root[data-theme="dark"] .theme-btn .t-sun { display: block; }
 :root[data-theme="dark"] .theme-btn .t-moon { display: none; }
+@media (max-width: 420px) {
+  .top-in { gap: 6px; }
+  .brand { font-size: 18px; gap: 7px; }
+  .theme-btn { width: 32px; height: 32px; border-radius: 10px; }
+  #authBar { gap: 6px !important; }
+  #authBar .btn { padding: 0 9px; }
+}
 :root[data-theme="dark"] .icon-btn { border-color: var(--line); }
 .icon-btn:hover { border-color: var(--ink2); }
 .link-btn { border: 0; background: none; padding: 0; color: var(--ink); font: inherit; font-weight: 700; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
