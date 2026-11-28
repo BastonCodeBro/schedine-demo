@@ -3924,7 +3924,8 @@ function renderNotifPerm() {
   const box = $("notifPermBox");
   if (!box) return;
   if (!("Notification" in window)) {
-    const hint = iosNotifyHint();
+    // Su iPhone da Safari lo spiega gia' la voce fissa "Aggiungi alla schermata Home".
+    const hint = appPromoPlatform() === "ios" ? "" : iosNotifyHint();
     box.hidden = !hint;
     if (hint) box.innerHTML = `<span>📲 ${hint}</span>`;
     return;
@@ -3938,9 +3939,55 @@ function renderNotifPerm() {
     ${denied ? "" : `<button type="button" class="btn sm ${active ? "ghost" : "primary"}" id="notifPushToggle">${active ? "Disattiva" : "Attiva avvisi"}</button>`}`;
   if ($("notifPushToggle")) $("notifPushToggle").onclick = toggleDeviceNotify;
 }
+
+/* Voce fissa nelle notifiche per chi usa CombiBet dal browser del telefono: "scarica l'app".
+   Sparisce dentro l'app, dopo aver scaricato l'APK / installato l'app, o se il browser vede l'app Android gia' installata. */
+const APP_GOT_KEY = "combibet_app_got";
+const APK_URL = "https://github.com/BastonCodeBro/schedine-demo/releases/download/app-latest/CombiBet.apk";
+let relatedAppInstalled = false;
+function runningInApp() {
+  return IS_NATIVE_APP || navigator.standalone === true || !!window.matchMedia?.("(display-mode: standalone)").matches;
+}
+function markAppGot() {
+  try { localStorage.setItem(APP_GOT_KEY, String(Date.now())); } catch (e) {}
+}
+function appPromoPlatform() {
+  if (runningInApp() || relatedAppInstalled) return "";
+  try { if (localStorage.getItem(APP_GOT_KEY)) return ""; } catch (e) {}
+  if (isAppleMobile()) return "ios";
+  if (/Android/i.test(navigator.userAgent || "")) return "android";
+  return "";
+}
+function renderNotifAppPromo() {
+  const box = $("notifAppBox");
+  if (!box) return;
+  const p = appPromoPlatform();
+  box.hidden = !p;
+  if (!p) { box.innerHTML = ""; return; }
+  box.innerHTML = p === "android"
+    ? `<div class="n-item n-app"><span class="n-ic">📲</span><span class="n-body">
+        <b>Scarica l'app CombiBet per Android</b>
+        <span class="n-app-txt">Si apre con un tocco dalla schermata Home, con avvisi e condivisione diretta su WhatsApp.</span>
+        <span class="n-app-act"><a class="btn sm primary" id="notifApkBtn" href="${APK_URL}" target="_blank" rel="noopener noreferrer">Scarica l'app</a>
+        <button type="button" class="btn sm ghost" id="notifAppHow">Come si installa</button></span></span></div>`
+    : `<div class="n-item n-app"><span class="n-ic">📲</span><span class="n-body">
+        <b>Scarica l'app CombiBet su iPhone</b>
+        <span class="n-app-txt">In Safari tocca <b>Condividi</b> (quadrato con freccia in su) → <b>Aggiungi a schermata Home</b>, poi apri CombiBet dall'icona: lì arrivano anche gli avvisi.</span>
+        <span class="n-app-act"><button type="button" class="btn sm primary" id="notifAppDone">Fatto, l'ho aggiunta</button></span></span></div>`;
+  if ($("notifApkBtn")) $("notifApkBtn").onclick = () => { markAppGot(); setTimeout(renderNotifModal, 400); };
+  if ($("notifAppHow")) $("notifAppHow").onclick = () => swapOverlay(closeNotifModal, openAppModal);
+  if ($("notifAppDone")) $("notifAppDone").onclick = () => { markAppGot(); renderNotifModal(); };
+}
+if (navigator.getInstalledRelatedApps && !runningInApp()) {
+  navigator.getInstalledRelatedApps().then(apps => {
+    if (apps && apps.length) { relatedAppInstalled = true; renderNotifAppPromo(); }
+  }).catch(() => {});
+}
+
 function renderNotifModal() {
   const flt = $("notifFilters"), list = $("notifList"), readBtn = $("notifReadAll");
   if (!flt || !list) return;
+  renderNotifAppPromo();
   renderNotifPerm();
   const all = allNotifications();
   if (readBtn) readBtn.hidden = !all.some(x => x.unread);
@@ -4296,6 +4343,8 @@ window.addEventListener("beforeinstallprompt", e => {
 });
 window.addEventListener("appinstalled", () => {
   deferredInstallPrompt = null;
+  markAppGot();
+  if ($("notifModal") && !$("notifModal").hidden) renderNotifModal();
   if (!$("appModal").hidden) renderPwaInstallBox();
 });
 if ("serviceWorker" in navigator && location.protocol !== "file:") {
