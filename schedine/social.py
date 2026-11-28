@@ -329,6 +329,11 @@ def update(db, cfg=None, budget_s=90, rng=None):
         return 0
     involved = sorted({t["bot"] for t in tasks})
     personas = "\n".join(f"- {PERSONAS[b][0]} ({PERSONAS[b][1]}): {PERSONAS[b][2]}" for b in involved)
+    recent = db.q("SELECT bot_id, text FROM social ORDER BY id DESC LIMIT 14")
+    if recent:
+        personas += ("\n\nTesti recenti gia' pubblicati (NON ripeterne attacchi, giri di frase o formule come "
+                     "'la penso esattamente come te'):\n"
+                     + "\n".join(f"- {NAMES.get(r['bot_id'], r['bot_id'])}: {r['text'][:120]}" for r in recent))
     prompt = PROMPT.format(personas=personas, tasks="\n".join(f"{t['id']}. {t['brief']}" for t in tasks))
     data, model = gemini_json(prompt, db, cfg, search=False, label="social", budget_s=budget_s, role="posts")
     texts = {}
