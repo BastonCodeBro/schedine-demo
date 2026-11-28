@@ -97,6 +97,8 @@ select.btn { appearance: none; }
 :root[data-theme="dark"] .theme-btn .t-sun { display: block; }
 :root[data-theme="dark"] .theme-btn .t-moon { display: none; }
 .search-btn { min-height: 38px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; font-size: 13.5px; }
+.notif-btn { position: relative; width: 38px; height: 38px; border-radius: 11px; }
+.notif-badge { position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--live); color: #fff; font-size: 10.5px; font-weight: 800; display: grid; place-items: center; border: 2px solid var(--card); font-variant-numeric: tabular-nums; }
 @media (max-width: 760px) {
   .search-btn { width: 38px; min-height: 38px; padding: 0; border-radius: 11px; }
   .search-btn .search-lbl { display: none; }
@@ -104,7 +106,7 @@ select.btn { appearance: none; }
 @media (max-width: 420px) {
   .top-in { gap: 6px; }
   .brand { font-size: 18px; gap: 7px; }
-  .theme-btn { width: 32px; height: 32px; border-radius: 10px; }
+  .theme-btn, .notif-btn { width: 32px; height: 32px; border-radius: 10px; }
   .search-btn { width: 32px; min-height: 32px; border-radius: 10px; }
   #authBar { gap: 6px !important; }
   #authBar .btn { padding: 0 9px; }
@@ -826,6 +828,23 @@ footer a, footer .link-btn { color: var(--ink2); font-weight: 600; }
 .p-info { min-width: 0; flex: 1; display: grid; line-height: 1.25; }
 .p-name { font-weight: 800; font-size: 14.5px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .p-sub { font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.notif-modal { width: min(500px, 100%); max-height: 86vh; grid-template-rows: auto auto auto 1fr; }
+.notif-hd { display: flex; align-items: center; gap: 10px; padding-right: 48px; }
+.notif-hd h3 { padding-right: 0; }
+.notif-perm { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 9px 12px; border-radius: var(--r-md); background: var(--bg); border: 1px solid var(--line); font-size: 12.5px; color: var(--ink2); }
+.notif-list { display: grid; gap: 6px; overflow-y: auto; max-height: 52vh; align-content: start; }
+.n-item { display: flex; align-items: flex-start; gap: 10px; width: 100%; text-align: left; padding: 10px 12px; border-radius: var(--r-md); border: 1px solid var(--line); background: var(--card); cursor: pointer; color: inherit; }
+.n-item.unread { background: var(--pend-bg); border-color: transparent; }
+.n-item:hover { border-color: var(--ink2); }
+.n-ic { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: var(--chip); font-size: 15px; flex: none; }
+.n-body { min-width: 0; flex: 1; display: grid; gap: 2px; font-size: 13.5px; line-height: 1.35; }
+.n-prev { font-size: 12.5px; color: var(--ink2); overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.n-time { font-size: 11.5px; color: var(--muted); }
+.n-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--live); flex: none; margin-top: 6px; }
+.toast-stack { position: fixed; top: 74px; right: 16px; z-index: 80; display: grid; gap: 8px; width: min(360px, calc(100vw - 24px)); pointer-events: none; }
+.toast { pointer-events: auto; display: flex; align-items: flex-start; gap: 10px; padding: 11px 14px; border-radius: var(--r-lg); background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow-lg); cursor: pointer; text-align: left; color: var(--ink); animation: toastIn .2s ease-out; }
+@keyframes toastIn { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
+@media (max-width: 760px) { .toast-stack { top: 64px; right: 12px; left: 12px; width: auto; } }
 .mm-team-in { display: inline-flex; align-items: center; gap: 8px; }
 .mm-team.r .mm-team-in { flex-direction: row-reverse; }
 .weather-pill { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--chip); color: var(--ink2); white-space: nowrap; }
@@ -978,6 +997,10 @@ footer a, footer .link-btn { color: var(--ink2); font-weight: 600; }
     </button>
     <button type="button" class="btn ghost search-btn" id="openPeopleModal" aria-label="Cerca persone" title="Cerca persone e agenti">
       <svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg><span class="search-lbl">Cerca</span>
+    </button>
+    <button type="button" class="icon-btn notif-btn" id="openNotifModal" aria-label="Notifiche" title="Notifiche">
+      <svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+      <span class="notif-badge" id="notifBadge" hidden>0</span>
     </button>
     <button type="button" class="icon-btn theme-btn" id="themeBtn" aria-label="Passa al tema scuro" title="Tema scuro">
       <svg class="ic t-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
@@ -1311,6 +1334,19 @@ footer a, footer .link-btn { color: var(--ink2); font-weight: 600; }
   </div>
 </div>
 
+<div class="modal-bg" id="notifModal" hidden>
+  <div class="modal notif-modal" role="dialog" aria-modal="true" aria-labelledby="notifModalTitle">
+    <button class="close" id="notifClose" aria-label="Chiudi"><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    <div class="notif-hd">
+      <h3 id="notifModalTitle">Notifiche</h3>
+      <button type="button" class="btn sm ghost" id="notifReadAll" hidden>Segna lette</button>
+    </div>
+    <div class="notif-perm" id="notifPermBox"></div>
+    <div class="filters" id="notifFilters" style="margin:0"></div>
+    <div class="notif-list" id="notifList"></div>
+  </div>
+</div>
+
 <div class="story" id="storyView" hidden role="dialog" aria-modal="true" aria-label="Storie degli agenti">
       <div class="story-frame" id="storyFrame">
         <div class="story-bars" id="storyBars"></div>
@@ -1319,6 +1355,7 @@ footer a, footer .link-btn { color: var(--ink2); font-weight: 600; }
         <div class="story-foot" id="storyFoot"></div>
       </div>
     </div>
+<div class="toast-stack" id="toastStack" aria-live="polite"></div>
 <script src="app.js" defer></script>
 </body>
 </html>

@@ -249,6 +249,13 @@ let peopleQuery = "", peopleFilter = "", peopleRemote = [], peopleTimer = 0, peo
 let FOLLOW = new Set();
 /* social: voci degli agenti (cloud), commenti/condivisioni delle persone (Supabase), post delle persone */
 let SOCIAL = [], UCOMMENTS = [], USHARES = [], USER_SLIPS = [], OPEN_THREADS = new Set(), REPLY_TO = {}, DRAFTS = {}, SHARE_BOX = null;
+let MY_PENDING_SLIPS = [], SB_NOTIFS = [], GOAL_NOTIFS = [], NOTIF_SEEN_LOCAL = new Set(), NOTIF_TOASTED = new Set(), notifBooted = false, notifFilter = "";
+try {
+  const g = JSON.parse(localStorage.getItem("combibet_goal_notifs") || "[]");
+  if (Array.isArray(g)) GOAL_NOTIFS = g.filter(x => x && x.id && (Date.now() - Date.parse(x.created_at || 0)) < 86400_000).slice(0, 40);
+  const s = JSON.parse(localStorage.getItem("combibet_notif_seen") || "[]");
+  if (Array.isArray(s)) NOTIF_SEEN_LOCAL = new Set(s.slice(-200));
+} catch (e) {}
 try { FOLLOW = new Set(JSON.parse(localStorage.getItem("combibet_follow") || "[]") || []); } catch (e) { FOLLOW = new Set(); }
 let radarSearch = "", radarOnlyBets = false;
 let evSearch = "", evLeague = "", evDay = "", evLimit = 25, expandedEvents = new Set();
@@ -480,7 +487,10 @@ function evalLiveLeg(market, sel, h, a) {
 /* ---------- Supabase Auth & API ---------- */
 const sbHeaders = token => token ? { "apikey": SB_KEY, "Authorization": "Bearer " + token } : { "apikey": SB_KEY };
 function saveAuth(a) { AUTH = a; localStorage.setItem("schedine_auth", JSON.stringify(a)); }
-function clearAuth() { AUTH = null; ME = null; localStorage.removeItem("schedine_auth"); renderAuthBar(); }
+function clearAuth() {
+  AUTH = null; ME = null; MY_PENDING_SLIPS = []; SB_NOTIFS = [];
+  localStorage.removeItem("schedine_auth"); renderAuthBar(); renderNotifBadge();
+}
 async function ensureSession() {
   if (!AUTH || !AUTH.refresh_token) return null;
   if (!AUTH.expires_at || Date.now() / 1000 > AUTH.expires_at - 60) {
@@ -498,13 +508,25 @@ async function ensureSession() {
   return AUTH.access_token;
 }
 async function loadMe() {
-  if (!AUTH?.user?.id) { ME = null; renderAuthBar(); return; }
+  if (!AUTH?.user?.id) { ME = null; MY_PENDING_SLIPS = []; SB_NOTIFS = []; renderAuthBar(); renderNotifBadge(); return; }
   try {
     const r = await fetch(`${SB_URL}/rest/v1/leaderboard_users?id=eq.${encodeURIComponent(AUTH.user.id)}&select=*`,
                           { headers: sbHeaders(), cache: "no-store" });
     if (r.ok) { const rows = await r.json(); ME = rows[0] || null; if (ME) USER_AV.set(ME.id, ME.avatar || ""); }
   } catch (e) {}
   renderAuthBar();
+  if (ME) await Promise.all([loadMyPendingSlips(), loadNotifications()]);
+}
+async function loadMyPendingSlips() {
+  if (!ME?.id) { MY_PENDING_SLIPS = []; return; }
+  try {
+    const r = await fetch(`${SB_URL}/rest/v1/user_slips?user_id=eq.${encodeURIComponent(ME.id)}&status=eq.pending&select=id,status,user_legs(*)&order=id.desc&limit=50`,
+      { headers: sbHeaders(), cache: "no-store" });
+    if (r.ok) {
+      const rows = await r.json();
+      if (Array.isArray(rows)) MY_PENDING_SLIPS = rows;
+    }
+  } catch (e) {}
 }
 async function loadLeaderboard() {
   try {
@@ -977,6 +999,7 @@ window.addEventListener("popstate", () => {
   if (skipPop > 0) { skipPop--; return; }
   if (navDepth > 0) navDepth--;
   if (storyState) closeStories(true);
+  else if ($("notifModal") && !$("notifModal").hidden) closeNotifModal(true);
   else if ($("peopleModal") && !$("peopleModal").hidden) closePeopleModal(true);
   else if ($("sofiaModal") && !$("sofiaModal").hidden) closeSofiaModal(true);
   else if (!$("authModal").hidden) closeAuthModal(true);
@@ -1761,19 +1784,36 @@ async function fetchLiveScoreboard(manual = false) {
     if (liveDayOffset === 0) {
       let liveCount = 0;
       const bMap = liveBetsIndex();
+      const myLegsMap = myBetLegsByEvent();
       for (const m of list) {
         if (m.state === "in") liveCount++;
         const prev = PREV_SCORES[m.id];
         if (prev && m.h != null && m.a != null && (m.h !== prev.h || m.a !== prev.a)) {
           GOAL_FLASH.set(m.id, now + 15000);
-          if (liveNotify && "Notification" in window && Notification.permission === "granted" && (FAV_MATCHES.has(m.id) || bMap.has(m.id))) {
-            const title = `⚽ GOL! ${m.home} ${m.h}–${m.a} ${m.away}`;
-            const body = `${m.minute || "LIVE"}' · ${m.league}`;
-            if (navigator.serviceWorker?.controller) {
-              navigator.serviceWorker.ready.then(reg => reg.showNotification(title, { body, icon: "./icons/icon-192.png", tag: m.id })).catch(() => {});
-            } else {
-              try { new Notification(title, { body, icon: "./icons/icon-192.png" }); } catch (e) {}
+          const myLegs = myLegsMap.get(m.id) || [];
+          if (myLegs.length) {
+            const scorer = (m.h > prev.h && m.a === prev.a) ? m.home : (m.a > prev.a && m.h === prev.h) ? m.away : `${m.home} – ${m.away}`;
+            const leg = myLegs[0];
+            const evRes = evalLiveLeg(leg.market, leg.selection, m.h, m.a);
+            const hint = evRes === true ? " · per ora presa ✅" : evRes === false ? " · per ora sotto ❌" : "";
+            const gid = `goal:${m.id}:${m.h}-${m.a}`;
+            if (!GOAL_NOTIFS.some(x => x.id === gid)) {
+              const gItem = {
+                id: gid, kind: "goal", eventId: m.id, espnId: m.espn_id,
+                title: `⚽ Gol ${scorer}!`,
+                body: `${m.home} ${m.h}–${m.a} ${m.away} · La tua giocata: ${pickText(leg)}${hint}`,
+                created_at: new Date().toISOString(),
+              };
+              GOAL_NOTIFS.unshift(gItem);
+              saveGoalNotifs();
+              NOTIF_TOASTED.add(gid);
+              showToast(gItem);
+              renderNotifBadge();
+              if ($("notifModal") && !$("notifModal").hidden) renderNotifModal();
+              sendBrowserNotif(gItem.title, gItem.body, gid);
             }
+          } else if (FAV_MATCHES.has(m.id) || bMap.has(m.id)) {
+            sendBrowserNotif(`⚽ GOL! ${m.home} ${m.h}–${m.a} ${m.away}`, `${m.minute || "LIVE"}' · ${m.league}`, m.id);
           }
         }
         if (m.h != null && m.a != null) PREV_SCORES[m.id] = { h: m.h, a: m.a };
@@ -1944,26 +1984,29 @@ $("liveFavBtn").onclick = () => { liveOnlyFav = !liveOnlyFav; renderLive(); };
 $("liveBetsBtn").onclick = () => { liveOnlyBets = !liveOnlyBets; renderLive(); };
 function updateNotifyBtn() {
   const btn = $("liveNotifyBtn");
-  if (!btn) return;
   const active = liveNotify && "Notification" in window && Notification.permission === "granted";
-  btn.classList.toggle("on", active);
-  btn.textContent = active ? "🔔 Avvisi attivi" : "🔔 Avvisi gol";
+  if (btn) {
+    btn.classList.toggle("on", active);
+    btn.textContent = active ? "🔔 Avvisi attivi" : "🔔 Avvisi gol";
+  }
+  if ($("notifModal") && !$("notifModal").hidden) renderNotifPerm();
+}
+async function toggleDeviceNotify() {
+  if (!("Notification" in window)) { alert("Questo browser non supporta le notifiche."); return; }
+  if (liveNotify && Notification.permission === "granted") {
+    liveNotify = false;
+    try { localStorage.setItem("combibet_notify", "0"); } catch (e) {}
+    updateNotifyBtn();
+    return;
+  }
+  const perm = await Notification.requestPermission();
+  liveNotify = perm === "granted";
+  try { localStorage.setItem("combibet_notify", liveNotify ? "1" : "0"); } catch (e) {}
+  updateNotifyBtn();
 }
 if ($("liveNotifyBtn")) {
   updateNotifyBtn();
-  $("liveNotifyBtn").onclick = async () => {
-    if (!("Notification" in window)) { alert("Questo browser non supporta le notifiche."); return; }
-    if (liveNotify && Notification.permission === "granted") {
-      liveNotify = false;
-      try { localStorage.setItem("combibet_notify", "0"); } catch (e) {}
-      updateNotifyBtn();
-      return;
-    }
-    const perm = await Notification.requestPermission();
-    liveNotify = perm === "granted";
-    try { localStorage.setItem("combibet_notify", liveNotify ? "1" : "0"); } catch (e) {}
-    updateNotifyBtn();
-  };
+  $("liveNotifyBtn").onclick = toggleDeviceNotify;
 }
 
 /* ---------- MODALE DETTAGLIO PARTITA (DOSSIER + CRONACA/STATS + CLASSIFICA) ---------- */
@@ -3593,7 +3636,8 @@ function renderDrawer(d) {
 $("overlay").onclick = () => closeDrawer();
 document.addEventListener("keydown", e => {
   if (e.key === "Escape") {
-    if ($("peopleModal") && !$("peopleModal").hidden) closePeopleModal();
+    if ($("notifModal") && !$("notifModal").hidden) closeNotifModal();
+    else if ($("peopleModal") && !$("peopleModal").hidden) closePeopleModal();
     else if ($("sofiaModal") && !$("sofiaModal").hidden) closeSofiaModal();
     else if (!$("appModal").hidden) closeAppModal();
     else if (!$("authModal").hidden) closeAuthModal();
@@ -3601,6 +3645,279 @@ document.addEventListener("keydown", e => {
     else if (drawerBot) closeDrawer();
   }
 });
+
+/* ---------- Notifiche (gol in schedina, commenti, risposte, reazioni, condivisioni) ---------- */
+const NOTIF_EMOJI = { fire: "🔥", clap: "👏", clown: "🤡" };
+function saveGoalNotifs() {
+  try {
+    GOAL_NOTIFS = GOAL_NOTIFS.filter(x => x && (Date.now() - Date.parse(x.created_at || 0)) < 86400_000).slice(0, 40);
+    localStorage.setItem("combibet_goal_notifs", JSON.stringify(GOAL_NOTIFS));
+  } catch (e) {}
+}
+function saveNotifSeen() {
+  try { localStorage.setItem("combibet_notif_seen", JSON.stringify([...NOTIF_SEEN_LOCAL].slice(-200))); } catch (e) {}
+}
+function sendBrowserNotif(title, body, tag = "") {
+  if (!liveNotify || !("Notification" in window) || Notification.permission !== "granted") return;
+  if (navigator.serviceWorker?.controller) {
+    navigator.serviceWorker.ready.then(reg => reg.showNotification(title, { body, icon: "./icons/icon-192.png", tag: tag || undefined })).catch(() => {});
+  } else {
+    try { new Notification(title, { body, icon: "./icons/icon-192.png", tag: tag || undefined }); } catch (e) {}
+  }
+}
+function myBetLegsByEvent() {
+  const map = new Map();
+  const seenSlip = new Set();
+  for (const s of (MY_PENDING_SLIPS || [])) {
+    if (s.status !== "pending") continue;
+    seenSlip.add(s.id);
+    for (const l of (s.user_legs || [])) {
+      if (!l.event_id || (l.status && l.status !== "pending")) continue;
+      if (!map.has(l.event_id)) map.set(l.event_id, []);
+      map.get(l.event_id).push({ slipId: s.id, home: l.home, away: l.away, market: l.market, selection: l.selection, market_label: l.market_label });
+    }
+  }
+  if (ME?.id) {
+    for (const s of (USER_SLIPS || [])) {
+      if (s.bot_id !== ME.id || s.status !== "pending" || seenSlip.has(s.id)) continue;
+      for (const l of (s.legs || [])) {
+        if (!l.event_id || (l.status && l.status !== "pending")) continue;
+        if (!map.has(l.event_id)) map.set(l.event_id, []);
+        map.get(l.event_id).push({ slipId: s.id, home: l.home, away: l.away, market: l.market, selection: l.selection, market_label: l.market_label });
+      }
+    }
+  }
+  return map;
+}
+function allNotifications() {
+  const out = [];
+  for (const g of (GOAL_NOTIFS || [])) {
+    out.push({ ...g, unread: !NOTIF_SEEN_LOCAL.has(g.id) });
+  }
+  for (const r of (SB_NOTIFS || [])) {
+    if (r.actor_id) rememberUser(r.actor_id, r.actor_color, r.actor_avatar);
+    out.push({
+      id: "sb:" + r.id, sbId: r.id, kind: r.kind,
+      actorId: r.actor_id, actorName: r.actor_name || "Giocatore",
+      actorAvatar: r.actor_avatar || "", actorColor: r.actor_color, isBot: false,
+      post_key: r.post_key, emoji: r.emoji, preview: r.preview || "",
+      unread: !r.read_at, created_at: r.created_at,
+    });
+  }
+  if (ME?.id) {
+    const mine = ME.id + ":";
+    for (const it of (SOCIAL || [])) {
+      if (it.kind === "comment" && (String(it.post_key || "").startsWith(mine) || it.ref?.to_user === ME.id)) {
+        const nid = "ai:" + it.id;
+        out.push({
+          id: nid, kind: it.parent_ref ? "reply" : "comment",
+          actorId: it.bot_id, actorName: it.bot_name || authorName(it.bot_id), isBot: true,
+          post_key: it.post_key, preview: it.text || "",
+          unread: !NOTIF_SEEN_LOCAL.has(nid), created_at: it.created_at,
+        });
+      } else if (it.kind === "share" && String(it.post_key || "").startsWith(mine)) {
+        const nid = "ai:" + it.id;
+        out.push({
+          id: nid, kind: "share",
+          actorId: it.bot_id, actorName: it.bot_name || authorName(it.bot_id), isBot: true,
+          post_key: it.post_key, preview: it.text || "",
+          unread: !NOTIF_SEEN_LOCAL.has(nid), created_at: it.created_at,
+        });
+      }
+    }
+  }
+  return out.sort((a, b) => (parseTS(b.created_at) || 0) - (parseTS(a.created_at) || 0));
+}
+function notifCopy(n) {
+  if (n.kind === "goal") return { ic: "⚽", html: `<b>${esc(n.title)}</b>`, sub: n.body || "" };
+  const who = `<b>${esc(n.actorName || "Qualcuno")}</b>`;
+  if (n.kind === "comment") return { ic: "💬", html: `${who} ha commentato il tuo post`, sub: n.preview || "" };
+  if (n.kind === "reply") return { ic: "↪️", html: `${who} ha risposto al tuo commento`, sub: n.preview || "" };
+  if (n.kind === "reaction") return { ic: NOTIF_EMOJI[n.emoji] || "🔥", html: `${who} ha reagito ${NOTIF_EMOJI[n.emoji] || "🔥"} al tuo post`, sub: "" };
+  return { ic: "🔁", html: `${who} ha ricondiviso il tuo post`, sub: n.preview || "" };
+}
+function notifPlainText(n) {
+  if (n.kind === "goal") return { title: n.title, body: n.body || "" };
+  const who = n.actorName || "Qualcuno";
+  if (n.kind === "comment") return { title: `${who} ha commentato`, body: n.preview || "Nuovo commento sul tuo post" };
+  if (n.kind === "reply") return { title: `${who} ti ha risposto`, body: n.preview || "Nuova risposta al tuo commento" };
+  if (n.kind === "reaction") return { title: `${who} ha reagito ${NOTIF_EMOJI[n.emoji] || "🔥"}`, body: "Sul tuo post su CombiBet" };
+  return { title: `${who} ha ricondiviso il tuo post`, body: n.preview || "Apri per vedere" };
+}
+function showToast(n) {
+  const stack = $("toastStack");
+  if (!stack) return;
+  const cp = notifCopy(n);
+  const el = document.createElement("button");
+  el.type = "button";
+  el.className = "toast";
+  el.innerHTML = `<span class="n-ic">${cp.ic}</span><span class="n-body"><span>${cp.html}</span>${cp.sub ? `<span class="n-prev">${esc(cp.sub)}</span>` : ""}</span>`;
+  el.onclick = () => { el.remove(); handleNotifClick(n); };
+  stack.prepend(el);
+  while (stack.children.length > 3) stack.lastElementChild.remove();
+  setTimeout(() => el.remove(), 6500);
+}
+function renderNotifBadge() {
+  const badge = $("notifBadge");
+  if (!badge) return;
+  const unread = allNotifications().filter(x => x.unread).length;
+  badge.textContent = unread > 99 ? "99+" : String(unread);
+  badge.hidden = unread === 0;
+}
+function renderNotifPerm() {
+  const box = $("notifPermBox");
+  if (!box) return;
+  if (!("Notification" in window)) { box.hidden = true; return; }
+  box.hidden = false;
+  const active = liveNotify && Notification.permission === "granted";
+  const denied = Notification.permission === "denied";
+  box.innerHTML = `<span>${active ? "🔔 Notifiche dispositivo attive per gol, commenti e reazioni" : denied ? "Notifiche bloccate dal browser: abilita i permessi dal lucchetto" : "Ricevi avvisi su telefono o PC anche quando non guardi il feed"}</span>
+    ${denied ? "" : `<button type="button" class="btn sm ${active ? "ghost" : "primary"}" id="notifPushToggle">${active ? "Disattiva" : "Attiva avvisi"}</button>`}`;
+  if ($("notifPushToggle")) $("notifPushToggle").onclick = toggleDeviceNotify;
+}
+function renderNotifModal() {
+  const flt = $("notifFilters"), list = $("notifList"), readBtn = $("notifReadAll");
+  if (!flt || !list) return;
+  renderNotifPerm();
+  const all = allNotifications();
+  if (readBtn) readBtn.hidden = !all.some(x => x.unread);
+  flt.innerHTML = [["", "Tutte"], ["goal", "⚽ Gol"], ["comment", "💬 Commenti"], ["reaction", "🔥 Reazioni"]]
+    .map(([v, l]) => `<button type="button" class="seg ${notifFilter === v ? "on" : ""}" data-nf="${v}">${l}</button>`).join("");
+  flt.querySelectorAll("[data-nf]").forEach(b => b.onclick = () => { notifFilter = b.dataset.nf; renderNotifModal(); });
+
+  const rows = all.filter(x => {
+    if (!notifFilter) return true;
+    if (notifFilter === "goal") return x.kind === "goal";
+    if (notifFilter === "comment") return x.kind === "comment" || x.kind === "reply";
+    if (notifFilter === "reaction") return x.kind === "reaction" || x.kind === "share";
+    return true;
+  });
+  if (!rows.length) {
+    const emptyMsg = !ME && notifFilter !== "goal"
+      ? "Accedi per ricevere notifiche su commenti, reazioni e gol nelle tue schedine."
+      : "Nessuna notifica qui per ora.";
+    list.innerHTML = `<div class="empty" style="padding:22px 10px">${emptyMsg}</div>`;
+    return;
+  }
+  list.innerHTML = rows.map((n, idx) => {
+    const cp = notifCopy(n);
+    const av = n.kind === "goal" || !n.actorId
+      ? `<span class="n-ic">${cp.ic}</span>`
+      : avatarHTML(n.actorId, n.actorName, n.isBot ? col(n.actorId) : safeColor(n.actorColor), { cls: "mini", av: n.isBot ? null : n.actorAvatar });
+    return `<button type="button" class="n-item ${n.unread ? "unread" : ""}" data-nidx="${idx}">
+      ${av}
+      <span class="n-body"><span>${cp.html}</span>${cp.sub ? `<span class="n-prev">${esc(cp.sub)}</span>` : ""}<span class="n-time">${esc(ago(n.created_at))}</span></span>
+      ${n.unread ? '<span class="n-dot" aria-label="Non letta"></span>' : ""}
+    </button>`;
+  }).join("");
+  list.querySelectorAll(".n-item").forEach(btn => btn.onclick = () => handleNotifClick(rows[Number(btn.dataset.nidx)]));
+}
+async function markOneNotifRead(n) {
+  if (!n || !n.unread) return;
+  if (n.sbId) {
+    const row = SB_NOTIFS.find(x => x.id === n.sbId);
+    if (row && !row.read_at) row.read_at = new Date().toISOString();
+    renderNotifBadge();
+    const tok = await ensureSession();
+    if (tok) {
+      fetch(`${SB_URL}/rest/v1/user_notifications?id=eq.${encodeURIComponent(n.sbId)}`, {
+        method: "PATCH", headers: { ...sbHeaders(tok), "Content-Type": "application/json" },
+        body: JSON.stringify({ read_at: new Date().toISOString() }),
+      }).catch(() => {});
+    }
+  } else {
+    NOTIF_SEEN_LOCAL.add(n.id);
+    saveNotifSeen();
+    renderNotifBadge();
+  }
+}
+async function markAllNotifsRead() {
+  for (const n of allNotifications()) {
+    if (!n.sbId) NOTIF_SEEN_LOCAL.add(n.id);
+  }
+  saveNotifSeen();
+  const nowIso = new Date().toISOString();
+  for (const r of SB_NOTIFS) if (!r.read_at) r.read_at = nowIso;
+  renderNotifBadge();
+  renderNotifModal();
+  if (ME?.id) {
+    const tok = await ensureSession();
+    if (tok) {
+      fetch(`${SB_URL}/rest/v1/user_notifications?user_id=eq.${encodeURIComponent(ME.id)}&read_at=is.null`, {
+        method: "PATCH", headers: { ...sbHeaders(tok), "Content-Type": "application/json" },
+        body: JSON.stringify({ read_at: nowIso }),
+      }).catch(() => {});
+    }
+  }
+}
+async function handleNotifClick(n) {
+  if (!n) return;
+  await markOneNotifRead(n);
+  const modalOpen = $("notifModal") && !$("notifModal").hidden;
+  if (n.kind === "goal") {
+    if (modalOpen) swapOverlay(closeNotifModal, () => openMatchModal(n.eventId, n.espnId, null, "live"));
+    else openMatchModal(n.eventId, n.espnId, null, "live");
+    return;
+  }
+  if (n.post_key) OPEN_THREADS.add(n.post_key);
+  if (modalOpen) closeNotifModal();
+  switchView("dash");
+  await loadFeed();
+  if (n.post_key) {
+    const el = [...document.querySelectorAll(".soc")].find(x => x.dataset.soc === n.post_key);
+    if (el) { el.scrollIntoView({ behavior: "smooth", block: "center" }); return; }
+  }
+  if (ME?.id && String(n.post_key || "").startsWith(ME.id + ":")) openUserDrawer(ME.id);
+}
+async function loadNotifications() {
+  if (!ME?.id || !AUTH) { SB_NOTIFS = []; renderNotifBadge(); return; }
+  const tok = await ensureSession();
+  if (!tok) return;
+  try {
+    const r = await fetch(`${SB_URL}/rest/v1/user_notifications?select=*&order=id.desc&limit=60`,
+      { headers: sbHeaders(tok), cache: "no-store" });
+    if (r.ok) {
+      const rows = await r.json();
+      if (Array.isArray(rows)) SB_NOTIFS = rows;
+    }
+  } catch (e) {}
+  const all = allNotifications();
+  if (!notifBooted) {
+    for (const n of all) NOTIF_TOASTED.add(n.id);
+    notifBooted = true;
+  } else {
+    for (const n of all) {
+      if (!n.unread || NOTIF_TOASTED.has(n.id)) continue;
+      NOTIF_TOASTED.add(n.id);
+      showToast(n);
+      const txt = notifPlainText(n);
+      sendBrowserNotif(txt.title, txt.body, n.id);
+    }
+  }
+  renderNotifBadge();
+  if ($("notifModal") && !$("notifModal").hidden) renderNotifModal();
+}
+function openNotifModal() {
+  if (!$("notifModal")) return;
+  if ($("notifModal").hidden) overlayOpened();
+  $("notifModal").hidden = false;
+  document.body.classList.add("lock");
+  renderNotifModal();
+  if (ME) loadNotifications();
+}
+function closeNotifModal(fromPop = false) {
+  if (!$("notifModal") || $("notifModal").hidden) return;
+  $("notifModal").hidden = true;
+  if (!drawerBot && !mmState && $("authModal").hidden && $("appModal").hidden && (!$("sofiaModal") || $("sofiaModal").hidden) && (!$("peopleModal") || $("peopleModal").hidden)) {
+    document.body.classList.remove("lock");
+  }
+  if (fromPop !== true) overlayClosed();
+}
+if ($("openNotifModal")) $("openNotifModal").onclick = openNotifModal;
+if ($("notifClose")) $("notifClose").onclick = () => closeNotifModal();
+if ($("notifReadAll")) $("notifReadAll").onclick = markAllNotifsRead;
+if ($("notifModal")) $("notifModal").onclick = e => { if (e.target === $("notifModal")) closeNotifModal(); };
+renderNotifBadge();
 
 /* ---------- Cerca persone e agenti ---------- */
 function peopleCandidates() {
@@ -4051,6 +4368,7 @@ async function refresh(full) {
       indexTeamLogos();
       renderPodcast();
       await loadFeed();
+      if (ME) loadNotifications();
       fetchLiveScoreboard(false);
     } else {
       renderState(st);
@@ -4074,5 +4392,5 @@ let n = 0;
 refresh(true).then(() => {
   handleDeepLink();
   setInterval(() => refresh(STATIC || ++n % 4 === 0), STATIC ? 60000 : 2000);
-  setInterval(() => { if (document.visibilityState === "visible") fetchLiveScoreboard(false); }, 30000);
+  setInterval(() => { if (document.visibilityState === "visible") { fetchLiveScoreboard(false); if (ME) loadNotifications(); } }, 30000);
 });
