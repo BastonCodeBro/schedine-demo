@@ -31,6 +31,7 @@ public class MainActivity extends Activity {
     private static final String SUPABASE_HOST = "xhlhsiltxykujgsvewlj.supabase.co";
     private static final String AUTH_SCHEME = "combibet";
     private static final String AUTH_HOST = "auth-callback";
+    private static final String OPEN_HOST = "open";
     private static final String[] AUTH_PARAMS = {"code", "error", "error_code", "error_description"};
 
     private WebView webView;
@@ -133,7 +134,7 @@ public class MainActivity extends Activity {
                     });
         }
 
-        String authUrl = authReturnUrl(getIntent());
+        String authUrl = startUrl(getIntent());
         if (authUrl != null) {
             webView.loadUrl(authUrl);
         } else if (savedInstanceState != null) {
@@ -147,10 +148,29 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        String authUrl = authReturnUrl(intent);
+        String authUrl = startUrl(intent);
         if (authUrl != null && webView != null) {
             webView.loadUrl(authUrl);
         }
+    }
+
+    /** Link di avvio: login con Google oppure "apri nell'app" dal sito nel browser. */
+    private static String startUrl(Intent intent) {
+        String url = authReturnUrl(intent);
+        return url != null ? url : openInAppUrl(intent);
+    }
+
+    /** combibet://open?u=/schedine-demo/... (dal sito aperto nel browser) -> stessa pagina CombiBet dentro l'app. */
+    private static String openInAppUrl(Intent intent) {
+        if (intent == null || intent.getData() == null) return null;
+        Uri data = intent.getData();
+        if (!AUTH_SCHEME.equals(data.getScheme()) || !OPEN_HOST.equals(data.getHost())) return null;
+        String u = data.getQueryParameter("u");
+        if (u == null || !u.startsWith(HOME_PREFIX + "/") || u.length() > 2048) return HOME_URL;
+        Uri target = Uri.parse("https://" + HOME_HOST + u);
+        String path = target.getPath() != null ? target.getPath() : "";
+        if (!HOME_HOST.equals(target.getHost()) || !path.startsWith(HOME_PREFIX + "/")) return HOME_URL;
+        return target.toString();
     }
 
     /** combibet://auth-callback?code=... -> pagina CombiBet che completa il login (PKCE) dentro la WebView. */

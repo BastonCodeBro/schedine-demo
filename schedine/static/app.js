@@ -3976,11 +3976,66 @@ function renderNotifAppPromo() {
         <span class="n-app-act"><button type="button" class="btn sm primary" id="notifAppDone">Fatto, l'ho aggiunta</button></span></span></div>`;
   if ($("notifApkBtn")) $("notifApkBtn").onclick = () => { markAppGot(); setTimeout(renderNotifModal, 400); };
   if ($("notifAppHow")) $("notifAppHow").onclick = () => swapOverlay(closeNotifModal, openAppModal);
-  if ($("notifAppDone")) $("notifAppDone").onclick = () => { markAppGot(); renderNotifModal(); };
+  if ($("notifAppDone")) $("notifAppDone").onclick = () => { markAppGot(); renderNotifModal(); renderOpenAppBar(); };
 }
+/* Chi ha l'app e apre CombiBet dal browser del telefono viene riportato nell'app, sulla stessa pagina.
+   Android: link combibet://open (se l'app manca o e' vecchia, Chrome torna qui con ?web=1).
+   iPhone: Safari non puo' aprire l'app della Home, quindi solo un promemoria. */
+const OPENAPP_HIDE_KEY = "combibet_openapp_hide";
+const OPENAPP_TRIED_KEY = "combibet_openapp_tried";
+const LANDED_FROM_LOGIN = /[?&](code|error_description)=/.test(location.search);
+const LANDED_WEB_FALLBACK = new URLSearchParams(location.search).has("web");
+if (LANDED_WEB_FALLBACK) {
+  // l'app non si e' aperta: per questa visita si resta sul sito senza chiederlo di nuovo
+  try { sessionStorage.setItem(OPENAPP_HIDE_KEY, "1"); } catch (e) {}
+  const u = new URL(location.href); u.searchParams.delete("web");
+  history.replaceState(history.state, "", u.pathname + u.search + u.hash);
+}
+function openAppIntentUrl() {
+  const here = new URL(location.href);
+  here.searchParams.delete("web");
+  const fallback = new URL(here.href); fallback.searchParams.set("web", "1");
+  const u = here.pathname + here.search + here.hash;
+  return `intent://open?u=${encodeURIComponent(u)}#Intent;scheme=combibet;package=com.bastoncodebro.combibet;`
+       + `S.browser_fallback_url=${encodeURIComponent(fallback.href)};end`;
+}
+function hideOpenAppBar() {
+  try { sessionStorage.setItem(OPENAPP_HIDE_KEY, "1"); } catch (e) {}
+  if ($("openAppBar")) $("openAppBar").hidden = true;
+}
+function renderOpenAppBar(autoOpen = false) {
+  const bar = $("openAppBar");
+  if (!bar || runningInApp() || LANDED_FROM_LOGIN) return;
+  try { if (sessionStorage.getItem(OPENAPP_HIDE_KEY)) return; } catch (e) {}
+  let got = false;
+  try { got = !!localStorage.getItem(APP_GOT_KEY); } catch (e) {}
+  const android = /Android/i.test(navigator.userAgent || "");
+  if (android && (relatedAppInstalled || got)) {
+    bar.innerHTML = `<span class="oa-txt">📲 Hai l'app CombiBet: continua da lì</span>
+      <a class="btn sm primary" id="openAppGo" href="${esc(openAppIntentUrl())}">Apri nell'app</a>
+      <button type="button" class="oa-x" id="openAppX" aria-label="Resta sul sito">×</button>`;
+    $("openAppGo").onclick = () => { $("openAppGo").href = openAppIntentUrl(); };
+    bar.hidden = false;
+    // apertura automatica una volta per visita, solo quando il telefono conferma che l'app c'e'
+    if (autoOpen && relatedAppInstalled) {
+      let tried = true;
+      try { tried = !!sessionStorage.getItem(OPENAPP_TRIED_KEY); sessionStorage.setItem(OPENAPP_TRIED_KEY, "1"); } catch (e) {}
+      if (!tried) location.href = openAppIntentUrl();
+    }
+  } else if (isAppleMobile() && got) {
+    bar.innerHTML = `<span class="oa-txt">📲 Hai CombiBet sulla schermata Home: aprila dall'icona per avere avvisi e schermo intero.</span>
+      <button type="button" class="oa-x" id="openAppX" aria-label="Chiudi">×</button>`;
+    bar.hidden = false;
+  } else {
+    bar.hidden = true;
+    return;
+  }
+  $("openAppX").onclick = hideOpenAppBar;
+}
+renderOpenAppBar();
 if (navigator.getInstalledRelatedApps && !runningInApp()) {
   navigator.getInstalledRelatedApps().then(apps => {
-    if (apps && apps.length) { relatedAppInstalled = true; renderNotifAppPromo(); }
+    if (apps && apps.length) { relatedAppInstalled = true; renderNotifAppPromo(); renderOpenAppBar(true); }
   }).catch(() => {});
 }
 

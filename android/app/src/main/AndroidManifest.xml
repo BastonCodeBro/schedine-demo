@@ -47,6 +47,13 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="combibet" android:host="auth-callback" />
             </intent-filter>
+            <!-- "Apri nell'app" dal sito CombiBet aperto nel browser -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="combibet" android:host="open" />
+            </intent-filter>
         </activity>
     </application>
 </manifest>
