@@ -259,6 +259,8 @@ let liveNotify = false;
 try { liveNotify = localStorage.getItem("combibet_notify") === "1"; } catch (e) {}
 let activeVoiceAudio = null, activeVoiceBtn = null;
 const SOFIA_CHAT = [];
+const SOFIA_TTS_CACHE = new Map();
+let sofiaChatAudio = null, sofiaChatBtn = null;
 
 const teamCrest = (url, cls = "") => {
   const u = String(url || "");
@@ -569,6 +571,7 @@ function renderPodcast() {
   const speeds = [1, 1.25, 1.5];
   let spIdx = 0;
   playBtn.onclick = () => {
+    stopSofiaChatAudio();
     if (activeVoiceAudio && !activeVoiceAudio.paused) { activeVoiceAudio.pause(); }
     if (aud.paused) { aud.play().catch(() => {}); playBtn.textContent = "❚❚"; }
     else { aud.pause(); playBtn.textContent = "▶"; }
@@ -590,16 +593,28 @@ function renderPodcast() {
     aud.currentTime = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) * aud.duration;
   };
 }
+function stopSofiaChatAudio() {
+  if (sofiaChatAudio) {
+    sofiaChatAudio.pause();
+    if (sofiaChatBtn) sofiaChatBtn.textContent = "🔊 Ascolta Sofia";
+    sofiaChatBtn = null;
+  }
+}
 function playVoiceUrl(url, btn) {
+  stopSofiaChatAudio();
+  const baseLabel = btn?.dataset?.voiceLabel || "▶ Vocale";
   if (activeVoiceAudio && activeVoiceBtn === btn && !activeVoiceAudio.paused) {
     activeVoiceAudio.pause();
     btn.classList.remove("on");
-    btn.textContent = "▶ Vocale di Sofia";
+    btn.textContent = baseLabel;
     return;
   }
   if (activeVoiceAudio) {
     activeVoiceAudio.pause();
-    if (activeVoiceBtn) { activeVoiceBtn.classList.remove("on"); activeVoiceBtn.textContent = "▶ Vocale di Sofia"; }
+    if (activeVoiceBtn) {
+      activeVoiceBtn.classList.remove("on");
+      activeVoiceBtn.textContent = activeVoiceBtn.dataset?.voiceLabel || "▶ Vocale";
+    }
   }
   const podAud = $("podAudio");
   if (podAud && !podAud.paused) { podAud.pause(); if ($("podPlayBtn")) $("podPlayBtn").textContent = "▶"; }
@@ -607,8 +622,31 @@ function playVoiceUrl(url, btn) {
   activeVoiceAudio = aud; activeVoiceBtn = btn;
   btn.classList.add("on"); btn.textContent = "❚❚ Pausa vocale";
   aud.play().catch(() => {});
-  aud.onended = () => { btn.classList.remove("on"); btn.textContent = "▶ Vocale di Sofia"; };
+  aud.onended = () => { btn.classList.remove("on"); btn.textContent = baseLabel; };
 }
+/* ---------- Tema chiaro / scuro ---------- */
+function currentTheme() { return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light"; }
+function applyTheme(t, save) {
+  document.documentElement.setAttribute("data-theme", t);
+  const meta = $("themeColor");
+  if (meta) meta.setAttribute("content", t === "dark" ? "#0e1116" : "#ffffff");
+  const b = $("themeBtn");
+  if (b) {
+    const next = t === "dark" ? "chiaro" : "scuro";
+    b.title = `Tema ${next}`; b.setAttribute("aria-label", `Passa al tema ${next}`);
+  }
+  if (save) { try { localStorage.setItem("cb_theme", t); } catch (e) {} }
+}
+if ($("themeBtn")) $("themeBtn").onclick = () => applyTheme(currentTheme() === "dark" ? "light" : "dark", true);
+applyTheme(currentTheme(), false);
+try {
+  // finche' l'utente non sceglie, segue il tema del dispositivo
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", e => {
+    let saved = null; try { saved = localStorage.getItem("cb_theme"); } catch (err) {}
+    if (saved !== "light" && saved !== "dark") applyTheme(e.matches ? "dark" : "light", false);
+  });
+} catch (e) {}
+
 function renderAuthBar() {
   const el = $("authBar");
   if (!el) return;
@@ -2260,8 +2298,11 @@ function slipHTML(s, compact, evMap) {
   else sum = `<span>Quota <b>${odd(s.total_odds)}</b></span><span>${eur(s.stake)} diventano <b class="pos">${eur(s.stake * s.total_odds)}</b></span>${isBot ? `<span class="chance">${esc(chanceText(s.total_odds, s.legs.length))}</span>` : ""}`;
   const nCopy = copyableLegs(s, evMap).length, canCopy = nCopy > 0;
   const copyLbl = nCopy === s.legs.length ? "Copia schedina" : `Copia ${nCopy} di ${s.legs.length}`;
-  const sofiaVoice = isBot && s.bot_id === "ia" && stKey === "pending" && PODCAST?.sofia_slip_id === s.id && PODCAST?.sofia_audio_url
-    ? `<button type="button" class="voice-btn" data-voice="${esc(PODCAST.sofia_audio_url)}">▶ Vocale di Sofia</button>`
+  const vMeta = isBot && stKey === "pending"
+    ? (PODCAST?.voices?.[s.bot_id] || (s.bot_id === "ia" && PODCAST?.sofia_slip_id === s.id ? { slip_id: s.id, audio_url: PODCAST.sofia_audio_url } : null))
+    : null;
+  const botVoice = vMeta && vMeta.slip_id === s.id && vMeta.audio_url
+    ? `<button type="button" class="voice-btn" data-voice="${esc(vMeta.audio_url)}" data-voice-label="▶ Vocale di ${esc(s.bot_name)}">▶ Vocale di ${esc(s.bot_name)}</button>`
     : "";
   const rMap = REACTIONS[shareKey] || {};
   const reactHtml = `<div class="reactions">${[["fire", "🔥"], ["clap", "👏"], ["clown", "🤡"]].map(([em, ic]) => {
@@ -2277,7 +2318,7 @@ function slipHTML(s, compact, evMap) {
   return `<article class="post" style="--c:${c}">
     <div class="post-hd">${head}<span class="st ${live ? "live" : stKey}">${live ? "Live" : ST[stKey]}</span></div>
     ${story ? `<p class="post-text">${esc(story)}</p>` : ""}
-    ${sofiaVoice}
+    ${botVoice}
     <div class="post-legs">${legs}</div>
     ${isBot && s.reaction && stKey !== "pending" ? `<div class="post-reply">${avatarHTML(s.bot_id, s.bot_name, c, { cls: "xs" })}<div><b>${esc(s.bot_name)}</b> ${esc(s.reaction)}</div></div>` : ""}
     <div class="post-ft">
@@ -2747,42 +2788,160 @@ function handleDeepLink() {
   }
 }
 
-/* ---------- Widget "Chiedi a Sofia" (chat + microfono + lettura vocale) ---------- */
+/* ---------- Widget "Chiedi a Sofia" (chat + voce reale Sofia TTS + microfono + carica schedina) ---------- */
+function formatSofiaText(txt) {
+  return esc(txt).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+}
 function localSofiaReply(msg) {
   const q = msg.toLowerCase();
-  if (CART.length && (q.includes("schedina") || q.includes("bozza") || q.includes("pensi") || q.includes("analiz"))) {
+  if (CART.length && (q.includes("bozza") || q.includes("pensi") || q.includes("analiz") || q.includes("mia schedina"))) {
     const chk = analyzeCartAI();
     const lines = chk?.warns?.length ? chk.warns.map(w => `• ${w}`).join("\n") : "• Nessun campanello d'allarme sui dossier attuali.";
-    return `Valutazione della tua bozza (${CART.length} selezioni): ${chk?.badge || "OK"} (~${chk?.probPct || "?"}%).\n${lines}`;
+    return { text: `Valutazione della tua bozza (${CART.length} selezioni): ${chk?.badge || "OK"} (~${chk?.probPct || "?"}%).\n${lines}`, picks: [] };
   }
-  const hits = INTEL.filter(r => q.split(/\s+/).some(w => w.length >= 4 && `${r.home} ${r.away} ${r.league}`.toLowerCase().includes(w))).slice(0, 3);
-  const pool = hits.length ? hits : INTEL.slice(0, 3);
-  if (!pool.length) return "Non ci sono ancora dossier caricati in questo momento.";
-  return (hits.length ? "Ecco cosa ho trovato nei dossier:" : "Ecco le partite più interessanti di oggi:") + "\n" +
-    pool.map(r => `• ${r.home} – ${r.away}: ${plainText(r.sintesi) || "sfida equilibrata"}`).join("\n");
+  const evMap = playableEvents();
+  const hits = INTEL.filter(r => evMap.has(r.event_id) && q.split(/\s+/).some(w => w.length >= 4 && `${r.home} ${r.away} ${r.league}`.toLowerCase().includes(w))).slice(0, 2);
+  const pool = hits.length ? hits : INTEL.filter(r => evMap.has(r.event_id)).slice(0, 2);
+  if (!pool.length) return { text: "Non ci sono ancora abbastanza quote aperte in questo momento.", picks: [] };
+  const picks = [];
+  const lines = [];
+  let tot = 1;
+  for (const r of pool) {
+    const ev = evMap.get(r.event_id);
+    if (!ev) continue;
+    let chosen = null;
+    for (const [m, sels] of [["1X2", ["1", "2", "X"]], ["DC", ["1X", "X2"]], ["OU2.5", ["Over", "Under"]], ["GGNG", ["GG", "NG"]]]) {
+      for (const s of sels) {
+        const pk = ev.odds?.[m]?.[s];
+        if (pk && pk.o >= 1.15 && pk.o <= 4.5) { chosen = { m, s, pk }; break; }
+      }
+      if (chosen) break;
+    }
+    if (!chosen) continue;
+    const lbl = pickText({ market: chosen.m, selection: chosen.s });
+    tot *= chosen.pk.o;
+    picks.push({
+      event_id: ev.id, home: ev.home, away: ev.away, league: ev.league, kickoff: ev.kickoff,
+      market: chosen.m, market_label: (CATALOG.labels || {})[chosen.m] || chosen.m, selection: chosen.s,
+      pick_label: lbl, odds: Math.round(chosen.pk.o * 100) / 100, bookmaker: chosen.pk.b, estimated: !!chosen.pk.e,
+      reason: plainText(r.sintesi) || "gara interessante",
+    });
+    lines.push(`• **${ev.home} – ${ev.away}** → Giocata **${lbl}** (@${odd(chosen.pk.o)}): ${plainText(r.sintesi) || "sfida equilibrata"}`);
+  }
+  if (!picks.length) return { text: "Al momento non ho quote aperte pronte per una schedina.", picks: [] };
+  return {
+    text: `Ecco una proposta a formato schedina:\n${lines.join("\n")}\nQuota totale stimata: **${odd(tot)}** (solo euro virtuali).`,
+    picks,
+  };
+}
+function loadSofiaPicks(picks) {
+  if (!Array.isArray(picks) || !picks.length) return;
+  const evMap = playableEvents();
+  let added = 0;
+  for (const p of picks) {
+    const ev = evMap.get(p.event_id);
+    const pk = ev?.odds?.[p.market]?.[p.selection];
+    if (!ev || !pk) continue;
+    const item = {
+      event_id: ev.id, home: ev.home, away: ev.away, league: ev.league, country: ev.country, kickoff: ev.kickoff,
+      market: p.market, market_label: (CATALOG.labels || {})[p.market] || p.market_label || p.market, selection: p.selection,
+      odds: pk.o, bookmaker: pk.b, estimated: !!pk.e,
+    };
+    const idx = CART.findIndex(x => x.event_id === ev.id);
+    if (idx >= 0) CART[idx] = item;
+    else if (CART.length < 12) CART.push(item);
+    else continue;
+    added += 1;
+  }
+  if (!added) return;
+  saveCart();
+  slipMsg = { err: false, text: `Caricate ${added === 1 ? "1 selezione" : `${added} selezioni`} consigliate da Sofia alle quote attuali. Scegli l'importo e gioca!` };
+  renderEvents();
+  renderSlipBox();
+  closeSofiaModal();
+  goToSlip();
+}
+async function speakSofiaChat(idx, btn) {
+  const txt = SOFIA_CHAT[idx]?.text || "";
+  if (!txt) return;
+  if (sofiaChatAudio && sofiaChatBtn === btn && !sofiaChatAudio.paused) {
+    stopSofiaChatAudio();
+    return;
+  }
+  stopSofiaChatAudio();
+  if (activeVoiceAudio && !activeVoiceAudio.paused) {
+    activeVoiceAudio.pause();
+    if (activeVoiceBtn) {
+      activeVoiceBtn.classList.remove("on");
+      activeVoiceBtn.textContent = activeVoiceBtn.dataset?.voiceLabel || "▶ Vocale";
+    }
+  }
+  const podAud = $("podAudio");
+  if (podAud && !podAud.paused) { podAud.pause(); if ($("podPlayBtn")) $("podPlayBtn").textContent = "▶"; }
+
+  try {
+    let url = SOFIA_TTS_CACHE.get(txt);
+    if (!url) {
+      btn.disabled = true;
+      btn.textContent = "⏳ Voce di Sofia...";
+      const r = await fetch(`${SB_URL}/functions/v1/chat-sofia`, {
+        method: "POST",
+        headers: { ...sbHeaders(), "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "tts", text: txt }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d?.audio_b64) throw new Error(d?.error || "TTS non disponibile");
+      const bin = atob(d.audio_b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const blob = new Blob([bytes], { type: d.mime || "audio/wav" });
+      url = URL.createObjectURL(blob);
+      SOFIA_TTS_CACHE.set(txt, url);
+    }
+    const aud = new Audio(url);
+    sofiaChatAudio = aud;
+    sofiaChatBtn = btn;
+    btn.disabled = false;
+    btn.textContent = "❚❚ Pausa";
+    aud.onended = () => { if (sofiaChatBtn === btn) { btn.textContent = "🔊 Ascolta Sofia"; sofiaChatBtn = null; } };
+    aud.onerror = () => { if (sofiaChatBtn === btn) { btn.textContent = "🔊 Ascolta Sofia"; sofiaChatBtn = null; } };
+    await aud.play();
+  } catch (e) {
+    btn.disabled = false;
+    btn.textContent = "⚠️ Voce non disponibile";
+    setTimeout(() => { if (btn.isConnected && sofiaChatBtn !== btn) btn.textContent = "🔊 Ascolta Sofia"; }, 2200);
+  }
 }
 function renderSofiaChat() {
   const chips = [
-    "Qual è la partita più interessante oggi?",
+    "Consigliami una schedina per oggi",
     "Chi ha assenze pesanti oggi?",
     ...(CART.length ? ["Cosa ne pensi della mia schedina?"] : []),
   ];
   $("sofiaChips").innerHTML = chips.map(c => `<button type="button" class="seg" data-sc="${esc(c)}">${esc(c)}</button>`).join("");
   $("sofiaChips").querySelectorAll("[data-sc]").forEach(b => b.onclick = () => sendSofiaMsg(b.dataset.sc));
   if (!SOFIA_CHAT.length) {
-    SOFIA_CHAT.push({ role: "bot", text: "Ciao! Sono Sofia. Chiedimi un parere su una partita, sulle assenze o sulla tua bozza di schedina." });
+    SOFIA_CHAT.push({ role: "bot", text: "Ciao! Sono Sofia. Chiedimi una mini-schedina pronta per oggi, info sulle assenze o un parere sulla tua bozza.", picks: [] });
   }
-  $("sofiaLog").innerHTML = SOFIA_CHAT.map((m, idx) => `<div class="smsg ${m.role}"><div>${esc(m.text)}</div>${
-    m.role === "bot" && "speechSynthesis" in window ? `<div class="smsg-tools"><button type="button" class="seg" data-speak="${idx}" style="min-height:28px;font-size:11.5px">🔊 Ascolta</button></div>` : ""
-  }</div>`).join("");
-  $("sofiaLog").querySelectorAll("[data-speak]").forEach(b => b.onclick = () => {
-    try {
-      window.speechSynthesis.cancel();
-      const ut = new SpeechSynthesisUtterance(SOFIA_CHAT[+b.dataset.speak]?.text || "");
-      ut.lang = "it-IT";
-      window.speechSynthesis.speak(ut);
-    } catch (e) {}
-  });
+  const evMap = playableEvents();
+  $("sofiaLog").innerHTML = SOFIA_CHAT.map((m, idx) => {
+    if (m.role !== "bot") return `<div class="smsg user">${esc(m.text)}</div>`;
+    const validPicks = (m.picks || []).filter(p => evMap.get(p.event_id)?.odds?.[p.market]?.[p.selection]);
+    let picksBox = "";
+    if (validPicks.length) {
+      let tot = 1;
+      const rows = validPicks.map(p => {
+        const curO = evMap.get(p.event_id).odds[p.market][p.selection].o;
+        tot *= curO;
+        return `<div class="smsg-pick"><div><b>${esc(p.home)} – ${esc(p.away)}</b><div class="smsg-pick-meta">${esc(p.pick_label || pickText(p))}</div></div><span class="smsg-pick-odd">${odd(curO)}</span></div>`;
+      }).join("");
+      picksBox = `<div class="smsg-picks">${rows}<div class="smsg-picks-ft"><span>Quota tot: <b>${odd(tot)}</b></span><button type="button" class="btn primary sm" data-load-picks="${idx}">➕ Carica nella mia schedina</button></div></div>`;
+    }
+    const tools = m.pending ? "" : `<div class="smsg-tools"><button type="button" class="seg" data-speak="${idx}" style="min-height:28px;font-size:11.5px">🔊 Ascolta Sofia</button></div>`;
+    return `<div class="smsg bot"><div>${formatSofiaText(m.text)}</div>${picksBox}${tools}</div>`;
+  }).join("");
+  $("sofiaLog").querySelectorAll("[data-speak]").forEach(b => b.onclick = () => speakSofiaChat(+b.dataset.speak, b));
+  $("sofiaLog").querySelectorAll("[data-load-picks]").forEach(b => b.onclick = () => loadSofiaPicks(SOFIA_CHAT[+b.dataset.loadPicks]?.picks));
   $("sofiaLog").scrollTop = $("sofiaLog").scrollHeight;
 }
 function openSofiaModal() {
@@ -2794,6 +2953,7 @@ function openSofiaModal() {
 }
 function closeSofiaModal(fromPop = false) {
   if ($("sofiaModal").hidden) return;
+  stopSofiaChatAudio();
   if (fromPop !== true) overlayClosed();
   $("sofiaModal").hidden = true;
   if (!drawerBot && !mmState && $("authModal").hidden && $("appModal").hidden) document.body.classList.remove("lock");
@@ -2802,10 +2962,11 @@ async function sendSofiaMsg(text) {
   const q = String(text || "").trim();
   if (!q) return;
   SOFIA_CHAT.push({ role: "user", text: q });
+  const waitIdx = SOFIA_CHAT.push({ role: "bot", text: "Sto studiando palinsesto e quote...", picks: [], pending: true }) - 1;
   $("sofiaInput").value = "";
   $("sofiaSend").disabled = true;
   renderSofiaChat();
-  let reply = "";
+  let reply = "", picks = [];
   try {
     const r = await fetch(`${SB_URL}/functions/v1/chat-sofia`, {
       method: "POST",
@@ -2815,10 +2976,15 @@ async function sendSofiaMsg(text) {
     if (r.ok) {
       const d = await r.json();
       reply = d.reply || "";
+      picks = Array.isArray(d.picks) ? d.picks : [];
     }
   } catch (e) {}
-  if (!reply) reply = localSofiaReply(q);
-  SOFIA_CHAT.push({ role: "bot", text: reply });
+  if (!reply) {
+    const fb = localSofiaReply(q);
+    reply = fb.text;
+    picks = fb.picks || [];
+  }
+  SOFIA_CHAT[waitIdx] = { role: "bot", text: reply, picks };
   $("sofiaSend").disabled = false;
   renderSofiaChat();
 }

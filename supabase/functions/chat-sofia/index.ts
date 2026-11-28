@@ -24,28 +24,131 @@ const json = (req: Request, body: unknown, status = 200) =>
     headers: { ...corsHeaders(req), "Content-Type": "application/json" },
   });
 
-let cacheCtx: { dossiers: Record<string, any>; intel: any[]; slips: any[] } | null = null;
+type CatalogEvent = {
+  id: string;
+  home: string;
+  away: string;
+  league: string;
+  country: string;
+  kickoff: string;
+  odds: Record<string, Record<string, { o: number; b: string; e?: boolean }>>;
+};
+
+type CtxData = {
+  dossiers: Record<string, any>;
+  intel: any[];
+  slips: any[];
+  events: CatalogEvent[];
+  labels: Record<string, string>;
+};
+
+let cacheCtx: CtxData | null = null;
 let cacheAt = 0;
 
-async function loadContext() {
+async function loadContext(): Promise<CtxData> {
   if (cacheCtx && Date.now() - cacheAt < 5 * 60_000) return cacheCtx;
-  const [dos, intl, slp] = await Promise.all([
+  const [dos, intl, slp, cat] = await Promise.all([
     fetch(`${DATA_BASE}/dossiers.json?t=${Date.now()}`).then((r) => (r.ok ? r.json() : {})).catch(() => ({})),
     fetch(`${DATA_BASE}/intel.json?t=${Date.now()}`).then((r) => (r.ok ? r.json() : [])).catch(() => []),
     fetch(`${DATA_BASE}/slips.json?t=${Date.now()}`).then((r) => (r.ok ? r.json() : [])).catch(() => []),
+    fetch(`${DATA_BASE}/events.json?t=${Date.now()}`).then((r) => (r.ok ? r.json() : {})).catch(() => ({})),
   ]);
   cacheCtx = {
     dossiers: dos && typeof dos === "object" ? dos : {},
     intel: Array.isArray(intl) ? intl : [],
     slips: Array.isArray(slp) ? slp : [],
+    events: Array.isArray(cat?.events) ? cat.events : [],
+    labels: cat?.labels && typeof cat.labels === "object" ? cat.labels : {},
   };
   cacheAt = Date.now();
   return cacheCtx;
 }
 
-function localFallbackReply(message: string, ctx: { dossiers: Record<string, any>; intel: any[] }, cart: any[]): string {
+function pickLabel(market: string, sel: string): string {
+  const m = String(market || "");
+  const s = String(sel || "");
+  if (m === "1X2" || m === "DC" || m === "GGNG" || m === "PD") return s;
+  if (m === "HT1X2") return `${s} 1°T`;
+  if (m === "DNB") return `DNB ${s}`;
+  let r = m.match(/^(HT)?OU(\d+(?:\.\d+)?)$/);
+  if (r) return `${s} ${r[2]}${r[1] ? " 1°T" : ""}`;
+  r = m.match(/^([HA])OU(\d+(?:\.\d+)?)$/);
+  if (r) return `${r[1] === "H" ? "Casa" : "Ospite"} ${s} ${r[2]}`;
+  if (m === "MG") return `Multigol ${s}`;
+  if (m === "CS") return `Esatto ${s}`;
+  r = m === "COMBO" ? s.match(/^([12X])\+(Over|Under)$/) : null;
+  if (r) return `${r[1]} + ${r[2]} 2.5`;
+  r = m.match(/^AH([+-]\d+(?:\.\d+)?)$/);
+  if (r) {
+    const line = parseFloat(r[1]) * (s === "2" ? -1 : 1);
+    return `Handicap ${s} (${line > 0 ? `+${line}` : line})`;
+  }
+  return `${m} ${s}`.trim();
+}
+
+function playableEventsMap(ctx: CtxData): Map<string, CatalogEvent> {
+  const cutoff = Date.now() + 120_000;
+  const map = new Map<string, CatalogEvent>();
+  for (const ev of ctx.events) {
+    const ms = Date.parse(ev.kickoff);
+    if (ev?.id && Number.isFinite(ms) && ms > cutoff && ev.odds) {
+      map.set(ev.id, ev);
+    }
+  }
+  return map;
+}
+
+function firstOdd(ev: CatalogEvent): { market: string; selection: string; odds: number } | null {
+  for (const [m, sels] of [
+    ["1X2", ["1", "2", "X"]],
+    ["DC", ["1X", "X2"]],
+    ["OU2.5", ["Over", "Under"]],
+    ["GGNG", ["GG", "NG"]],
+  ] as const) {
+    for (const s of sels) {
+      const o = ev.odds?.[m]?.[s]?.o;
+      if (Number.isFinite(o) && o >= 1.15 && o <= 4.5) return { market: m, selection: s, odds: o };
+    }
+  }
+  return null;
+}
+
+function validatePicks(rawPicks: any, ctx: CtxData) {
+  if (!Array.isArray(rawPicks)) return [];
+  const evMap = playableEventsMap(ctx);
+  const seen = new Set<string>();
+  const out: Array<Record<string, unknown>> = [];
+  for (const item of rawPicks.slice(0, 5)) {
+    const eid = String(item?.event_id || "").trim();
+    const market = String(item?.market || "").trim();
+    const selection = String(item?.selection || "").trim();
+    if (!eid || seen.has(eid)) continue;
+    const ev = evMap.get(eid);
+    const pk = ev?.odds?.[market]?.[selection];
+    if (!ev || !pk || !Number.isFinite(pk.o) || pk.o <= 1 || pk.o > 500) continue;
+    seen.add(eid);
+    out.push({
+      event_id: ev.id,
+      home: ev.home,
+      away: ev.away,
+      league: ev.league,
+      kickoff: ev.kickoff,
+      market,
+      market_label: ctx.labels[market] || market,
+      selection,
+      pick_label: pickLabel(market, selection),
+      odds: Math.round(pk.o * 100) / 100,
+      bookmaker: pk.b,
+      estimated: Boolean(pk.e),
+      reason: String(item?.reason || "").trim().slice(0, 120),
+    });
+  }
+  return out;
+}
+
+function localFallbackReply(message: string, ctx: CtxData, cart: any[]): { reply: string; picks: any[] } {
   const q = message.toLowerCase();
-  if (cart.length && (q.includes("schedina") || q.includes("bozza") || q.includes("pensi") || q.includes("analiz"))) {
+  if (cart.length && (q.includes("bozza") || q.includes("pensi") || q.includes("analiz") || q.includes("mia schedina"))) {
     const notes: string[] = [];
     for (const c of cart.slice(0, 6)) {
       const dos = ctx.dossiers[c.event_id];
@@ -54,26 +157,49 @@ function localFallbackReply(message: string, ctx: { dossiers: Record<string, any
       if (dos?.decision?.checks?.trap_prob >= 0.58) warns.push("possibile partita trappola");
       if ((it?.assenze_casa?.length || 0) + (it?.assenze_ospite?.length || 0) >= 2) warns.push("diverse assenze");
       if (dos?.weather?.adverse) warns.push(`meteo avverso (${dos.weather.label})`);
-      notes.push(`• ${c.home}–${c.away} (${c.selection} @${c.odds}): ${warns.length ? "attenzione a " + warns.join(", ") : "nessun allarme particolare dal dossier"}.`);
+      notes.push(`• ${c.home} – ${c.away} (${pickLabel(c.market, c.selection)} @${c.odds}): ${warns.length ? "attenzione a " + warns.join(", ") : "scelta coerente con il dossier"}.`);
     }
-    return `Ho controllato la tua bozza (${cart.length} selezioni):\n${notes.join("\n")}\n\nRicorda: qui si gioca solo con euro virtuali!`;
+    return {
+      reply: `Ho controllato la tua bozza (${cart.length} selezioni):\n${notes.join("\n")}\n\nRicorda: qui si gioca solo con euro virtuali!`,
+      picks: [],
+    };
   }
 
-  const hits = ctx.intel.filter((r) => {
+  const evMap = playableEventsMap(ctx);
+  const words = q.split(/\s+/).filter((w) => w.length >= 4);
+  const ordered: any[] = [];
+  for (const r of ctx.intel) {
+    if (!evMap.has(r.event_id)) continue;
     const hay = `${r.home} ${r.away} ${r.league} ${r.country}`.toLowerCase();
-    return q.split(/\s+/).some((w) => w.length >= 4 && hay.includes(w));
-  }).slice(0, 3);
-
-  const list = hits.length ? hits : ctx.intel.slice(0, 3);
-  if (!list.length) {
-    return "Al momento non ho ancora dossier freschi caricati: riprova tra qualche minuto dopo il prossimo giro orario!";
+    const hit = words.some((w) => hay.includes(w));
+    ordered.push({ hit, r, ev: evMap.get(r.event_id)! });
   }
-  const lines = list.map((r) => {
-    const ass = [...(r.assenze_casa || []), ...(r.assenze_ospite || [])].slice(0, 3);
-    const w = r.weather?.adverse ? ` Meteo: ${r.weather.label}.` : "";
-    return `• ${r.home} – ${r.away} (${r.league}): ${r.sintesi || "gara equilibrata."}${ass.length ? ` Assenti: ${ass.join(", ")}.` : ""}${w}`;
-  });
-  return `${hits.length ? "Ecco cosa dicono i dossier sulle gare cercate" : "Ecco le partite più calde dai nostri dossier di oggi"}:\n${lines.join("\n")}`;
+  ordered.sort((a, b) => Number(b.hit) - Number(a.hit));
+  const picks: any[] = [];
+  const lines: string[] = [];
+  let tot = 1;
+  for (const { r, ev } of ordered.slice(0, 2)) {
+    const pk = firstOdd(ev);
+    if (!pk) continue;
+    const lbl = pickLabel(pk.market, pk.selection);
+    const o = Math.round(pk.odds * 100) / 100;
+    tot *= o;
+    picks.push({
+      event_id: ev.id, home: ev.home, away: ev.away, league: ev.league, kickoff: ev.kickoff,
+      market: pk.market, market_label: ctx.labels[pk.market] || pk.market, selection: pk.selection,
+      pick_label: lbl, odds: o, bookmaker: ev.odds[pk.market][pk.selection].b,
+      estimated: Boolean(ev.odds[pk.market][pk.selection].e),
+      reason: String(r.sintesi || "gara interessante da dossier").slice(0, 120),
+    });
+    lines.push(`• **${ev.home} – ${ev.away}** → Giocata **${lbl}** (@${o.toFixed(2)}): ${r.sintesi || "buon equilibrio nei numeri."}`);
+  }
+  if (!picks.length) {
+    return { reply: "Al momento non ho abbastanza quote aperte in palinsesto per comporre una schedina: riprova dopo il prossimo aggiornamento orario!", picks: [] };
+  }
+  return {
+    reply: `Ecco una proposta a formato schedina sulle gare giocabili di oggi:\n${lines.join("\n")}\nQuota totale stimata: **${tot.toFixed(2)}** (solo euro virtuali).`,
+    picks,
+  };
 }
 
 function extractInteractionText(resp: any): string {
@@ -135,7 +261,7 @@ async function askGemini(apiKey: string, prompt: string): Promise<{ text: string
       if (inter.skipFallback) continue;
     }
     try {
-      const genCfg: Record<string, unknown> = { maxOutputTokens: 350 };
+      const genCfg: Record<string, unknown> = { maxOutputTokens: 650 };
       if (!model.startsWith("gemini-4-")) genCfg.temperature = 0.4;
       const r = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
@@ -166,6 +292,117 @@ async function askGemini(apiKey: string, prompt: string): Promise<{ text: string
   return null;
 }
 
+const TTS_MODELS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"];
+
+function cleanTtsText(raw: string): string {
+  return String(raw || "")
+    .replace(/\*\*/g, "")
+    .replace(/[#`_*~]/g, " ")
+    .replace(/@(\d+(?:[.,]\d+)?)/g, "a quota $1")
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 650);
+}
+
+async function synthesizeSofiaSpeech(apiKey: string, text: string): Promise<{ audio_b64: string; mime: string } | null> {
+  const clean = cleanTtsText(text);
+  if (!clean) return null;
+  for (const model of TTS_MODELS) {
+    try {
+      const r = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+        method: "POST",
+        signal: AbortSignal.timeout(25_000),
+        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+        body: JSON.stringify({
+          model,
+          input: [{
+            type: "user_input",
+            content: [{
+              type: "text",
+              text: clean,
+              annotations: [{ type: "speech_metadata", style: "warm, enthusiastic and natural Italian" }],
+            }],
+          }],
+          response_format: { type: "audio" },
+          generation_config: { speech_config: [{ voice: "Kore" }] },
+        }),
+      });
+      if (!r.ok) {
+        const errTxt = (await r.text()).slice(0, 220);
+        console.error("chat-sofia tts error:", model, r.status, errTxt);
+        continue;
+      }
+      const d = await r.json();
+      for (const step of d?.steps || []) {
+        if (step?.type === "model_output") {
+          for (const blk of step?.content || []) {
+            if (blk?.type === "audio" && blk?.data) {
+              return { audio_b64: String(blk.data), mime: String(blk.mime_type || "audio/wav") };
+            }
+          }
+        }
+      }
+      if (d?.output_audio?.data) {
+        return { audio_b64: String(d.output_audio.data), mime: String(d.output_audio.mime_type || "audio/wav") };
+      }
+    } catch (e) {
+      console.error("chat-sofia tts exception:", model, String(e).slice(0, 200));
+    }
+  }
+  return null;
+}
+
+function buildMatchMenu(ctx: CtxData): string {
+  const evMap = playableEventsMap(ctx);
+  const intelByEv = new Map<string, any>();
+  for (const r of ctx.intel) {
+    if (r?.event_id) intelByEv.set(r.event_id, r);
+  }
+  const ordered = [...evMap.values()].sort((a, b) => {
+    const ai = intelByEv.has(a.id) || ctx.dossiers[a.id] ? 1 : 0;
+    const bi = intelByEv.has(b.id) || ctx.dossiers[b.id] ? 1 : 0;
+    if (ai !== bi) return bi - ai;
+    return Date.parse(a.kickoff) - Date.parse(b.kickoff);
+  });
+  const rows: string[] = [];
+  for (const ev of ordered.slice(0, 18)) {
+    const opts: string[] = [];
+    for (const m of ["1X2", "DC", "OU2.5", "GGNG", "MG", "COMBO"]) {
+      const mOdds = ev.odds?.[m];
+      if (!mOdds) continue;
+      for (const [sel, v] of Object.entries(mOdds)) {
+        if (v && Number.isFinite(v.o) && v.o >= 1.15 && v.o <= 8) {
+          opts.push(`${m}:${sel}@${v.o.toFixed(2)}`);
+        }
+      }
+    }
+    const it = intelByEv.get(ev.id) || ctx.dossiers[ev.id]?.intel;
+    const ass = [...(it?.assenze_casa || []), ...(it?.assenze_ospite || [])].slice(0, 3).join(", ");
+    const sint = it?.sintesi ? ` | ${String(it.sintesi).slice(0, 140)}` : "";
+    rows.push(`id=${ev.id} | ${ev.home} - ${ev.away} (${ev.league})${sint}${ass ? ` | assenti: ${ass}` : ""} | quote: ${opts.slice(0, 10).join(", ")}`);
+  }
+  return rows.join("\n");
+}
+
+function parseSofiaJson(raw: string): { reply: string; picks: any[] } {
+  const clean = String(raw || "").trim();
+  const unfenced = clean.replace(/^```(?:json)?\s*|\s*```$/g, "").trim();
+  const lo = unfenced.indexOf("{");
+  const hi = unfenced.lastIndexOf("}") + 1;
+  if (lo >= 0 && hi > lo) {
+    try {
+      const parsed = JSON.parse(unfenced.slice(lo, hi));
+      if (parsed && typeof parsed.reply === "string" && parsed.reply.trim()) {
+        return { reply: parsed.reply.trim(), picks: Array.isArray(parsed.picks) ? parsed.picks : [] };
+      }
+    } catch {
+      // fallback below
+    }
+  }
+  return { reply: clean, picks: [] };
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders(req) });
   if (req.method !== "POST") return json(req, { error: "Metodo non consentito" }, 405);
@@ -176,6 +413,26 @@ Deno.serve(async (req: Request) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "",
     );
     const ip = (req.headers.get("x-forwarded-for") || "anon").split(",")[0].trim().slice(0, 48);
+    const body = await req.json().catch(() => ({}));
+    const gemKey = (Deno.env.get("GEMINI_API_KEY") || "").trim().replace(/^["']|["']$/g, "");
+
+    if (body.action === "tts") {
+      const { data: allowedTts } = await admin.rpc("check_rate_limit", {
+        p_bucket: `chat-tts:${ip}`,
+        p_limit: 30,
+        p_window_sec: 3600,
+      });
+      if (allowedTts === false) {
+        return json(req, { error: "Hai chiesto troppi vocali in un'ora, riprova tra poco." }, 429);
+      }
+      if (!gemKey) return json(req, { error: "Voce di Sofia non configurata." }, 503);
+      const speech = await synthesizeSofiaSpeech(gemKey, String(body.text || ""));
+      if (!speech) {
+        return json(req, { error: "Voce di Sofia temporaneamente occupata, riprova tra poco." }, 503);
+      }
+      return json(req, speech);
+    }
+
     const { data: allowed } = await admin.rpc("check_rate_limit", {
       p_bucket: `chat:${ip}`,
       p_limit: 25,
@@ -185,27 +442,27 @@ Deno.serve(async (req: Request) => {
       return json(req, { error: "Troppe domande in un'ora, riprova tra poco." }, 429);
     }
 
-    const body = await req.json().catch(() => ({}));
     const message = String(body.message || "").trim().slice(0, 400);
     const cart = Array.isArray(body.cart) ? body.cart.slice(0, 12) : [];
     const activeEventId = String(body.active_event_id || "");
     if (!message) return json(req, { error: "Scrivi una domanda per Sofia." }, 400);
 
     const ctx = await loadContext();
-    const gemKey = (Deno.env.get("GEMINI_API_KEY") || "").trim().replace(/^["']|["']$/g, "");
     if (!gemKey) {
       console.error("chat-sofia missing GEMINI_API_KEY secret");
-      return json(req, { reply: localFallbackReply(message, ctx, cart), model: "dossier-local" });
+      return json(req, { ...localFallbackReply(message, ctx, cart), model: "dossier-local" });
     }
 
-    const topIntel = ctx.intel.slice(0, 12).map((r) =>
+    const menuTxt = buildMatchMenu(ctx);
+    const topIntel = menuTxt || ctx.intel.slice(0, 12).map((r) =>
       `${r.home} - ${r.away} (${r.league}): ${r.sintesi || ""} | assenze: ${[...(r.assenze_casa || []), ...(r.assenze_ospite || [])].join(", ")}`
     ).join("\n");
     const cartTxt = cart.length
-      ? cart.map((c: any) => `${c.home}-${c.away}: ${c.market} ${c.selection} @${c.odds}`).join("; ")
+      ? cart.map((c: any) => `${c.home}-${c.away}: ${pickLabel(c.market, c.selection)} @${c.odds}`).join("; ")
       : "vuota";
     const activeTxt = activeEventId && ctx.dossiers[activeEventId]
       ? JSON.stringify({
+          id: activeEventId,
           home: ctx.dossiers[activeEventId].home,
           away: ctx.dossiers[activeEventId].away,
           intel: ctx.dossiers[activeEventId].intel?.sintesi,
@@ -214,17 +471,30 @@ Deno.serve(async (req: Request) => {
       : "";
 
     const prompt = `Sei Sofia, l'analista calcistica di CombiBet (gioco DEMO con soli euro virtuali).
-Rispondi in italiano semplice, amichevole e conciso (max 110 parole), senza gergo tecnico inutile.
+Rispondi in italiano semplice, chiaro e pratico (max 140 parole, massimo 2 emoji), senza gergo tecnico inutile.
+
+REGOLE FONDAMENTALI PER I CONSIGLI:
+- Quando l'utente chiede un consiglio, cosa giocare, le migliori partite o una schedina, proponi SEMPRE una mini-schedina concreta con 2 o 3 selezioni reali prese ESCLUSIVAMENTE dal palinsesto qui sotto (usa esatti id, market e selection tra quelli disponibili).
+- Nel testo ("reply"), per ogni partita scelta indica in elenco a punti: Partita, Giocata esatta (es. 1, X2, Over 2.5, GG, Multigol 2-4, 1 + Over 2.5), Quota e Motivo breve in 1 riga; chiudi con la Quota totale stimata e ricorda che sono euro virtuali.
+- Se invece l'utente chiede di valutare la sua bozza, analizzala in chiaro e suggerisci eventuali correzioni concrete.
+- Rispondi SOLO con JSON valido nel formato:
+{"reply": "testo in italiano", "picks": [{"event_id": "id_partita", "market": "1X2", "selection": "1", "reason": "motivo breve"}]}
+(usa "picks": [] solo se la domanda non riguarda partite o giocate da mettere in schedina).
+
 Bozza utente: ${cartTxt}
 ${activeTxt ? `Partita aperta: ${activeTxt}` : ""}
-Dossier principali di oggi:
+Palinsesto giocabile e dossier di oggi:
 ${topIntel}
 
 Domanda utente: ${message}`;
 
     const ai = await askGemini(gemKey, prompt);
-    if (ai) return json(req, { reply: ai.text, model: ai.model });
-    return json(req, { reply: localFallbackReply(message, ctx, cart), model: "dossier-local" });
+    if (ai) {
+      const parsed = parseSofiaJson(ai.text);
+      const validPicks = validatePicks(parsed.picks, ctx);
+      return json(req, { reply: parsed.reply, picks: validPicks, model: ai.model });
+    }
+    return json(req, { ...localFallbackReply(message, ctx, cart), model: "dossier-local" });
   } catch (e) {
     console.error("chat-sofia error:", e);
     return json(req, { error: "Errore temporaneo" }, 500);

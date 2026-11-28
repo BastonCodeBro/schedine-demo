@@ -16,8 +16,18 @@
 <meta name="twitter:description" content="Schedine virtuali, risultati live, podcast IA e classifica gratuita.">
 <meta name="twitter:image" content="https://bastoncodebro.github.io/schedine-demo/og-card.png">
 <meta name="application-name" content="CombiBet">
-<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0e1116" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#ffffff" id="themeColor">
+<script>
+/* Tema chiaro/scuro: scelta salvata dall'utente, altrimenti quello del dispositivo */
+(function () {
+  var t = null;
+  try { t = localStorage.getItem("cb_theme"); } catch (e) {}
+  if (t !== "light" && t !== "dark") t = window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  document.documentElement.setAttribute("data-theme", t);
+  var m = document.getElementById("themeColor");
+  if (m) m.setAttribute("content", t === "dark" ? "#0e1116" : "#ffffff");
+})();
+</script>
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="CombiBet">
@@ -40,13 +50,11 @@
   --tabbar-h: 0px;
   color-scheme: light;
 }
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #0e1116; --card: #161a21; --ink: #eceff4; --ink2: #c3c9d3; --muted: #99a1ae;
+:root[data-theme="dark"] { --bg: #0e1116; --card: #161a21; --ink: #eceff4; --ink2: #c3c9d3; --muted: #99a1ae;
           --line: #262b34; --chip: #1e232b; --accent: #eceff4; --accent2: #c3c9d3; --on-accent: #11141a;
           --won: #34d399; --won-bg: rgba(52,211,153,.14); --lost: #f87171; --lost-bg: rgba(248,113,113,.14);
           --pend: #fbbf24; --pend-bg: rgba(251,191,36,.14); --void: #9ca3af; --live: #f87171;
           --shadow: 0 1px 2px rgba(0,0,0,.3); --shadow-lg: 0 18px 48px rgba(0,0,0,.5); color-scheme: dark; }
-}
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
 body { margin: 0; color: var(--ink); background: var(--bg); min-height: 100vh;
@@ -82,7 +90,7 @@ a { color: inherit; }
 .live i { width: 7px; height: 7px; border-radius: 50%; background: var(--won); flex: none; }
 .btn { border: 1px solid #d5d9e0; background: var(--card); min-height: 44px; padding: 0 16px; border-radius: 12px; cursor: pointer; font-weight: 700; font-size: 14px;
        display: inline-flex; align-items: center; justify-content: center; gap: 7px; text-decoration: none; white-space: nowrap; transition: background .12s, border-color .12s; }
-@media (prefers-color-scheme: dark) { .btn { border-color: var(--line); } }
+:root[data-theme="dark"] .btn { border-color: var(--line); }
 .btn:hover { border-color: var(--ink2); }
 .btn:active { transform: scale(.98); }
 .btn.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
@@ -94,7 +102,11 @@ a { color: inherit; }
 select.btn { appearance: none; }
 .icon-btn { width: 44px; height: 44px; flex: none; border-radius: 12px; border: 1px solid #d5d9e0; background: var(--card); color: var(--ink);
             display: inline-grid; place-items: center; cursor: pointer; }
-@media (prefers-color-scheme: dark) { .icon-btn { border-color: var(--line); } }
+.theme-btn { width: 38px; height: 38px; border-radius: 11px; flex: none; }
+.theme-btn .t-sun { display: none; }
+:root[data-theme="dark"] .theme-btn .t-sun { display: block; }
+:root[data-theme="dark"] .theme-btn .t-moon { display: none; }
+:root[data-theme="dark"] .icon-btn { border-color: var(--line); }
 .icon-btn:hover { border-color: var(--ink2); }
 .link-btn { border: 0; background: none; padding: 0; color: var(--ink); font: inherit; font-weight: 700; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
 
@@ -207,7 +219,7 @@ button.avatar { cursor: pointer; }
 .post-hd .st { margin-left: auto; flex: none; }
 .post-text { margin: 12px 0 0; color: var(--ink2); font-size: 14.5px; line-height: 1.5; overflow-wrap: anywhere; }
 .post-legs { margin-top: 12px; background: var(--bg); border-radius: var(--r-lg); }
-@media (prefers-color-scheme: dark) { .post-legs { background: #11151b; } }
+:root[data-theme="dark"] .post-legs { background: #11151b; }
 .pleg { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto auto; gap: 4px 12px; align-items: center; padding: 11px 12px; border-top: 1px solid var(--line); }
 .pleg:first-child { border-top: 0; }
 .pleg-info { min-width: 0; }
@@ -395,7 +407,7 @@ ul.press li { font-style: italic; }
 .league-group { margin: 0 -16px; }
 .league-group + .league-group { margin-top: 6px; }
 .lg-head { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 16px; background: #eaf3fb; cursor: pointer; user-select: none; }
-@media (prefers-color-scheme: dark) { .lg-head { background: #17202b; } }
+:root[data-theme="dark"] .lg-head { background: #17202b; }
 .lg-title { font-weight: 700; font-size: 13px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lg-country { text-transform: uppercase; font-weight: 800; letter-spacing: .02em; }
 .lg-live-pill { flex: none; background: var(--live); color: #fff; font-size: 10.5px; font-weight: 800; padding: 1px 7px; border-radius: 999px; text-transform: uppercase; }
@@ -550,7 +562,7 @@ ul.press li { font-style: italic; }
 .wa-btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; border: 1px solid #d5d9e0; background: var(--card); color: var(--ink);
           min-height: 44px; padding: 0 14px; border-radius: 12px; cursor: pointer; font-weight: 700; font-size: 14px; text-decoration: none; white-space: nowrap; }
 .wa-btn svg { color: #16a34a; }
-@media (prefers-color-scheme: dark) { .wa-btn { border-color: var(--line); } .wa-btn svg { color: #4ade80; } }
+:root[data-theme="dark"] .wa-btn { border-color: var(--line); } :root[data-theme="dark"] .wa-btn svg { color: #4ade80; }
 .wa-btn:hover { border-color: var(--ink2); }
 .wa-mini { min-height: 36px; padding: 0 10px; font-size: 12.5px; }
 .wa-full { width: 100%; }
@@ -731,7 +743,13 @@ footer a, footer .link-btn { color: var(--ink2); font-weight: 600; }
 .smsg { padding: 10px 12px; border-radius: 14px; font-size: 13.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .smsg.user { background: var(--accent); color: var(--on-accent); justify-self: end; max-width: 86%; }
 .smsg.bot { background: var(--bg); border: 1px solid var(--line); color: var(--ink); justify-self: start; max-width: 94%; }
-.smsg-tools { margin-top: 6px; display: flex; gap: 6px; }
+.smsg-tools { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; }
+.smsg-picks { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: var(--card); border: 1px solid var(--line); display: grid; gap: 6px; font-size: 12.5px; }
+.smsg-pick { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: center; }
+.smsg-pick b { color: var(--ink); }
+.smsg-pick-meta { color: var(--ink2); font-size: 12px; }
+.smsg-pick-odd { font-weight: 800; color: var(--accent); font-variant-numeric: tabular-nums; }
+.smsg-picks-ft { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid var(--line); font-size: 12px; }
 
 /* --- facce, avatar e profilo social --- */
 .avatar.img { background: var(--chip); overflow: hidden; color: transparent; }
@@ -810,6 +828,10 @@ footer a, footer .link-btn { color: var(--ink2); font-weight: 600; }
     <span class="live" id="clock"><i></i>…</span>
     <button type="button" class="btn ghost app-btn" id="openAppModal" title="Scarica l'app per Android o Windows">
       <svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>App
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="themeBtn" aria-label="Passa al tema scuro" title="Tema scuro">
+      <svg class="ic t-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+      <svg class="ic t-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2v2.2M12 19.8V22M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2 12h2.2M19.8 12H22M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>
     </button>
     <div id="authBar" style="display:flex;align-items:center;gap:8px"></div>
   </div>

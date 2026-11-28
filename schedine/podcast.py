@@ -20,10 +20,51 @@ import urllib.request
 from datetime import datetime
 
 from .ai_agent import gemini_json
+from .posts import pick_text
 
 TTS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 TTS_MODELS = ("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts")
 PODCAST_EVERY = 10 * 3600
+
+# Voce Gemini 3.8 TTS distinta e coerente con il carattere di ciascun personaggio
+BOT_VOICES = {
+    "ia": {
+        "name": "Sofia",
+        "voice": "Kore",
+        "style": "warm, enthusiastic and natural Italian",
+        "persona": "analista IA brillante e vivace, racconta la schedina con ritmo",
+    },
+    "favoriti": {
+        "name": "Giulia",
+        "voice": "Sulafat",
+        "style": "calm, warm and reassuring Italian",
+        "persona": "prudente, calma e concreta, punta su squadre solide",
+    },
+    "value": {
+        "name": "Marco",
+        "voice": "Puck",
+        "style": "dry, witty and sharp Italian",
+        "persona": "ex trader ironico e diretto, frasi secche e taglienti",
+    },
+    "goal": {
+        "name": "Luca",
+        "voice": "Fenrir",
+        "style": "energetic, friendly and upbeat Italian",
+        "persona": "matematico appassionato di gol e statistiche spiegate semplice",
+    },
+    "caos": {
+        "name": "Andrea",
+        "voice": "Orus",
+        "style": "urgent, intriguing investigative reporter Italian",
+        "persona": "cronista d'assalto a caccia di scoop, assenze e crisi",
+    },
+    "decision": {
+        "name": "Davide",
+        "voice": "Charon",
+        "style": "thoughtful, calm and reflective Italian",
+        "persona": "calibratore riflessivo e controcorrente, tono pacato",
+    },
+}
 
 
 def _tts_rest(key, model, payload):
@@ -43,9 +84,9 @@ def _tts_rest(key, model, payload):
     return None, None
 
 
-def synthesize_audio(key, items, speakers=None):
+def synthesize_audio(key, items, speakers=None, voice="Kore"):
     """Sintetizza audio singolo o multi-speaker via Gemini 3.8 TTS. Restituisce (bytes, ext, mime) o (None, None, None)."""
-    speech_cfg = {"speakers": speakers} if speakers else [{"voice": "Kore"}]
+    speech_cfg = {"speakers": speakers} if speakers else [{"voice": voice}]
     content = []
     for it in items:
         ann = {"type": "speech_metadata", "style": it.get("style", "warm and natural Italian")}
@@ -232,32 +273,105 @@ def update(db, cfg=None):
         else:
             print(f"[podcast] script bar_latest scartato: solo {len(turns)} battute valide")
 
-    # 2. Nota vocale di Sofia sulla sua ultima schedina pending
-    slip_id = ctx_ep.get("sofia_slip_id")
-    if slip_id and meta.get("sofia_slip_id") != slip_id:
-        voice_prompt = (
-            "Sei Sofia di CombiBet. Scrivi un vocale breve in italiano (2-3 frasi, max 50 parole, tono brillante e chiaro) "
-            f"per presentare la tua schedina virtuale:\n{ctx_ep['sofia_txt']}\n"
-            'Rispondi SOLO con JSON: {"text": "..."}'
+    # 2. Note vocali personalizzate per tutti e 6 i personaggi (ciascuno con la propria voce TTS)
+    voices_meta = dict(meta.get("voices") or {})
+    if meta.get("sofia_slip_id") and meta.get("sofia_audio_url") and "ia" not in voices_meta:
+        voices_meta["ia"] = {
+            "slip_id": meta.get("sofia_slip_id"),
+            "audio_url": meta.get("sofia_audio_url"),
+            "text": meta.get("sofia_text") or "",
+            "voice": "Kore",
+            "name": "Sofia",
+        }
+
+    pending_by_bot = {}
+    need_bots = {}
+    for bot_id, bcfg in BOT_VOICES.items():
+        row = db.one(
+            """SELECT s.id, s.stake, s.total_odds, s.note, p.post
+               FROM slips s LEFT JOIN slip_posts p ON p.slip_id=s.id
+               WHERE s.bot_id=? AND s.status='pending' ORDER BY s.id DESC LIMIT 1""",
+            (bot_id,),
         )
-        v_data, _ = gemini_json(voice_prompt, db, cfg, search=False, label="sofia_voice", budget_s=90, role="podcast")
-        v_text = str((v_data or {}).get("text") or "").strip()
-        if v_text:
+        if not row:
+            continue
+        legs = db.q(
+            """SELECT e.home, e.away, l.market, l.selection, l.odds
+               FROM legs l JOIN events e ON e.id=l.event_id WHERE l.slip_id=?""",
+            (row["id"],),
+        )
+        legs_s = ", ".join(
+            f"{l['home']}-{l['away']} (giocata {pick_text(l['market'], l['selection'])} a quota {l['odds']})"
+            for l in legs
+        )
+        pending_by_bot[bot_id] = {
+            "slip_id": row["id"],
+            "total_odds": row["total_odds"],
+            "desc": f"Schedina #{row['id']} quota {row['total_odds']}: {legs_s}. Post: {row.get('post') or row.get('note') or ''}",
+        }
+        cur_v = voices_meta.get(bot_id) or {}
+        asset_name = os.path.basename(str(cur_v.get("audio_url") or ""))
+        has_asset = bool(asset_name and db.one("SELECT 1 FROM assets WHERE key=?", (asset_name,)))
+        needs_upgrade = force and (not asset_name.endswith(".mp3") or cur_v.get("voice") != bcfg["voice"])
+        if cur_v.get("slip_id") != row["id"] or not has_asset or needs_upgrade:
+            need_bots[bot_id] = pending_by_bot[bot_id]
+
+    if need_bots:
+        req_lines = "\n".join(
+            f"- {bid} ({BOT_VOICES[bid]['name']}, carattere: {BOT_VOICES[bid]['persona']}): {info['desc']}"
+            for bid, info in need_bots.items()
+        )
+        v_prompt = (
+            "Sei l'autore delle note vocali audio dei protagonisti di CombiBet (gioco DEMO con soli euro virtuali).\n"
+            "Per ciascun personaggio elencato sotto, scrivi un breve vocale da leggere ad alta voce in italiano "
+            "(2-3 frasi, massimo 45 parole, tono naturale parlato nel proprio carattere, ZERO emoji, ZERO asterischi, "
+            "niente sigle tecniche tipo EV o xG; cita squadre e giocate reali).\n"
+            f"Personaggi e schedine:\n{req_lines}\n"
+            'Rispondi SOLO con JSON valido: {"voices": {"<bot_id>": "testo vocale..."}}'
+        )
+        v_data, _ = gemini_json(v_prompt, db, cfg, search=False, label="bot_voices", budget_s=120, role="podcast")
+        v_map = (v_data or {}).get("voices") if isinstance(v_data, dict) else {}
+        if not isinstance(v_map, dict):
+            v_map = {}
+
+        for idx, (bot_id, info) in enumerate(need_bots.items()):
+            bcfg = BOT_VOICES[bot_id]
+            v_text = str(v_map.get(bot_id) or "").strip()
+            if not v_text:
+                v_text = (
+                    f"Ciao da {bcfg['name']} di CombiBet! Ecco la mia schedina numero {info['slip_id']} "
+                    f"a quota {info['total_odds']}. Giochiamo con euro virtuali e vediamo come va!"
+                )
+            if idx > 0:
+                time.sleep(1.5)
             audio_bytes, ext, mime = synthesize_audio(
                 key,
-                [{"style": "enthusiastic and confident Italian", "text": v_text}],
+                [{"style": bcfg["style"], "text": v_text}],
                 speakers=None,
+                voice=bcfg["voice"],
             )
             if audio_bytes:
-                s_key = f"sofia_latest.{ext}"
+                s_key = f"voice_{bot_id}.{ext}"
                 for old_ext in ("mp3", "wav"):
                     if old_ext != ext:
-                        db.x("DELETE FROM assets WHERE key=?", (f"sofia_latest.{old_ext}",))
+                        db.x("DELETE FROM assets WHERE key=?", (f"voice_{bot_id}.{old_ext}",))
+                if bot_id == "ia":
+                    for old_key in ("sofia_latest.wav", "sofia_latest.mp3"):
+                        db.x("DELETE FROM assets WHERE key=?", (old_key,))
                 if _save_asset(db, s_key, mime, audio_bytes):
-                    meta["sofia_slip_id"] = slip_id
-                    meta["sofia_audio_url"] = f"data/audio/{s_key}"
-                    meta["sofia_text"] = v_text[:400]
-                    print(f"[podcast] generato vocale Sofia per schedina #{slip_id}")
+                    voices_meta[bot_id] = {
+                        "slip_id": info["slip_id"],
+                        "audio_url": f"data/audio/{s_key}",
+                        "text": v_text[:400],
+                        "voice": bcfg["voice"],
+                        "name": bcfg["name"],
+                    }
+                    if bot_id == "ia":
+                        meta["sofia_slip_id"] = info["slip_id"]
+                        meta["sofia_audio_url"] = f"data/audio/{s_key}"
+                        meta["sofia_text"] = v_text[:400]
+                    print(f"[podcast] generato vocale {bcfg['name']} ({bcfg['voice']}, {len(audio_bytes) // 1024} KB {ext}) per schedina #{info['slip_id']}")
 
+    meta["voices"] = voices_meta
     db.set_meta("podcast_meta", meta)
     return meta
