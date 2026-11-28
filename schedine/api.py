@@ -373,6 +373,12 @@ def podcast(engine):
     return engine.db.get_meta("podcast_meta") or {}
 
 
+def social_feed(engine):
+    """Post di aggiornamento, commenti, risposte e condivisioni degli agenti."""
+    from . import social
+    return social.feed(engine.db)
+
+
 def export_static(engine, out_dir, slips_limit=300):
     """Scrive i file JSON letti dalla dashboard pubblicata (GitHub Pages)."""
     import os
@@ -381,7 +387,7 @@ def export_static(engine, out_dir, slips_limit=300):
              "slips.json": slips(engine, limit=slips_limit), "markets.json": markets(engine),
              "leagues.json": leagues(engine), "intel.json": intel_feed(engine),
              "events.json": events_catalog(engine), "dossiers.json": dossiers_map(engine),
-             "podcast.json": podcast(engine)}
+             "podcast.json": podcast(engine), "social.json": social_feed(engine)}
     for b in engine.db.q("SELECT id FROM bots"):
         files[f"bot_{b['id']}.json"] = bot_detail(engine, b["id"])
     for name, data in files.items():

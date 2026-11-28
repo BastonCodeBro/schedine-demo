@@ -111,6 +111,11 @@ class DB:
         with self.lock:
             for t in ("meta", "bots", "events", "event_odds", "slips", "legs", "history", "results", "intel", "dossiers", "decisions", "match_embeddings", "assets", "slip_posts"):
                 self.conn.execute(f"DELETE FROM {t}")
+            for t in ("social", "social_done"):
+                try:
+                    self.conn.execute(f"DELETE FROM {t}")
+                except Exception:
+                    pass  # tabelle create solo dal giro social
             self.conn.commit()
             self.conn.execute("VACUUM")
 

@@ -357,6 +357,11 @@ class Engine:
                 for t in ("legs", "slips", "history"):
                     self.db.conn.execute(f"DELETE FROM {t}")
                 self.db.conn.execute("DELETE FROM slip_posts")
+                for t in ("social", "social_done"):
+                    try:
+                        self.db.conn.execute(f"DELETE FROM {t}")
+                    except Exception:
+                        pass
                 self.db.conn.execute("DELETE FROM meta WHERE key IN ('ai_next_call', 'decision_next_call')")
                 self.db.conn.execute("UPDATE bots SET bankroll=start_bankroll")
                 for b in ALL_BOTS:

@@ -95,7 +95,7 @@ def make_handler(engine):
                     )
                     with open(target, "rb") as f:
                         return self._send(200, f.read(), ctype)
-                routes = {"/api/state": api.state, "/api/history": api.history,
+                routes = {"/api/social": api.social_feed, "/api/state": api.state, "/api/history": api.history,
                           "/api/markets": api.markets, "/api/leagues": api.leagues,
                           "/api/intel": api.intel_feed, "/api/events": api.events_catalog,
                           "/api/dossiers": api.dossiers_map, "/api/podcast": api.podcast}

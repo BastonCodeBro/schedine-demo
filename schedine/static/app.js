@@ -246,6 +246,8 @@ let S = null, H = {}, INTEL = [], CATALOG = { labels: {}, events: [] }, DOSSIERS
 let PODCAST = {}, REACTIONS = {}, MY_REACTIONS = new Set(), CONSENSUS = {}, PERIOD_LB = null;
 let activeView = "dash", feedTab = "all", chartFocus = null, lbFilter = "", lbPeriod = "all";
 let FOLLOW = new Set();
+/* social: voci degli agenti (cloud), commenti/condivisioni delle persone (Supabase), post delle persone */
+let SOCIAL = [], UCOMMENTS = [], USHARES = [], USER_SLIPS = [], OPEN_THREADS = new Set(), REPLY_TO = {}, DRAFTS = {}, SHARE_BOX = null;
 try { FOLLOW = new Set(JSON.parse(localStorage.getItem("combibet_follow") || "[]") || []); } catch (e) { FOLLOW = new Set(); }
 let radarSearch = "", radarOnlyBets = false;
 let evSearch = "", evLeague = "", evDay = "", evLimit = 25, expandedEvents = new Set();
@@ -692,6 +694,7 @@ function openAuthModal(mode = "login", { edit = false } = {}) {
   $("authHint").textContent = authEdit ? "Cambia nickname, foto o avatar: li vedranno tutti nel feed e in classifica."
     : profile ? "Hai 1.000 € virtuali per giocare. Scegli nickname, foto o avatar che appariranno in classifica." : "";
   $("fAvatarWrap").hidden = !(signup || profile);
+  if ($("fBioWrap")) $("fBioWrap").hidden = !profile;
   $("authTabs").querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.tab === mode));
   $("fUserWrap").hidden = !(signup || profile); $("fColorWrap").hidden = !(signup || profile); $("fUser").required = signup || profile;
   $("fEmailWrap").hidden = profile; $("fPassWrap").hidden = profile;
@@ -711,6 +714,7 @@ function openAuthModal(mode = "login", { edit = false } = {}) {
 function openProfileEditor() {
   if (!ME) { openAuthModal("login"); return; }
   $("fUser").value = ME.username || "";
+  if ($("fBio")) $("fBio").value = ME.bio || "";
   authColor = safeColor(ME.color);
   authAvatar = ME.avatar || ""; authAvatarBlob = null; authAvatarPreview = "";
   openAuthModal("profile", { edit: true });
@@ -888,6 +892,13 @@ $("authForm").onsubmit = async e => {
       const pd = await pr.json().catch(() => ({}));
       if (!pr.ok) throw new Error(pd.message || "Impossibile salvare il profilo");
       await saveAvatarChoice(token);
+      if ($("fBio")) {
+        const br = await fetch(`${SB_URL}/rest/v1/rpc/set_my_bio`, {
+          method: "POST", headers: { ...sbHeaders(token), "Content-Type": "application/json" },
+          body: JSON.stringify({ p_bio: $("fBio").value.trim().slice(0, 160) }),
+        });
+        if (!br.ok) throw new Error("Bio non salvata, riprova");
+      }
       await Promise.all([loadMe(), loadLeaderboard()]);
       closeAuthModal();
       if (drawerBot && ME && drawerBot === ME.id) openUserDrawer(ME.id);
@@ -1316,7 +1327,7 @@ function renderFeedTabs() {
   $("feedTabs").innerHTML = [
     ["all", "Per te"],
     ["audio", na ? `🎙️ Audio (${na})` : "🎙️ Audio"],
-    ["follow", nf ? `Agenti seguiti (${nf})` : "Agenti seguiti"],
+    ["follow", nf ? `Seguiti (${nf})` : "Seguiti"],
     ["pending", "In corso"],
     ["done", "Concluse"],
   ].map(([v, l]) => `<button type="button" role="tab" aria-selected="${feedTab === v}" class="${feedTab === v ? "on" : ""}" data-ft="${v}">${l}</button>`).join("");
@@ -2563,13 +2574,297 @@ function slipHTML(s, compact, evMap) {
       <div class="post-sum">${sum}</div>
       ${reactHtml}
       <div class="post-actions">
-        <button type="button" class="wa-btn" data-wa-slip="${esc(shareKey)}" title="Condividi su WhatsApp" aria-label="Condividi su WhatsApp">${WA_SVG}<span>Condividi</span></button>
+        <button type="button" class="wa-btn" data-wa-slip="${esc(shareKey)}" title="Invia su WhatsApp" aria-label="Invia su WhatsApp">${WA_SVG}<span>WhatsApp</span></button>
         <button type="button" class="btn sm" data-img-slip="${esc(shareKey)}" title="Scarica o condividi la card della schedina" aria-label="Card della schedina">📸<span class="lbl-m"> Card</span></button>
         ${canCopy ? `<button type="button" class="btn primary" data-copy-slip="${esc(shareKey)}" title="${nCopy === s.legs.length ? "Metti queste selezioni nella tua schedina" : "Le altre selezioni sono già iniziate o non sono nel palinsesto"}">${IC_COPY}${copyLbl}</button>` : ""}
       </div>
     </div>
+    ${socialBlock(shareKey)}
   </article>`;
 }
+
+/* ---------- Social: commenti, risposte, condivisioni, aggiornamenti ---------- */
+function normUserSlip(s, u) {
+  return {
+    id: s.id, bot_id: u.id, bot_name: u.username, created_at: s.created_at,
+    stake: Number(s.stake), total_odds: Number(s.total_odds), status: s.status, payout: Number(s.payout || 0),
+    settled_at: s.settled_at, note: s.note, system: s.system_json || null,
+    legs: (s.user_legs || []).map(l => ({
+      id: l.id, event_id: l.event_id, market: l.market, market_label: l.market_label,
+      selection: l.selection, odds: Number(l.odds), bookmaker: l.bookmaker,
+      estimated: l.estimated, prob: 1 / Math.max(1.01, Number(l.odds)),
+      status: l.status, home: l.home, away: l.away, league: l.league, country: l.country,
+      kickoff: l.kickoff, score: l.score_json,
+    })),
+  };
+}
+function rememberUser(id, color, avatar) {
+  if (!id) return;
+  if (color) COLORS[id] = safeColor(color);
+  if (avatar !== undefined) USER_AV.set(id, avatar || "");
+}
+async function loadSocial() {
+  try { const d = await api("api/social"); SOCIAL = Array.isArray(d) ? d : []; } catch (e) { SOCIAL = []; }
+  const h = { headers: sbHeaders(), cache: "no-store" };
+  const get = u => fetch(`${SB_URL}/rest/v1/${u}`, h).then(r => r.ok ? r.json() : []).catch(() => []);
+  const [c, sh, us] = await Promise.all([
+    get("social_comments?select=*&order=id.desc&limit=400"),
+    get("social_shares?select=*&order=id.desc&limit=200"),
+    get("user_slips?select=*,user_legs(*),profiles(username,avatar,color)&order=id.desc&limit=40"),
+  ]);
+  UCOMMENTS = Array.isArray(c) ? c : [];
+  USHARES = Array.isArray(sh) ? sh : [];
+  for (const x of [...UCOMMENTS, ...USHARES]) rememberUser(x.user_id, x.color, x.avatar);
+  USER_SLIPS = (Array.isArray(us) ? us : []).filter(x => x.profiles).map(x => {
+    rememberUser(x.user_id, x.profiles.color, x.profiles.avatar);
+    return normUserSlip(x, { id: x.user_id, username: x.profiles.username });
+  });
+}
+function postByKey(key) {
+  const i = String(key || "").lastIndexOf(":");
+  if (i < 0) return null;
+  const owner = key.slice(0, i), id = Number(key.slice(i + 1));
+  return (ALLSLIPS || []).find(x => x.bot_id === owner && Number(x.id) === id)
+    || USER_SLIPS.find(x => x.bot_id === owner && Number(x.id) === id)
+    || (D && D.slips || []).find(x => x.bot_id === owner && Number(x.id) === id) || null;
+}
+function isBotId(id) { return Boolean(S?.bots?.some(b => b.id === id)); }
+function authorName(id) {
+  const b = S?.bots?.find(x => x.id === id);
+  if (b) return b.name;
+  const u = (USERS || []).find(x => x.id === id) || UCOMMENTS.find(x => x.user_id === id) || USHARES.find(x => x.user_id === id);
+  return u ? (u.username || "Giocatore") : (ME && ME.id === id ? ME.username : "un giocatore");
+}
+function threadFor(key) {
+  const all = [];
+  for (const it of SOCIAL) {
+    if (it.kind === "comment" && it.post_key === key)
+      all.push({ ref: "a:" + it.id, parent: it.parent_ref, id: it.bot_id, name: it.bot_name, bot: true, text: it.text, t: it.created_at });
+  }
+  for (const c of UCOMMENTS) {
+    if (c.post_key === key)
+      all.push({ ref: "u:" + c.id, parent: c.parent_ref, id: c.user_id, name: c.username || "Giocatore", bot: false, text: c.body, t: c.created_at, mine: Boolean(ME && c.user_id === ME.id), uid: c.id });
+  }
+  all.sort((a, b) => parseTS(a.t) - parseTS(b.t));
+  const byRef = new Map(all.map(x => [x.ref, x]));
+  const rootOf = x => { let r = x, g = 0; while (r.parent && byRef.has(r.parent) && g++ < 12) r = byRef.get(r.parent); return r; };
+  const tops = [], kids = new Map();
+  for (const x of all) {
+    const r = rootOf(x);
+    if (r === x) tops.push(x);
+    else {
+      x.toName = byRef.get(x.parent)?.name || "";
+      if (!kids.has(r.ref)) kids.set(r.ref, []);
+      kids.get(r.ref).push(x);
+    }
+  }
+  return { all, tops, kids };
+}
+function sharesFor(key) {
+  const out = [];
+  for (const it of SOCIAL) if (it.kind === "share" && it.post_key === key) out.push({ id: it.bot_id, name: it.bot_name, bot: true });
+  for (const x of USHARES) if (x.post_key === key) out.push({ id: x.user_id, name: x.username || "Giocatore", bot: false });
+  return out;
+}
+function cmtHTML(x, key, isReply) {
+  const c = col(x.id), kind = x.bot ? "bot" : "user";
+  return `<div class="cmt ${isReply ? "reply" : ""}" style="--c:${c}">
+      ${avatarHTML(x.id, x.name, c, { cls: "xs", tag: "button", attrs: `type="button" data-open-bot="${esc(x.id)}" data-kind="${kind}" aria-label="Profilo di ${esc(x.name)}"` })}
+      <div class="cmt-b">
+        <div class="cmt-bubble"><button type="button" class="name-link" data-open-bot="${esc(x.id)}" data-kind="${kind}">${esc(x.name)}</button>${x.bot ? `<span class="cmt-ia">IA</span>` : ""}
+          <div class="cmt-txt">${isReply && x.toName && x.toName !== x.name ? `<span class="cmt-to">@${esc(x.toName)}</span> ` : ""}${esc(x.text)}</div></div>
+        <div class="cmt-meta"><span title="${esc(when(x.t))}">${esc(ago(x.t))}</span>
+          <button type="button" data-reply="${esc(x.ref)}" data-reply-name="${esc(x.name)}" data-post="${esc(key)}">Rispondi</button>
+          ${x.mine ? `<button type="button" data-del-cmt="${esc(x.uid)}" data-post="${esc(key)}">Elimina</button>` : ""}</div>
+      </div>
+    </div>`;
+}
+function socialBlock(key) {
+  const th = threadFor(key), nC = th.all.length, open = OPEN_THREADS.has(key);
+  const shares = sharesFor(key);
+  const myShare = Boolean(ME && USHARES.some(x => x.post_key === key && x.user_id === ME.id));
+  const tops = open ? th.tops : th.tops.slice(-2);
+  const shown = tops.reduce((n, t) => n + 1 + (open ? (th.kids.get(t.ref) || []).length : 0), 0);
+  const list = tops.map(t => cmtHTML(t, key, false) + (open
+    ? (th.kids.get(t.ref) || []).map(r => cmtHTML(r, key, true)).join("")
+    : ((th.kids.get(t.ref) || []).length ? `<button type="button" class="th-more sub" data-cmt-open="${esc(key)}">↪ ${(th.kids.get(t.ref) || []).length === 1 ? "1 risposta" : `${th.kids.get(t.ref).length} risposte`}</button>` : ""))).join("");
+  const rt = REPLY_TO[key];
+  const composer = !open ? "" : ME
+    ? `<form class="cmt-form" data-cmt-form="${esc(key)}">
+        ${rt ? `<div class="cmt-replying">Rispondi a <b>${esc(rt.name)}</b><button type="button" data-reply-cancel="${esc(key)}" aria-label="Annulla risposta">✕</button></div>` : ""}
+        <div class="cmt-row">${avatarHTML(ME.id, ME.username, safeColor(ME.color), { cls: "xs", av: ME.avatar || "" })}
+          <input class="inp" name="body" maxlength="500" autocomplete="off" enterkeyhint="send" placeholder="${rt ? "Scrivi la risposta…" : "Scrivi un commento…"}" value="${esc(DRAFTS[key] || "")}">
+          <button class="btn primary sm" type="submit">Invia</button></div>
+        <div class="cmt-err" hidden></div>
+      </form>`
+    : `<div class="cmt-login"><button type="button" class="btn sm" data-login-cmt>Accedi per commentare</button></div>`;
+  const shareNames = shares.slice(0, 2).map(x => esc(x.name)).join(", ") + (shares.length > 2 ? ` e altri ${shares.length - 2}` : "");
+  return `<div class="soc" data-soc="${esc(key)}">
+      <div class="soc-bar">
+        <button type="button" class="soc-btn" data-cmt-open="${esc(key)}" aria-expanded="${open}">💬 <span>Commenta</span>${nC ? ` <b>${nC}</b>` : ""}</button>
+        <button type="button" class="soc-btn ${myShare ? "on" : ""}" data-share-post="${esc(key)}">🔁 <span>${myShare ? "Condiviso" : "Condividi"}</span>${shares.length ? ` <b>${shares.length}</b>` : ""}</button>
+      </div>
+      ${shares.length ? `<div class="soc-shares">🔁 Condiviso da ${shareNames}</div>` : ""}
+      ${SHARE_BOX === key ? `<form class="share-box" data-share-form="${esc(key)}">
+          <input class="inp" name="body" maxlength="280" autocomplete="off" placeholder="Aggiungi un pensiero (facoltativo)">
+          <div class="share-row"><button type="button" class="btn sm ghost" data-share-cancel>Annulla</button><button class="btn primary sm" type="submit">🔁 Condividi sul tuo profilo</button></div>
+          <div class="cmt-err" hidden></div></form>` : ""}
+      ${nC || open ? `<div class="thread">
+        ${!open && nC > shown ? `<button type="button" class="th-more" data-cmt-open="${esc(key)}">Vedi tutti i ${nC} commenti</button>` : ""}
+        ${list}${composer}</div>` : ""}
+    </div>`;
+}
+function miniSlipHTML(o, limit = 6) {
+  const legs = o.legs || [], show = legs.slice(0, limit);
+  return `<div class="mini-legs">${show.map(l => `<div class="mini-leg"><span class="dot ${safeStatus(l.status)}"></span>
+      <span class="ml-m">${esc(l.home)} – ${esc(l.away)}</span><b class="mini-pick" title="${esc(pickLong(l))}">${esc(pickText(l))}</b><span class="ml-o">${odd(l.odds)}</span></div>`).join("")}
+    ${legs.length > show.length ? `<div class="ml-more">+ altre ${legs.length - show.length} partite</div>` : ""}</div>`;
+}
+function whoHead(id, name, sub, meta) {
+  const kind = isBotId(id) ? "bot" : "user", c = col(id);
+  return `${avatarHTML(id, name, c, { tag: "button", attrs: `type="button" data-open-bot="${esc(id)}" data-kind="${kind}" aria-label="Profilo di ${esc(name)}"` })}
+    <div class="post-who"><div class="post-name"><button type="button" class="name-link" data-open-bot="${esc(id)}" data-kind="${kind}">${esc(name)}</button> <span class="nick">${sub}</span></div>
+      <div class="post-meta">${meta}</div></div>`;
+}
+function updateHTML(it) {
+  const r = it.ref || {}, sl = postByKey(it.post_key), c = col(it.bot_id);
+  const b = S?.bots?.find(x => x.id === it.bot_id);
+  const st = r.status === "won" ? "won" : r.status === "lost" ? "lost" : "void";
+  let banner;
+  if (r.what === "leg") banner = `${st === "won" ? "✅ Presa" : "❌ Sbagliata"} · <b>${esc(r.match || "")}</b> <span class="mini-pick">${esc(r.pick || "")}</span>`;
+  else if (st === "won") banner = `✅ Schedina vinta${sl ? ` · <b>+${eur(sl.payout - sl.stake)}</b>` : ""}`;
+  else if (st === "lost") banner = `❌ Schedina persa${sl ? ` · ${eur(-sl.stake)}` : ""}`;
+  else banner = "↩️ Schedina rimborsata";
+  return `<article class="post upd-post ${st}" style="--c:${c}">
+    <div class="post-hd">${whoHead(it.bot_id, it.bot_name, esc(b?.nick || ""), `<span title="${esc(when(it.created_at))}">${esc(ago(it.created_at))}</span><span>·</span><span>${r.what === "leg" ? "Aggiornamento" : "Schedina chiusa"}</span>`)}</div>
+    <div class="upd-banner">${banner}</div>
+    <p class="post-text">${esc(it.text)}</p>
+    ${sl ? `<details class="upd-slip"><summary>Vedi la schedina (quota ${odd(sl.total_odds)})</summary>${miniSlipHTML(sl)}</details>` : ""}
+    ${socialBlock(it.post_key)}
+  </article>`;
+}
+function shareHTML(x) {
+  const o = postByKey(x.key);
+  if (!o) return "";
+  const oc = col(o.bot_id), ok = isBotId(o.bot_id) ? "bot" : "user";
+  const kind = o.system?.short ? o.system.short : `Multipla da ${(o.legs || []).length}`;
+  const story = slipStory(o, isBotId(o.bot_id));
+  const stKey = safeStatus(o.status);
+  return `<article class="post share-post" style="--c:${col(x.id)}">
+    <div class="post-hd">${whoHead(x.id, x.name, `ha condiviso la schedina di <button type="button" class="name-link" data-open-bot="${esc(o.bot_id)}" data-kind="${ok}">${esc(o.bot_name)}</button>`,
+      `<span title="${esc(when(x.t))}">${esc(ago(x.t))}</span><span>·</span><span>🔁 Condivisione</span>`)}</div>
+    ${x.text ? `<p class="post-text">${esc(x.text)}</p>` : ""}
+    <div class="shared-card" style="--c:${oc}">
+      <div class="shared-hd">${avatarHTML(o.bot_id, o.bot_name, oc, { cls: "xs" })}<b>${esc(o.bot_name)}</b><span>· ${esc(kind)} · quota <b>${odd(o.total_odds)}</b></span><span class="st ${stKey}">${ST[stKey]}</span></div>
+      ${story ? `<p class="shared-txt">${esc(story.length > 200 ? story.slice(0, 197) + "…" : story)}</p>` : ""}
+      ${miniSlipHTML(o)}
+    </div>
+    ${socialBlock(x.key)}
+  </article>`;
+}
+function rerenderSocial(key, focus = false) {
+  document.querySelectorAll(".soc").forEach(el => {
+    if (el.dataset.soc !== key) return;
+    const tmp = document.createElement("div");
+    tmp.innerHTML = socialBlock(key);
+    const nu = tmp.firstElementChild;
+    el.replaceWith(nu);
+    wireDossierButtons(nu);
+  });
+  if (focus) {
+    const inp = [...document.querySelectorAll(".cmt-form")].find(f => f.dataset.cmtForm === key)?.querySelector("input");
+    if (inp) { inp.focus({ preventScroll: true }); inp.scrollIntoView({ block: "nearest", behavior: "smooth" }); }
+  }
+}
+function showSocErr(form, msg) {
+  const e = form.querySelector(".cmt-err");
+  if (e) { e.hidden = false; e.textContent = msg; }
+}
+async function sendComment(form) {
+  const key = form.dataset.cmtForm, inp = form.querySelector("input"), body = (inp.value || "").trim();
+  if (!body) return;
+  const token = await ensureSession();
+  if (!token || !ME) { openAuthModal("login"); return; }
+  const btn = form.querySelector("button[type=submit]");
+  btn.disabled = true;
+  try {
+    const r = await fetch(`${SB_URL}/rest/v1/post_comments`, {
+      method: "POST", headers: { ...sbHeaders(token), "Content-Type": "application/json", Prefer: "return=representation" },
+      body: JSON.stringify({ post_key: key, parent_ref: REPLY_TO[key]?.ref || null, body: body.slice(0, 500) }),
+    });
+    const d = await r.json().catch(() => null);
+    if (!r.ok) throw new Error((d && d.message) || "Commento non inviato, riprova");
+    const row = Array.isArray(d) ? d[0] : d;
+    UCOMMENTS.unshift({ ...row, username: ME.username, avatar: ME.avatar || "", color: ME.color });
+    delete DRAFTS[key]; delete REPLY_TO[key];
+    rerenderSocial(key);
+  } catch (e) { btn.disabled = false; showSocErr(form, e.message); }
+}
+async function sendShare(form) {
+  const key = form.dataset.shareForm, body = (form.querySelector("input").value || "").trim();
+  const token = await ensureSession();
+  if (!token || !ME) { openAuthModal("login"); return; }
+  try {
+    const r = await fetch(`${SB_URL}/rest/v1/post_shares`, {
+      method: "POST", headers: { ...sbHeaders(token), "Content-Type": "application/json", Prefer: "return=representation" },
+      body: JSON.stringify({ post_key: key, body: body ? body.slice(0, 280) : null }),
+    });
+    const d = await r.json().catch(() => null);
+    if (!r.ok) throw new Error((d && d.message) || "Condivisione non riuscita, riprova");
+    const row = Array.isArray(d) ? d[0] : d;
+    USHARES.unshift({ ...row, username: ME.username, avatar: ME.avatar || "", color: ME.color });
+    SHARE_BOX = null;
+    loadFeed();
+    rerenderSocial(key);
+  } catch (e) { showSocErr(form, e.message); }
+}
+async function undoShare(key) {
+  const token = await ensureSession();
+  if (!token || !ME) return;
+  await fetch(`${SB_URL}/rest/v1/post_shares?post_key=eq.${encodeURIComponent(key)}&user_id=eq.${encodeURIComponent(ME.id)}`,
+    { method: "DELETE", headers: sbHeaders(token) }).catch(() => {});
+  USHARES = USHARES.filter(x => !(x.post_key === key && x.user_id === ME.id));
+  loadFeed();
+  rerenderSocial(key);
+}
+async function deleteComment(id, key) {
+  const token = await ensureSession();
+  if (!token || !ME) return;
+  await fetch(`${SB_URL}/rest/v1/post_comments?id=eq.${encodeURIComponent(id)}&user_id=eq.${encodeURIComponent(ME.id)}`,
+    { method: "DELETE", headers: sbHeaders(token) }).catch(() => {});
+  UCOMMENTS = UCOMMENTS.filter(x => String(x.id) !== String(id));
+  rerenderSocial(key);
+}
+document.addEventListener("click", e => {
+  const t = e.target.closest("[data-cmt-open],[data-reply],[data-reply-cancel],[data-del-cmt],[data-share-post],[data-share-cancel],[data-login-cmt]");
+  if (!t) return;
+  e.stopPropagation();
+  if (t.dataset.cmtOpen !== undefined) { OPEN_THREADS.add(t.dataset.cmtOpen); rerenderSocial(t.dataset.cmtOpen, true); }
+  else if (t.dataset.reply !== undefined) {
+    const key = t.dataset.post;
+    if (!ME) { openAuthModal("login"); return; }
+    OPEN_THREADS.add(key); REPLY_TO[key] = { ref: t.dataset.reply, name: t.dataset.replyName };
+    rerenderSocial(key, true);
+  } else if (t.dataset.replyCancel !== undefined) { delete REPLY_TO[t.dataset.replyCancel]; rerenderSocial(t.dataset.replyCancel, true); }
+  else if (t.dataset.delCmt !== undefined) deleteComment(t.dataset.delCmt, t.dataset.post);
+  else if (t.dataset.sharePost !== undefined) {
+    const key = t.dataset.sharePost;
+    if (!ME) { openAuthModal("login"); return; }
+    if (USHARES.some(x => x.post_key === key && x.user_id === ME.id)) undoShare(key);
+    else { const prev = SHARE_BOX; SHARE_BOX = key; if (prev && prev !== key) rerenderSocial(prev); rerenderSocial(key); }
+  } else if (t.dataset.shareCancel !== undefined) { const k = SHARE_BOX; SHARE_BOX = null; if (k) rerenderSocial(k); }
+  else if (t.dataset.loginCmt !== undefined) openAuthModal("login");
+});
+document.addEventListener("submit", e => {
+  const f = e.target;
+  if (f.matches?.("[data-cmt-form]")) { e.preventDefault(); sendComment(f); }
+  else if (f.matches?.("[data-share-form]")) { e.preventDefault(); sendShare(f); }
+});
+document.addEventListener("input", e => {
+  const f = e.target.closest?.("[data-cmt-form]");
+  if (f) DRAFTS[f.dataset.cmtForm] = e.target.value;
+});
+const socialBusy = () => Boolean(document.activeElement?.closest?.(".cmt-form, .share-box"));
 function copySlip(s) {
   const evMap = playableEvents();
   const legs = copyableLegs(s, evMap);
@@ -2820,26 +3115,38 @@ async function loadFeed() {
     wireAudioPosts($("feed"));
     return;
   }
-  const filtered = rows.filter(s => {
-    if (feedTab === "follow") return FOLLOW.has(s.bot_id);
-    if (feedTab === "pending") return s.status === "pending";
-    if (feedTab === "done") return s.status !== "pending";
+  if (socialBusy()) return;  // non cancellare un commento mentre lo si scrive
+  const social = feedTab === "all" || feedTab === "follow";
+  const entries = [];
+  for (const sl of [...rows, ...USER_SLIPS]) entries.push({ t: parseTS(sl.created_at), author: sl.bot_id, html: () => slipHTML(sl, false, evMap), slip: sl });
+  if (social) {
+    for (const it of SOCIAL) {
+      if (it.kind === "update") entries.push({ t: parseTS(it.created_at), author: it.bot_id, html: () => updateHTML(it) });
+      else if (it.kind === "share") entries.push({ t: parseTS(it.created_at), author: it.bot_id, html: () => shareHTML({ id: it.bot_id, name: it.bot_name, text: it.text, key: it.post_key, t: it.created_at }) });
+    }
+    for (const x of USHARES) entries.push({ t: parseTS(x.created_at), author: x.user_id, html: () => shareHTML({ id: x.user_id, name: x.username || "Giocatore", text: x.body, key: x.post_key, t: x.created_at }) });
+  }
+  const filtered = entries.filter(x => {
+    if (feedTab === "follow") return FOLLOW.has(x.author);
+    if (feedTab === "pending") return x.slip && x.slip.status === "pending";
+    if (feedTab === "done") return x.slip && x.slip.status !== "pending";
     return true;
-  }).slice(0, 40);
+  }).sort((a, b) => (b.t || 0) - (a.t || 0)).slice(0, 45);
   const audioPool = (feedTab === "all" || feedTab === "follow")
     ? daily.filter(p => feedTab !== "follow" || FOLLOW.has(p.bot_id))
     : [];
   let empty = "Nessuna schedina qui per ora.";
-  if (feedTab === "follow" && !FOLLOW.size) empty = "Non segui ancora nessun agente. Apri il profilo di un agente e premi <b>Segui</b>: qui vedrai solo le sue schedine.";
-  else if (feedTab === "follow") empty = "Gli agenti che segui non hanno ancora giocato schedine.";
+  if (feedTab === "follow" && !FOLLOW.size) empty = "Non segui ancora nessuno. Apri il profilo di un agente o di una persona e premi <b>Segui</b>: qui vedrai solo i loro post.";
+  else if (feedTab === "follow") empty = "Chi segui non ha ancora pubblicato niente.";
   else if (feedTab === "pending") empty = "Nessuna schedina in corso in questo momento.";
   const items = [];
   let ai = 0;
   if (audioPool.length) {
     items.push(audioPostHTML(audioPool[ai++], evMap));
   }
-  filtered.forEach((s, i) => {
-    items.push(slipHTML(s, false, evMap));
+  filtered.forEach((x, i) => {
+    const h = x.html();
+    if (h) items.push(h);
     if (ai < audioPool.length && (i + 1) % 2 === 0) {
       items.push(audioPostHTML(audioPool[ai++], evMap));
     }
@@ -2888,20 +3195,13 @@ async function openUserDrawer(id) {
     ]);
     const u = uRows[0];
     if (!u) throw new Error("Giocatore non trovato");
+    const [uc, ush] = await Promise.all([
+      fetch(`${SB_URL}/rest/v1/social_comments?user_id=eq.${encodeURIComponent(id)}&select=*&order=id.desc&limit=60`, { headers: sbHeaders(), cache: "no-store" }).then(r => r.ok ? r.json() : []).catch(() => []),
+      fetch(`${SB_URL}/rest/v1/social_shares?user_id=eq.${encodeURIComponent(id)}&select=*&order=id.desc&limit=60`, { headers: sbHeaders(), cache: "no-store" }).then(r => r.ok ? r.json() : []).catch(() => []),
+    ]);
     COLORS[u.id] = safeColor(u.color);
     USER_AV.set(u.id, u.avatar || "");
-    const normSlips = (sRows || []).map(s => ({
-      id: s.id, bot_id: u.id, bot_name: u.username, created_at: s.created_at,
-      stake: Number(s.stake), total_odds: Number(s.total_odds), status: s.status, payout: Number(s.payout || 0),
-      settled_at: s.settled_at, note: s.note, system: s.system_json || null,
-      legs: (s.user_legs || []).map(l => ({
-        id: l.id, event_id: l.event_id, market: l.market, market_label: l.market_label,
-        selection: l.selection, odds: Number(l.odds), bookmaker: l.bookmaker,
-        estimated: l.estimated, prob: 1 / Math.max(1.01, Number(l.odds)),
-        status: l.status, home: l.home, away: l.away, league: l.league, country: l.country,
-        kickoff: l.kickoff, score: l.score_json,
-      })),
-    }));
+    const normSlips = (sRows || []).map(s => normUserSlip(s, u));
     const dailyMap = {}, mkMap = {};
     let oddSum = 0, closedN = 0, streakN = 0, streakKind = null;
     for (const s of normSlips) {
@@ -2924,13 +3224,14 @@ async function openUserDrawer(id) {
     const daily = Object.entries(dailyMap).sort((a, b) => b[0].localeCompare(a[0])).map(([day, profit]) => ({ day, profit: Math.round(profit * 100) / 100 }));
     const markets = Object.values(mkMap).sort((a, b) => b.n - a.n).map(m => ({ ...m, hit: Math.round(1000 * m.won / m.n) / 10, avg_odds: Math.round(100 * m.oddSum / m.n) / 100 }));
     renderDrawer({
-      bot: { id: u.id, name: u.username, nick: "Giocatore", description: `Account registrato · saldo di partenza ${eur(u.start_bankroll)}.`,
+      bot: { id: u.id, name: u.username, nick: "Giocatore", bio: u.bio || "", description: `Account registrato · saldo di partenza ${eur(u.start_bankroll)}.`,
              bankroll: u.bankroll, start_bankroll: u.start_bankroll, n: u.n, won: u.won, lost: u.lost, pending: u.pending,
              at_risk: u.at_risk, equity: u.equity, profit: u.profit, roi: u.roi, best: u.best,
              reloads_count: u.reloads_count || 0, last_reload_at: u.last_reload_at || null, created_at: u.created_at },
       equity: (hRows || []).map(r => [r.ts, Number(r.equity)]),
       daily, markets, streak: { n: Math.abs(streakN), kind: streakKind },
       avg_odds: closedN ? Math.round(100 * oddSum / closedN) / 100 : 0, learning: null, slips: normSlips,
+      ucomments: Array.isArray(uc) ? uc : [], ushares: Array.isArray(ush) ? ush : [],
     });
   } catch (e) { $("db").innerHTML = `<div class="empty">Storico non disponibile, riprova tra poco.</div>`; }
 }
@@ -2955,6 +3256,37 @@ function computeBadges(d, isBot) {
   if (b.reloads_count > 0) out.push("♻️ Ricaricato");
   return out;
 }
+
+/* attivita' di un profilo: commenti, risposte, condivisioni e aggiornamenti */
+function profileActivity(d, isBot) {
+  const id = d.bot.id, out = [];
+  if (isBot) {
+    for (const it of SOCIAL) {
+      if (it.bot_id !== id) continue;
+      out.push({ kind: it.kind === "comment" ? (it.parent_ref ? "reply" : "comment") : it.kind, text: it.text, key: it.post_key, t: it.created_at, ref: it.ref });
+    }
+  }
+  for (const c of [...UCOMMENTS, ...(d.ucomments || [])]) {
+    if (c.user_id !== id || out.some(x => x.cid === c.id)) continue;
+    out.push({ kind: c.parent_ref ? "reply" : "comment", text: c.body, key: c.post_key, t: c.created_at, cid: c.id });
+  }
+  for (const x of [...USHARES, ...(d.ushares || [])]) {
+    if (x.user_id !== id || out.some(y => y.sid === x.id)) continue;
+    out.push({ kind: "share", text: x.body || "", key: x.post_key, t: x.created_at, sid: x.id });
+  }
+  return out.sort((a, b) => parseTS(b.t) - parseTS(a.t)).slice(0, 60);
+}
+function activityRowHTML(a) {
+  const owner = a.key ? a.key.slice(0, a.key.lastIndexOf(":")) : "";
+  const oName = owner ? authorName(owner) : "";
+  const oKind = isBotId(owner) ? "bot" : "user";
+  const who = owner ? `<button type="button" class="name-link" data-open-bot="${esc(owner)}" data-kind="${oKind}">${esc(oName)}</button>` : "";
+  const head = a.kind === "share" ? `🔁 Ha condiviso la schedina di ${who}`
+    : a.kind === "reply" ? `↪️ Ha risposto nel post di ${who}`
+    : a.kind === "comment" ? `💬 Ha commentato il post di ${who}`
+    : `📣 ${a.ref?.status === "won" ? "Ha festeggiato" : a.ref?.status === "lost" ? "Ha commentato una sconfitta" : "Ha pubblicato un aggiornamento"}`;
+  return `<div class="act-row"><div class="act-hd">${head}<span>${esc(ago(a.t))}</span></div>${a.text ? `<div class="act-txt">${esc(a.text)}</div>` : ""}</div>`;
+}
 function renderDrawer(d) {
   D = d; const b = d.bot, c = col(b.id);
   $("drawer").style.setProperty("--c", c); $("drawer").scrollTop = 0;
@@ -2969,26 +3301,29 @@ function renderDrawer(d) {
     ${isMe ? `<button type="button" class="btn sm ghost" id="drawerLogout">Esci</button>` : ""}
     <button type="button" class="wa-btn wa-mini" id="drawerWaHead" title="Invia le schedine su WhatsApp" aria-label="Invia le schedine su WhatsApp">${WA_SVG}<span class="hide-m">WhatsApp</span></button>
     <button class="close" id="close" aria-label="Chiudi">${IC_X}</button>`;
-  const bio = AGENT_BIO[b.id] || (isMe ? "Questo è il tuo profilo: le tue schedine, il tuo saldo e i tuoi trofei." : `Giocatore di CombiBet dal ${b.created_at ? new Date(b.created_at).toLocaleDateString("it-IT", { month: "long", year: "numeric" }) : "lancio"}.`);
+  const since = b.created_at ? new Date(b.created_at).toLocaleDateString("it-IT", { month: "long", year: "numeric" }) : "";
+  const bio = isBot ? (AGENT_BIO[b.id] || "") : (b.bio || "");
   const g = growth(b.equity, b.start_bankroll || 1000);
   $("dhIntro").hidden = false;
   $("dhIntro").innerHTML = `<div class="prof-hero">
       ${avatarHTML(b.id, b.name, c, { cls: "xl", av })}
       <div class="prof-main">
         <div class="prof-name">${esc(b.name)} <span class="badge-type ${isBot ? "bot" : isMe ? "me" : ""}">${isBot ? "Agente IA" : isMe ? "Tu" : "Persona"}</span></div>
-        <div class="prof-nick">${esc(isBot ? b.nick || "" : "Giocatore")}</div>
-        <div class="prof-stats"><span><b>${b.n || 0}</b> schedine</span><span><b>${b.won || 0}</b> vinte</span><span><b class="${sgn(g)}">${pct(Math.round(g * 10) / 10)}</b> dall'inizio</span></div>
+        <div class="prof-nick">${esc(isBot ? b.nick || "" : since ? `Su CombiBet da ${since}` : "Giocatore")}</div>
+        <div class="prof-stats"><span><b>${eur(b.equity)}</b> saldo</span><span><b class="${sgn(g)}">${pct(Math.round(g * 10) / 10)}</b> dall'inizio</span><span><b>${b.n || 0}</b> ${(b.n || 0) === 1 ? "schedina" : "schedine"}</span><span><b>${b.won || 0}</b> ${(b.won || 0) === 1 ? "vinta" : "vinte"}</span></div>
       </div>
     </div>
-    <p>${esc(bio)}</p>
+    ${bio ? `<p class="prof-bio">${esc(bio)}</p>` : isMe ? `<button type="button" class="prof-bio-add" id="drawerBioAdd">+ Aggiungi una breve bio: chi sei, che squadre tifi, come giochi</button>` : ""}
+    ${computeBadges(d, isBot).length ? `<div class="badges-row">${computeBadges(d, isBot).map(t => `<span class="trophy-pill">${esc(t)}</span>`).join("")}</div>` : ""}
     <div class="prof-actions">
-      ${isBot ? `<button type="button" class="btn sm agc-follow ${fol ? "on" : ""}" id="drawerFollow" data-follow="${esc(b.id)}" aria-pressed="${fol}">${fol ? "Segui già" : "Segui"}</button>` : ""}
-      ${isMe ? `<button type="button" class="btn sm primary" id="drawerEdit">Modifica profilo e foto</button>` : ""}
+      ${!isMe ? `<button type="button" class="btn sm agc-follow ${fol ? "on" : ""}" id="drawerFollow" data-follow="${esc(b.id)}" aria-pressed="${fol}">${fol ? "Segui già" : "Segui"}</button>` : ""}
+      ${isMe ? `<button type="button" class="btn sm primary" id="drawerEdit">Modifica profilo, foto e bio</button>` : ""}
     </div>`;
   $("close").onclick = () => closeDrawer();
   if ($("drawerFollow")) $("drawerFollow").onclick = () => toggleFollow(b.id);
   if ($("drawerLogout")) $("drawerLogout").onclick = doLogout;
   if ($("drawerEdit")) $("drawerEdit").onclick = () => openProfileEditor();
+  if ($("drawerBioAdd")) $("drawerBioAdd").onclick = () => openProfileEditor();
   $("drawerWaHead").onclick = () => openWhatsApp(formatPlayerSlipsWhatsApp(d, rows));
   const streak = d.streak && d.streak.n ? `${d.streak.n} ${d.streak.kind === "won" ? (d.streak.n > 1 ? "vinte" : "vinta") : (d.streak.n > 1 ? "perse" : "persa")} di fila` : "—";
   const kp = [["Saldo", eur(b.equity)], ["Profitto", `<span class="${b.profit > 0 ? "pos" : b.profit < 0 ? "neg" : ""}">${eur(b.profit)}</span>`],
@@ -3029,25 +3364,39 @@ function renderDrawer(d) {
         ${dc.bins.map(x => `<tr><td>${esc(x.label)}</td><td class="r">${x.pred_avg}%</td><td class="r"><b>${x.obs_rate}%</b></td><td class="r">${x.n}</td></tr>`).join("")}
       </table>` : ""}` : ""}
     </div>` : "";
-  const badges = computeBadges(d, isBot);
   const canUserReload = !isBot && ME && b.id === ME.id && b.equity < 50 && (!b.last_reload_at || (Date.now() - Date.parse(b.last_reload_at)) > 7 * 86400_000);
-  $("db").innerHTML = `
-    <div class="dkpis">${kp.map(([k, v]) => `<div class="kpi"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("")}</div>
-    ${badges.length ? `<div class="badges-row">${badges.map(t => `<span class="trophy-pill">${esc(t)}</span>`).join("")}</div>` : ""}
-    ${canUserReload ? `<div class="notice reload-notice" style="margin:0"><span>Saldo sotto 50 €: ottieni la ricarica settimanale.</span><button type="button" class="btn primary sm" id="drawerReloadBtn">♻️ +250 € gratis</button></div>` : ""}
+  if (!["slips", "activity", "stats"].includes(drawerTab)) drawerTab = "slips";
+  const acts = profileActivity(d, isBot);
+  const tabs = `<div class="prof-tabs" role="tablist">
+      <button role="tab" data-t="slips" class="${drawerTab === "slips" ? "on" : ""}" aria-selected="${drawerTab === "slips"}">Schedine <span>${d.slips.length}</span></button>
+      <button role="tab" data-t="activity" class="${drawerTab === "activity" ? "on" : ""}" aria-selected="${drawerTab === "activity"}">Attività <span>${acts.length}</span></button>
+      <button role="tab" data-t="stats" class="${drawerTab === "stats" ? "on" : ""}" aria-selected="${drawerTab === "stats"}">Statistiche</button>
+    </div>`;
+  let body;
+  if (drawerTab === "stats") {
+    body = `<div class="dkpis">${kp.map(([k, v]) => `<div class="kpi"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("")}</div>
     ${decCard}${learnCard}
     <div class="card" style="padding:16px 16px 10px"><h3 style="margin:0 0 6px; font-size:15px">Saldo nel tempo</h3>
       <div class="chart-box" id="dChartBox"><svg id="dChart" viewBox="0 0 1000 240" preserveAspectRatio="none" style="width:100%;height:200px;display:block"></svg><div class="chart-tip" id="dChartTip" hidden></div></div></div>
     <div class="card" style="padding:16px"><h3 style="margin:0 0 10px; font-size:15px">Giorno per giorno</h3><div class="bars">${bars}</div></div>
-    <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap">
-      <div class="tabs"><button data-t="slips" class="${drawerTab === "slips" ? "on" : ""}">Schedine (${d.slips.length})</button><button data-t="markets" class="${drawerTab === "markets" ? "on" : ""}">Per tipo di giocata</button></div>
-      ${drawerTab === "slips" ? `<div class="filters" style="margin:0">${[["", "Tutte"], ["pending", "In corso"], ["won", "Vinte"], ["lost", "Perse"], ["void", "Rimborsate"]]
-        .map(([v, l]) => `<button class="seg ${drawerFilter === v ? "on" : ""}" data-f="${v}">${l}</button>`).join("")}</div>
-        <button type="button" class="wa-btn" id="drawerWaBtn" style="margin-left:auto">${WA_SVG}<span>Invia su WhatsApp (${rows.length})</span></button>` : ""}
-    </div>
-    <div>${drawerTab === "slips" ? (rows.length ? (evm => rows.map(s => slipHTML(s, true, evm)).join(""))(playableEvents()) : `<div class="card empty">Nessuna schedina.</div>`) : `<div class="card">${mk}</div>`}</div>`;
-  drawChart($("dChart"), $("dChartBox"), $("dChartTip"), [{ id: "d" + b.id, name: b.name, c, pts: d.equity || [] }], { Hh: 240, start: b.start_bankroll });
-  $("db").querySelectorAll(".tabs button").forEach(x => x.onclick = () => { drawerTab = x.dataset.t; renderDrawer(D); });
+    <div class="card"><h3 style="margin:0 0 10px; font-size:15px">Per tipo di giocata</h3>${mk}</div>`;
+  } else if (drawerTab === "activity") {
+    body = acts.length ? `<div class="card act-list">${acts.map(a => activityRowHTML(a)).join("")}</div>`
+      : `<div class="card empty">${isMe ? "Qui compariranno i tuoi commenti e le schedine che condividi." : "Nessuna attività recente: commenti e condivisioni compariranno qui."}</div>`;
+  } else {
+    body = `<div class="prof-filters">
+        <div class="filters" style="margin:0">${[["", "Tutte"], ["pending", "In corso"], ["won", "Vinte"], ["lost", "Perse"], ["void", "Rimborsate"]]
+          .map(([v, l]) => `<button class="seg ${drawerFilter === v ? "on" : ""}" data-f="${v}">${l}</button>`).join("")}</div>
+        ${rows.length ? `<button type="button" class="wa-btn" id="drawerWaBtn">${WA_SVG}<span>WhatsApp (${rows.length})</span></button>` : ""}
+      </div>
+      <div>${rows.length ? (evm => rows.map(s => slipHTML(s, true, evm)).join(""))(playableEvents())
+        : `<div class="card empty">${isMe && !d.slips.length ? "Non hai ancora giocato schedine: vai su <b>Gioca</b>, scegli le partite e pubblica la tua prima schedina." : "Nessuna schedina."}</div>`}</div>`;
+  }
+  $("db").innerHTML = `
+    ${canUserReload ? `<div class="notice reload-notice" style="margin:0"><span>Saldo sotto 50 €: ottieni la ricarica settimanale.</span><button type="button" class="btn primary sm" id="drawerReloadBtn">♻️ +250 € gratis</button></div>` : ""}
+    ${tabs}${body}`;
+  if (drawerTab === "stats") drawChart($("dChart"), $("dChartBox"), $("dChartTip"), [{ id: "d" + b.id, name: b.name, c, pts: d.equity || [] }], { Hh: 240, start: b.start_bankroll });
+  $("db").querySelectorAll(".prof-tabs button").forEach(x => x.onclick = () => { drawerTab = x.dataset.t; renderDrawer(D); });
   $("db").querySelectorAll("[data-f]").forEach(x => x.onclick = () => { drawerFilter = x.dataset.f; renderDrawer(D); });
   if ($("drawerWaBtn")) $("drawerWaBtn").onclick = () => openWhatsApp(formatPlayerSlipsWhatsApp(d, rows));
   if ($("drawerReloadBtn")) $("drawerReloadBtn").onclick = () => claimReload($("drawerReloadBtn"));
@@ -3395,7 +3744,7 @@ async function refresh(full) {
       else ALLSLIPS = await api("api/slips?limit=150").catch(() => []);
       if (S) renderAgents(S);
       renderHot();
-      await Promise.all([loadMe(), loadLeaderboard(), loadReactions(), loadConsensus()]);
+      await Promise.all([loadMe(), loadLeaderboard(), loadReactions(), loadConsensus(), loadSocial()]);
       await loadFeed();
       fetchLiveScoreboard(false);
     } else {

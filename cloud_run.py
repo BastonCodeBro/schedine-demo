@@ -46,6 +46,11 @@ def main():
     except Exception as e:
         print(f"[post] errore: {type(e).__name__}: {e}")
     try:
+        from schedine import social
+        social.update(engine.db, engine.cfg)
+    except Exception as e:
+        print(f"[social] errore: {type(e).__name__}: {e}")
+    try:
         from schedine import podcast
         podcast.update(engine.db, engine.cfg)
     except Exception as e:
