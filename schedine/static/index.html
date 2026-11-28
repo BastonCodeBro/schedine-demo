@@ -444,7 +444,8 @@ footer { color: var(--muted); font-size: 12.5px; text-align: center; padding: 40
 
 <div class="overlay" id="overlay"></div>
 <aside class="drawer" id="drawer" aria-hidden="true">
-  <div class="dh" id="dh"></div>
+  <div class="drawer-bar" id="dhBar"></div>
+  <div class="drawer-intro" id="dhIntro" hidden></div>
   <div class="db" id="db"></div>
 </aside>
 
@@ -1146,16 +1147,24 @@ function renderLeagues(rows) {
 async function openDrawer(id) {
   drawerBot = id; drawerTab = "slips"; drawerFilter = "";
   $("overlay").classList.add("on"); $("drawer").classList.add("on"); $("drawer").setAttribute("aria-hidden", "false");
+  $("drawer").scrollTop = 0;
   document.body.classList.add("lock");
-  $("dh").innerHTML = ""; $("db").innerHTML = `<div class="empty">Carico lo storico…</div>`;
+  $("dhBar").innerHTML = `<button class="close" id="close" aria-label="Chiudi">✕</button>`;
+  $("close").onclick = closeDrawer;
+  $("dhIntro").hidden = true; $("dhIntro").innerHTML = "";
+  $("db").innerHTML = `<div class="empty">Carico lo storico…</div>`;
   try { renderDrawer(await api("api/bot?id=" + encodeURIComponent(id))); }
   catch (e) { $("db").innerHTML = `<div class="empty">Storico non disponibile, riprova tra poco.</div>`; }
 }
 async function openUserDrawer(id) {
   drawerBot = id; drawerTab = "slips"; drawerFilter = "";
   $("overlay").classList.add("on"); $("drawer").classList.add("on"); $("drawer").setAttribute("aria-hidden", "false");
+  $("drawer").scrollTop = 0;
   document.body.classList.add("lock");
-  $("dh").innerHTML = ""; $("db").innerHTML = `<div class="empty">Carico lo storico…</div>`;
+  $("dhBar").innerHTML = `<button class="close" id="close" aria-label="Chiudi">✕</button>`;
+  $("close").onclick = closeDrawer;
+  $("dhIntro").hidden = true; $("dhIntro").innerHTML = "";
+  $("db").innerHTML = `<div class="empty">Carico lo storico…</div>`;
   try {
     const [uRows, sRows, hRows] = await Promise.all([
       fetch(`${SB_URL}/rest/v1/leaderboard_users?id=eq.${encodeURIComponent(id)}&select=*`, { headers: sbHeaders(), cache: "no-store" }).then(r => r.json()),
@@ -1221,12 +1230,11 @@ function renderDrawer(d) {
   $("drawer").style.setProperty("--c", c);
   $("drawer").scrollTop = 0;
   const done = b.won + b.lost;
-  $("dh").innerHTML = `<div class="drawer-bar">
-      <div class="avatar" style="--c:${c}">${esc(b.name[0])}</div>
-      <div style="min-width:0"><h3>${esc(b.name)}</h3><div class="nick">${esc(b.nick || "")}</div></div>
-      <button class="close" id="close" aria-label="Chiudi">✕</button>
-    </div>
-    ${b.description ? `<div class="drawer-intro"><p>${esc(b.description)}</p></div>` : ""}`;
+  $("dhBar").innerHTML = `<div class="avatar" style="--c:${c}">${esc(b.name[0])}</div>
+    <div style="min-width:0"><h3>${esc(b.name)}</h3><div class="nick">${esc(b.nick || "")}</div></div>
+    <button class="close" id="close" aria-label="Chiudi">✕</button>`;
+  $("dhIntro").hidden = !b.description;
+  $("dhIntro").innerHTML = b.description ? `<p>${esc(b.description)}</p>` : "";
   $("close").onclick = closeDrawer;
   const streak = d.streak && d.streak.n ? `${d.streak.n} ${d.streak.kind === "won" ? (d.streak.n > 1 ? "vinte" : "vinta") : (d.streak.n > 1 ? "perse" : "persa")} di fila` : "—";
   const kp = [["Saldo", eur(b.equity)], ["Profitto", `<span class="${b.profit > 0 ? "pos" : b.profit < 0 ? "neg" : ""}">${eur(b.profit)}</span>`],
