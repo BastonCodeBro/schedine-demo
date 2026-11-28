@@ -87,4 +87,5 @@ jobs:
         if: always()
         env:
           SETTLE_SECRET: ${{ secrets.SETTLE_SECRET }}
-        run: curl -fsS -X POST -H "x-cron-secret: ${SETTLE_SECRET}" "https://xhlhsiltxykujgsvewlj.supabase.co/functions/v1/settle-slips" || true
+        run: |
+          curl -fsS -X POST -H "x-cron-secret: ${SETTLE_SECRET}" "https://xhlhsiltxykujgsvewlj.supabase.co/functions/v1/settle-slips" || true
