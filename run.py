@@ -25,6 +25,7 @@ DEFAULT = {
     "start_bankroll": 1000,
     "db_path": "schedine.db",
     "gemini_model": "",
+    "decision_model": "gemini-decision-1",
     "odds_api": {"key": ""},
     "api_football": {"key": ""},
 }

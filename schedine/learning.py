@@ -1,4 +1,6 @@
-"""Auto-apprendimento dai dati salvati: calibra puntate, filtri, Sofia e stime sulle notizie."""
+"""Auto-apprendimento dai dati salvati: calibra puntate, filtri, Sofia, Davide (Decision 1) e stime sulle notizie."""
+import json
+import math
 from collections import defaultdict
 
 from .markets import market_probabilities
@@ -257,3 +259,154 @@ def intel_calibration(db):
         note = (f"\nCALIBRAZIONE STORICA: le tue stime stanno battendo il mercato nel {rate * 100:.0f}% "
                 f"dei casi ({hits}/{samples}). Continua con lo stesso rigore.")
     return {"samples": samples, "hits": hits, "hit_rate": round(rate * 100, 1), "scale": scale, "prompt_note": note}
+
+
+def _brier_1x2(probs, res):
+    return sum((float(probs.get(k, 0.0)) - (1.0 if k == res else 0.0)) ** 2 for k in ("1", "X", "2"))
+
+
+def _logloss_1x2(probs, res):
+    p = max(0.01, min(0.99, float(probs.get(res, 0.01))))
+    return -math.log(p)
+
+
+def decision_calibration(db):
+    """Benchmark out-of-sample di gemini-decision-1 su tutte le partite valutate e refertate."""
+    has = db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='decisions'")
+    if not has:
+        return {
+            "evaluated_total": 0, "samples": 0, "brier_decision": None, "brier_market": None,
+            "brier_dixon": None, "brier_blend": None, "logloss_decision": None, "logloss_market": None,
+            "ou25_brier_decision": None, "ou25_brier_market": None,
+            "btts_brier_decision": None, "btts_brier_market": None,
+            "beats_market_pct": None, "blend_weight": 0.32, "bins": [],
+            "note": "Nessuna partita valutata da Gemini Decision 1 ancora.",
+        }
+    total_eval = db.one("SELECT COUNT(*) AS n FROM decisions")["n"]
+    rows = db.q("SELECT data, score_json FROM decisions WHERE score_json IS NOT NULL")
+
+    n = 0
+    b_dec = b_mkt = b_bl = 0.0
+    ll_dec = ll_mkt = 0.0
+    dix_n, b_dix = 0, 0.0
+    ou_n, ou_dec, ou_mkt = 0, 0.0, 0.0
+    gg_n, gg_dec, gg_mkt = 0, 0.0, 0.0
+    beats = 0
+
+    bin_specs = [
+        ("<25%", 0.0, 0.25),
+        ("25–40%", 0.25, 0.40),
+        ("40–55%", 0.40, 0.55),
+        ("55–70%", 0.55, 0.70),
+        ("≥70%", 0.70, 1.01),
+    ]
+    bins_acc = [{"label": lbl, "n": 0, "p_sum": 0.0, "hit_sum": 0} for lbl, _, _ in bin_specs]
+
+    for r in rows:
+        try:
+            d = json.loads(r["data"] or "{}")
+            sc = json.loads(r["score_json"] or "null")
+        except Exception:
+            continue
+        if not sc or sc.get("h") is None or sc.get("a") is None:
+            continue
+        h, a = int(sc["h"]), int(sc["a"])
+        res = "1" if h > a else ("X" if h == a else "2")
+
+        p_dec = (d.get("probs") or {}).get("1X2")
+        p_mkt = (d.get("market_snap") or {}).get("1X2")
+        if not p_dec or not p_mkt:
+            continue
+        if not all(k in p_dec for k in ("1", "X", "2")) or not all(k in p_mkt for k in ("1", "X", "2")):
+            continue
+
+        n += 1
+        bd = _brier_1x2(p_dec, res)
+        bm = _brier_1x2(p_mkt, res)
+        p_blend = {k: 0.32 * float(p_dec[k]) + 0.68 * float(p_mkt[k]) for k in ("1", "X", "2")}
+        b_dec += bd
+        b_mkt += bm
+        b_bl += _brier_1x2(p_blend, res)
+        ll_dec += _logloss_1x2(p_dec, res)
+        ll_mkt += _logloss_1x2(p_mkt, res)
+        if bd < bm:
+            beats += 1
+
+        p_dix = (d.get("model_snap") or {}).get("1X2")
+        if p_dix and all(k in p_dix for k in ("1", "X", "2")):
+            dix_n += 1
+            b_dix += _brier_1x2(p_dix, res)
+
+        for k in ("1", "X", "2"):
+            pk = float(p_dec[k])
+            hit = 1 if k == res else 0
+            for idx, (_, lo, hi) in enumerate(bin_specs):
+                if lo <= pk < hi:
+                    bins_acc[idx]["n"] += 1
+                    bins_acc[idx]["p_sum"] += pk
+                    bins_acc[idx]["hit_sum"] += hit
+                    break
+
+        ou_d = (d.get("probs") or {}).get("OU2.5")
+        ou_m = (d.get("market_snap") or {}).get("OU2.5")
+        if ou_d and ou_m and "Over" in ou_d and "Over" in ou_m:
+            y_ov = 1.0 if (h + a) >= 3 else 0.0
+            ou_n += 1
+            ou_dec += (float(ou_d["Over"]) - y_ov) ** 2
+            ou_mkt += (float(ou_m["Over"]) - y_ov) ** 2
+
+        gg_d = (d.get("probs") or {}).get("GGNG")
+        gg_m = (d.get("market_snap") or {}).get("GGNG")
+        if gg_d and gg_m and "GG" in gg_d and "GG" in gg_m:
+            y_gg = 1.0 if (h > 0 and a > 0) else 0.0
+            gg_n += 1
+            gg_dec += (float(gg_d["GG"]) - y_gg) ** 2
+            gg_mkt += (float(gg_m["GG"]) - y_gg) ** 2
+
+    if not n:
+        return {
+            "evaluated_total": total_eval, "samples": 0,
+            "brier_decision": None, "brier_market": None, "brier_dixon": None, "brier_blend": None,
+            "logloss_decision": None, "logloss_market": None,
+            "ou25_brier_decision": None, "ou25_brier_market": None,
+            "btts_brier_decision": None, "btts_brier_market": None,
+            "beats_market_pct": None, "blend_weight": 0.32, "bins": [],
+            "note": (f"{total_eval} partite valutate finora: in attesa dei risultati finali per calcolare Brier Score e calibrazione."
+                     if total_eval else "In attesa delle prime valutazioni pre-match con gemini-decision-1."),
+        }
+
+    avg_b_dec = b_dec / n
+    avg_b_mkt = b_mkt / n
+    blend_w = 0.32 if n < 15 else round(max(0.15, min(0.48, 0.32 + (avg_b_mkt - avg_b_dec) * 2.5)), 3)
+    bins_out = [
+        {
+            "label": b["label"],
+            "n": b["n"],
+            "pred_avg": round(100.0 * b["p_sum"] / b["n"], 1) if b["n"] else None,
+            "obs_rate": round(100.0 * b["hit_sum"] / b["n"], 1) if b["n"] else None,
+        }
+        for b in bins_acc if b["n"] > 0
+    ]
+    diff = avg_b_dec - avg_b_mkt
+    status_txt = "migliore" if diff < -0.003 else ("in linea con" if abs(diff) <= 0.003 else "più alto del")
+    note = (f"Calibrazione su {n} partite refertate ({total_eval} valutate totali): "
+            f"Brier 1X2 {avg_b_dec:.3f} ({status_txt} mercato {avg_b_mkt:.3f}), "
+            f"peso blend adattivo {round(blend_w * 100)}%.")
+    return {
+        "evaluated_total": total_eval,
+        "samples": n,
+        "brier_decision": round(avg_b_dec, 4),
+        "brier_market": round(avg_b_mkt, 4),
+        "brier_dixon": round(b_dix / dix_n, 4) if dix_n else None,
+        "brier_blend": round(b_bl / n, 4),
+        "logloss_decision": round(ll_dec / n, 4),
+        "logloss_market": round(ll_mkt / n, 4),
+        "ou25_brier_decision": round(ou_dec / ou_n, 4) if ou_n else None,
+        "ou25_brier_market": round(ou_mkt / ou_n, 4) if ou_n else None,
+        "btts_brier_decision": round(gg_dec / gg_n, 4) if gg_n else None,
+        "btts_brier_market": round(gg_mkt / gg_n, 4) if gg_n else None,
+        "beats_market_pct": round(100.0 * beats / n, 1),
+        "blend_weight": blend_w,
+        "bins": bins_out,
+        "note": note,
+    }

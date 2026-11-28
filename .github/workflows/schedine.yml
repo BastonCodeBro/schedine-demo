@@ -1,5 +1,5 @@
 # Ogni ora, nel cloud di GitHub (gratis, anche a PC spento):
-# scarica partite e quote reali, i 5 portafogli giocano, referta i risultati,
+# scarica partite e quote reali, i 6 portafogli giocano, referta i risultati,
 # pubblica la dashboard su GitHub Pages. Lo stato (database) vive nel ramo "data".
 name: CombiBet
 
@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       forza_ia:
-        description: "Interpella subito l'agente IA (ignora l'attesa di 4 ore)"
+        description: "Interpella subito Sofia e Davide (ignora l'attesa oraria)"
         type: boolean
         default: false
       azzera_schedine:
@@ -17,11 +17,7 @@ on:
         type: boolean
         default: false
 
-permissions:
-  contents: write
-  pages: write
-  id-token: write
-  actions: write
+permissions: {}
 
 concurrency:
   group: schedine
@@ -31,6 +27,11 @@ jobs:
   gioca:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+      actions: write
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
@@ -84,4 +85,6 @@ jobs:
 
       - name: Referta schedine utenti
         if: always()
-        run: curl -fsS -X POST "https://xhlhsiltxykujgsvewlj.supabase.co/functions/v1/settle-slips" || true
+        env:
+          SETTLE_SECRET: ${{ secrets.SETTLE_SECRET }}
+        run: curl -fsS -X POST -H "x-cron-secret: ${SETTLE_SECRET}" "https://xhlhsiltxykujgsvewlj.supabase.co/functions/v1/settle-slips" || true

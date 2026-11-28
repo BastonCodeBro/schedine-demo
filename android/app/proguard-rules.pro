@@ -1,0 +1,1 @@
+-keep class com.bastoncodebro.combibet.MainActivity { *; }

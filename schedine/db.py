@@ -34,6 +34,11 @@ CREATE TABLE IF NOT EXISTS results (
 CREATE INDEX IF NOT EXISTS ix_results_league ON results(league_key, day);
 CREATE TABLE IF NOT EXISTS intel (event_id TEXT PRIMARY KEY, at REAL, data TEXT);
 CREATE TABLE IF NOT EXISTS dossiers (event_id TEXT PRIMARY KEY, at REAL, data TEXT);
+CREATE TABLE IF NOT EXISTS decisions (
+    event_id TEXT PRIMARY KEY, at REAL, model TEXT, input_tokens INTEGER,
+    data TEXT, score_json TEXT, home TEXT, away TEXT, league TEXT, kickoff TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_decisions_at ON decisions(at);
 CREATE INDEX IF NOT EXISTS ix_history_bot ON history(bot_id);
 """
 
@@ -57,6 +62,14 @@ class DB:
             self.conn.execute("ALTER TABLE legs ADD COLUMN close_odds REAL")
         if "close_prob" not in lcols:
             self.conn.execute("ALTER TABLE legs ADD COLUMN close_prob REAL")
+        dcols = {r[1] for r in self.conn.execute("PRAGMA table_info(decisions)")}
+        for col_name, col_type in (
+            ("at", "REAL"), ("model", "TEXT"), ("input_tokens", "INTEGER"),
+            ("data", "TEXT"), ("score_json", "TEXT"), ("home", "TEXT"),
+            ("away", "TEXT"), ("league", "TEXT"), ("kickoff", "TEXT"),
+        ):
+            if col_name not in dcols:
+                self.conn.execute(f"ALTER TABLE decisions ADD COLUMN {col_name} {col_type}")
         self.conn.commit()
 
     # --- helpers -------------------------------------------------------
@@ -83,7 +96,7 @@ class DB:
 
     def wipe(self):
         with self.lock:
-            for t in ("meta", "bots", "events", "event_odds", "slips", "legs", "history", "results", "intel", "dossiers"):
+            for t in ("meta", "bots", "events", "event_odds", "slips", "legs", "history", "results", "intel", "dossiers", "decisions"):
                 self.conn.execute(f"DELETE FROM {t}")
             self.conn.commit()
             self.conn.execute("VACUUM")
@@ -126,12 +139,16 @@ class DB:
                 self.conn.commit()
 
     def prune_events(self):
-        """Libera spazio: le quote degli eventi chiusi non servono piu'."""
+        """Libera spazio: le quote degli eventi chiusi non servono piu'. Preserva lo storico decisions per calibrazione."""
         with self.lock:
             self.conn.execute("DELETE FROM intel WHERE event_id NOT IN (SELECT id FROM events WHERE status='open') "
                               "AND event_id NOT IN (SELECT DISTINCT event_id FROM legs)")
             self.conn.execute("DELETE FROM dossiers WHERE event_id NOT IN (SELECT id FROM events WHERE status='open') "
                               "AND event_id NOT IN (SELECT DISTINCT event_id FROM legs)")
+            self.conn.execute(
+                """DELETE FROM decisions
+                   WHERE event_id NOT IN (SELECT event_id FROM decisions ORDER BY at DESC LIMIT 2000)
+                     AND event_id NOT IN (SELECT id FROM events WHERE status='open')""")
             self.conn.execute(
                 """DELETE FROM events WHERE status!='open'
                    AND id NOT IN (SELECT DISTINCT event_id FROM legs)""")

@@ -65,6 +65,7 @@ class Engine:
                 self._update_closing_lines()
                 changed |= self._place_bets()
             self.provider.resolve()
+            self._sync_decision_scores()
             changed |= self._settle()
             self.db.prune_events()
             if changed:
@@ -90,7 +91,7 @@ class Engine:
             today = self.db.one("SELECT COUNT(*) AS n FROM slips WHERE bot_id=? AND substr(created_at,1,10)=?",
                                 (bot.id, now[:10]))["n"]
             left = bot.daily_max - today
-            if bot.id == "ia" and os.environ.get("AI_FORCE", "").lower() == "true":
+            if bot.id in ("ia", "decision") and os.environ.get("AI_FORCE", "").lower() == "true":
                 left = max(left, 2)  # avvio manuale "forza IA": ignora il limite giornaliero
             if left <= 0:
                 continue
@@ -161,8 +162,9 @@ class Engine:
         from . import learning
         has_gem = bool(os.environ.get("GEMINI_API_KEY") or (self.cfg or {}).get("gemini_api_key"))
         ctx = {"db": self.db, "cfg": self.cfg, "ratings": None, "intel": {}, "dossiers": {},
-               "has_gemini": has_gem, "oa_age_h": 0.0, "news_cache": {},
+               "decisions": {}, "has_gemini": has_gem, "oa_age_h": 0.0, "news_cache": {},
                "intel_cal": learning.intel_calibration(self.db),
+               "decision_cal": learning.decision_calibration(self.db),
                "profiles": {b.id: learning.BotProfile(self.db, b.id) for b in ALL_BOTS}}
         if self.provider.name != "real":
             return ctx
@@ -225,7 +227,31 @@ class Engine:
         except Exception as e:
             traceback.print_exc()
             print(f"[intel] non disponibile: {type(e).__name__}: {e}")
+        try:
+            from . import decision_agent
+            ctx["decisions"] = decision_agent.update(
+                self.db, open_evs, self.cfg,
+                priority_ids=priority_ids, dossiers=ctx["dossiers"], intel_map=ctx["intel"],
+            )
+        except Exception as e:
+            traceback.print_exc()
+            print(f"[decision] non disponibile: {type(e).__name__}: {e}")
         return ctx
+
+    def _sync_decision_scores(self):
+        """Copia lo score finale sulle partite valutate da Decision 1 prima del prune_events."""
+        rows = self.db.q(
+            """SELECT d.event_id, e.score_json FROM decisions d
+               JOIN events e ON e.id=d.event_id
+               WHERE d.score_json IS NULL AND e.status='finished' AND e.score_json IS NOT NULL"""
+        )
+        if rows:
+            with self.db.lock:
+                self.db.conn.executemany(
+                    "UPDATE decisions SET score_json=? WHERE event_id=?",
+                    [(r["score_json"], r["event_id"]) for r in rows],
+                )
+                self.db.conn.commit()
 
     def _settle(self):
         legs = self.db.q(
@@ -293,7 +319,7 @@ class Engine:
             with self.db.lock:
                 for t in ("legs", "slips", "history"):
                     self.db.conn.execute(f"DELETE FROM {t}")
-                self.db.conn.execute("DELETE FROM meta WHERE key='ai_next_call'")
+                self.db.conn.execute("DELETE FROM meta WHERE key IN ('ai_next_call', 'decision_next_call')")
                 self.db.conn.execute("UPDATE bots SET bankroll=start_bankroll")
                 for b in ALL_BOTS:
                     row = self.db.conn.execute("SELECT start_bankroll FROM bots WHERE id=?", (b.id,)).fetchone()

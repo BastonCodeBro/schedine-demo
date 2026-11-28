@@ -120,7 +120,8 @@ def fetch_daily(db, key, espn_events, log=print):
                 log(f"[odds-api] HTTP {e.code} per {sport}")
                 continue
             except Exception as e:
-                log(f"[odds-api] errore {type(e).__name__}: {e}")
+                safe_msg = re.sub(r"apiKey=[^&\s'\"]+", "apiKey=***", str(e))
+                log(f"[odds-api] errore {type(e).__name__}: {safe_msg}")
                 continue
             db.set_meta("api_remaining", remaining)
             for oe in data:

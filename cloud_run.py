@@ -1,5 +1,5 @@
 """Un giro completo nel cloud (GitHub Actions, ogni ora):
-scarica partite e quote reali, i 5 portafogli giocano, referta i risultati,
+scarica partite e quote reali, i 6 portafogli giocano, referta i risultati,
 esporta i dati per la dashboard pubblicata su GitHub Pages.
 
     python cloud_run.py --db state/schedine.db --site site
@@ -27,6 +27,7 @@ def main():
         "mode": "real", "db_path": args.db, "start_bankroll": 1000,
         "bot_horizon_hours": 8, "bot_min_minutes": 20, "horizon_hours": 8, "catalog_hours": 168,
         "gemini_model": os.environ.get("GEMINI_MODEL", ""),
+        "decision_model": os.environ.get("DECISION_MODEL", "gemini-decision-1"),
         "odds_api": {"key": os.environ.get("ODDS_API_KEY", "")},
         "api_football": {"key": os.environ.get("API_FOOTBALL_KEY", "")},
     }
@@ -43,10 +44,14 @@ def main():
         engine.db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         engine.db.conn.execute("VACUUM")
     api.export_static(engine, os.path.join(args.site, "data"))
-    for asset in ("index.html", "logo.svg", "logo-full.svg"):
-        src = os.path.join(ROOT, "schedine", "static", asset)
+    static_dir = os.path.join(ROOT, "schedine", "static")
+    for asset in ("index.html", "app.js", "sw.js", "manifest.webmanifest", "logo.svg", "logo-full.svg"):
+        src = os.path.join(static_dir, asset)
         if os.path.exists(src):
             shutil.copy(src, os.path.join(args.site, asset))
+    icons_src = os.path.join(static_dir, "icons")
+    if os.path.isdir(icons_src):
+        shutil.copytree(icons_src, os.path.join(args.site, "icons"), dirs_exist_ok=True)
     s = api.state(engine)
     print("Portafogli:", ", ".join(f"{b['name']} {b['equity']:.2f}" for b in s["bots"]))
     print("Partite aperte:", s["open_events"], "- schedine totali:", s["slips"])

@@ -35,12 +35,15 @@ def state(engine):
         "tick_seconds": engine.tick_seconds, "ticks": engine.ticks,
         "error": engine.last_error, "provider": engine.provider.status(),
         "ai_status": db.get_meta("ai_status"),
+        "decision_status": db.get_meta("decision_status"),
         "intel_status": db.get_meta("intel_status"),
         "intel_count": db.one("SELECT COUNT(*) AS n FROM intel")["n"] if _has(db, "intel") else 0,
+        "decision_count": db.one("SELECT COUNT(*) AS n FROM decisions")["n"] if _has(db, "decisions") else 0,
         "dossier_count": db.one("SELECT COUNT(*) AS n FROM dossiers")["n"] if _has(db, "dossiers") else 0,
         "core_leagues_count": len(CORE_LEAGUES),
         "api_football_active": bool(db.get_meta("af_cache")),
         "intel_cal": learning.intel_calibration(db) if _has(db, "intel") else {"samples": 0, "hits": 0, "hit_rate": None, "scale": 1.0},
+        "decision_cal": learning.decision_calibration(db),
         "open_events": db.one("SELECT COUNT(*) AS n FROM events WHERE status='open'")["n"],
         "bots": bots,
         "slips": db.one("SELECT COUNT(*) AS n FROM slips")["n"],
@@ -77,14 +80,15 @@ def slips(engine, bot="", status="", limit=40):
            + " ORDER BY s.id DESC LIMIT ?")
     rows = db.q(sql, args + [int(limit)])
     if rows:
-        ids = ",".join(str(r["id"]) for r in rows)
+        id_list = [r["id"] for r in rows]
+        marks = ",".join("?" * len(id_list))
         dos_join = "LEFT JOIN dossiers d ON d.event_id=l.event_id" if _has(db, "dossiers") else ""
         dos_sel = ", d.data AS dossier" if _has(db, "dossiers") else ""
         legs = db.q(f"""SELECT l.*, e.league, e.country, e.home, e.away, e.kickoff, e.score_json, e.extra_json,
                                i.data AS intel{dos_sel}
                         FROM legs l LEFT JOIN events e ON e.id=l.event_id
                         LEFT JOIN intel i ON i.event_id=l.event_id {dos_join}
-                        WHERE l.slip_id IN ({ids}) ORDER BY l.id""")
+                        WHERE l.slip_id IN ({marks}) ORDER BY l.id""", id_list)
         by = {}
         for l in legs:
             l["market_label"] = market_label(l["market"])
@@ -166,6 +170,7 @@ def bot_detail(engine, bot_id):
             "streak": {"n": streak, "kind": kind}, "avg_odds": round(agg["avg_odds"] or 0, 2),
             "avg_stake": round(agg["avg_stake"] or 0, 2), "worst": round(agg["worst"] or 0, 2),
             "learning": learning.BotProfile(db, bot_id).report(),
+            "decision_cal": learning.decision_calibration(db) if bot_id == "decision" else None,
             "slips": slips(engine, bot=bot_id, limit=500)}
 
 
@@ -176,9 +181,11 @@ def intel_feed(engine, limit=40):
         return []
     dos_join = "LEFT JOIN dossiers d ON d.event_id=i.event_id" if _has(db, "dossiers") else ""
     dos_sel = ", d.data AS dossier" if _has(db, "dossiers") else ""
+    dec_join = "LEFT JOIN decisions dc ON dc.event_id=i.event_id" if _has(db, "decisions") else ""
+    dec_sel = ", dc.data AS decision_data" if _has(db, "decisions") else ""
     rows = db.q(
-        f"""SELECT i.event_id, i.at, i.data, e.home, e.away, e.league, e.country, e.kickoff, e.extra_json{dos_sel}
-            FROM intel i JOIN events e ON e.id=i.event_id {dos_join}
+        f"""SELECT i.event_id, i.at, i.data, e.home, e.away, e.league, e.country, e.kickoff, e.extra_json{dos_sel}{dec_sel}
+            FROM intel i JOIN events e ON e.id=i.event_id {dos_join} {dec_join}
             WHERE e.status='open'""")
     if not rows:
         return []
@@ -202,6 +209,7 @@ def intel_feed(engine, limit=40):
     for r in rows:
         d = json.loads(r["data"] or "{}")
         dos = json.loads(r.get("dossier") or "null") or {}
+        dec = json.loads(r.get("decision_data") or "null")
         ex = json.loads(r.get("extra_json") or "null") or {}
         bets = by_ev.get(r["event_id"], [])
         ic = float(d.get("impatto_casa") or 0)
@@ -231,6 +239,10 @@ def intel_feed(engine, limit=40):
             "model_la": dos.get("model_la"),
             "h2h": dos.get("h2h"),
             "flags": dos.get("flags") or [],
+            "decision": {
+                "probs": {"1X2": (dec.get("probs") or {}).get("1X2"), "OU2.5": (dec.get("probs") or {}).get("OU2.5"), "GGNG": (dec.get("probs") or {}).get("GGNG")},
+                "checks": dec.get("checks") or {},
+            } if dec else None,
             "fonti": d.get("fonti", 0), "bets": bets,
         })
     out.sort(key=lambda x: (x["_score"], x["fiducia"]), reverse=True)
@@ -249,6 +261,7 @@ def events_catalog(engine):
     from datetime import datetime, timedelta
     db = engine.db
     intel_ids = {r["event_id"] for r in db.q("SELECT event_id FROM intel")} if _has(db, "intel") else set()
+    dec_ids = {r["event_id"] for r in db.q("SELECT event_id FROM decisions")} if _has(db, "decisions") else set()
     dos_map = {}
     if _has(db, "dossiers"):
         for r in db.q("SELECT event_id, data FROM dossiers"):
@@ -283,6 +296,7 @@ def events_catalog(engine):
             "league": ev["league"], "country": ev.get("country", ""),
             "home": ev["home"], "away": ev["away"], "kickoff": ev["kickoff"],
             "has_intel": ev["id"] in intel_ids,
+            "has_decision": ev["id"] in dec_ids,
             "has_dossier": ev["id"] in dos_map,
             "is_core": ev.get("league_key") in CORE_LEAGUES,
             "home_form": (dos.get("home_stats") or {}).get("form5") or ex.get("home_form") or "",
@@ -299,7 +313,8 @@ def dossiers_map(engine):
     db = engine.db
     intel_rows = {r["event_id"]: json.loads(r["data"] or "{}") for r in db.q("SELECT event_id, data FROM intel")} if _has(db, "intel") else {}
     dos_rows = {r["event_id"]: json.loads(r["data"] or "{}") for r in db.q("SELECT event_id, data FROM dossiers")} if _has(db, "dossiers") else {}
-    all_ids = set(intel_rows) | set(dos_rows)
+    dec_rows = {r["event_id"]: json.loads(r["data"] or "{}") for r in db.q("SELECT event_id, data FROM decisions")} if _has(db, "decisions") else {}
+    all_ids = set(intel_rows) | set(dos_rows) | set(dec_rows)
     if not all_ids:
         return {}
     marks = ",".join("?" * len(all_ids))
@@ -320,6 +335,7 @@ def dossiers_map(engine):
             continue
         dos = dos_rows.get(eid) or {}
         it = intel_rows.get(eid) or {}
+        dec = dec_rows.get(eid) or None
         out[eid] = {
             **dos,
             "event_id": eid,
@@ -327,6 +343,7 @@ def dossiers_map(engine):
             "league": ev["league"], "country": ev["country"],
             "kickoff": ev["kickoff"], "status": ev["status"],
             "intel": it or None,
+            "decision": dec,
             "bets": bets_by_ev.get(eid, []),
         }
     return out

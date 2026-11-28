@@ -179,10 +179,12 @@ def bluesky(query, limit=4):
 
 
 def espn_summary(espn_id, home="", away=""):
-    if not espn_id:
+    espn_id = str(espn_id or "").strip()
+    if not espn_id or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", espn_id):
         return {}
     try:
-        d = json.loads(_get(f"https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary?event={espn_id}", timeout=18))
+        q_id = urllib.parse.quote(espn_id, safe="")
+        d = json.loads(_get(f"https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary?event={q_id}", timeout=18))
     except Exception:
         return {}
     out = {

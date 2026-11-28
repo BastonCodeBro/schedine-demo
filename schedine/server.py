@@ -1,12 +1,27 @@
 """Server web locale (solo 127.0.0.1): dashboard + API JSON."""
 import json
 import os
+import re
+import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from . import api
 
 STATIC = os.path.join(os.path.dirname(__file__), "static")
+ICONS_DIR = os.path.realpath(os.path.join(STATIC, "icons"))
+CSP = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+    "font-src 'self' https://fonts.gstatic.com; "
+    "img-src 'self' data: https:; "
+    "connect-src 'self' https://xhlhsiltxykujgsvewlj.supabase.co https://site.api.espn.com; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'; "
+    "frame-ancestors 'none'"
+)
 
 
 def make_handler(engine):
@@ -14,12 +29,22 @@ def make_handler(engine):
         def log_message(self, *a):
             pass
 
-        def _send(self, code, body, ctype="application/json; charset=utf-8"):
+        def _security_headers(self):
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+            self.send_header("Content-Security-Policy", CSP)
+
+        def _send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
             data = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            self._security_headers()
+            if extra:
+                for k, v in extra.items():
+                    self.send_header(k, v)
             self.end_headers()
             self.wfile.write(data)
 
@@ -30,9 +55,31 @@ def make_handler(engine):
                 if u.path in ("/", "/index.html"):
                     with open(os.path.join(STATIC, "index.html"), "rb") as f:
                         return self._send(200, f.read(), "text/html; charset=utf-8")
+                if u.path == "/app.js":
+                    with open(os.path.join(STATIC, "app.js"), "rb") as f:
+                        return self._send(200, f.read(), "application/javascript; charset=utf-8")
+                if u.path == "/sw.js":
+                    with open(os.path.join(STATIC, "sw.js"), "rb") as f:
+                        return self._send(200, f.read(), "application/javascript; charset=utf-8",
+                                          {"Service-Worker-Allowed": "/"})
+                if u.path == "/manifest.webmanifest":
+                    with open(os.path.join(STATIC, "manifest.webmanifest"), "rb") as f:
+                        return self._send(200, f.read(), "application/manifest+json; charset=utf-8")
                 if u.path in ("/logo.svg", "/logo-full.svg"):
                     with open(os.path.join(STATIC, u.path.lstrip("/")), "rb") as f:
                         return self._send(200, f.read(), "image/svg+xml; charset=utf-8")
+                if u.path.startswith("/icons/"):
+                    name = u.path[len("/icons/"):]
+                    if not re.fullmatch(r"[a-z0-9._-]+\.(png|svg|ico)", name):
+                        return self._send(404, {"error": "not found"})
+                    target = os.path.realpath(os.path.join(ICONS_DIR, name))
+                    if not target.startswith(ICONS_DIR + os.sep) or not os.path.isfile(target):
+                        return self._send(404, {"error": "not found"})
+                    ctype = "image/png" if name.endswith(".png") else (
+                        "image/x-icon" if name.endswith(".ico") else "image/svg+xml; charset=utf-8"
+                    )
+                    with open(target, "rb") as f:
+                        return self._send(200, f.read(), ctype)
                 routes = {"/api/state": api.state, "/api/history": api.history,
                           "/api/markets": api.markets, "/api/leagues": api.leagues,
                           "/api/intel": api.intel_feed, "/api/events": api.events_catalog,
@@ -42,17 +89,41 @@ def make_handler(engine):
                 if u.path == "/api/bot":
                     return self._send(200, api.bot_detail(engine, qs.get("id", "")))
                 if u.path == "/api/slips":
-                    return self._send(200, api.slips(engine, qs.get("bot", ""), qs.get("status", ""),
-                                                     min(int(qs.get("limit", 40)), 300)))
+                    try:
+                        lim = max(1, min(int(qs.get("limit", 40)), 300))
+                    except ValueError:
+                        return self._send(400, {"error": "limit non valido"})
+                    return self._send(200, api.slips(engine, qs.get("bot", ""), qs.get("status", ""), lim))
                 self._send(404, {"error": "not found"})
             except Exception as e:
-                self._send(500, {"error": str(e)})
+                print(f"[server] GET {u.path} error: {type(e).__name__}: {e}", file=sys.stderr)
+                self._send(500, {"error": "errore interno"})
 
         def do_POST(self):
             if urlparse(self.path).path != "/api/control":
                 return self._send(404, {"error": "not found"})
-            n = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(n) or b"{}")
+            port = self.server.server_port
+            origin = self.headers.get("Origin")
+            if origin and origin not in (f"http://127.0.0.1:{port}", f"http://localhost:{port}"):
+                return self._send(403, {"error": "origine non consentita"})
+            sfs = self.headers.get("Sec-Fetch-Site")
+            if sfs and sfs not in ("same-origin", "none"):
+                return self._send(403, {"error": "richiesta cross-site non consentita"})
+            ctype = (self.headers.get("Content-Type") or "").lower()
+            if "application/json" not in ctype:
+                return self._send(415, {"error": "Content-Type application/json richiesto"})
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                return self._send(400, {"error": "Content-Length non valido"})
+            if n < 0 or n > 16384:
+                return self._send(413, {"error": "payload troppo grande"})
+            try:
+                body = json.loads(self.rfile.read(n) or b"{}")
+            except (ValueError, UnicodeDecodeError):
+                return self._send(400, {"error": "JSON non valido"})
+            if not isinstance(body, dict):
+                return self._send(400, {"error": "JSON non valido"})
             act = body.get("action")
             if act == "pause":
                 engine.running = False
@@ -62,7 +133,11 @@ def make_handler(engine):
             elif act == "step":
                 engine.tick()
             elif act == "speed" and engine.provider.name == "sim":
-                engine.tick_seconds = max(0.3, min(60.0, float(body.get("value", 3))))
+                try:
+                    val = float(body.get("value", 3))
+                except (TypeError, ValueError):
+                    return self._send(400, {"error": "valore velocita non valido"})
+                engine.tick_seconds = max(0.3, min(60.0, val))
                 engine.wake.set()
             elif act == "reset":
                 engine.reset()

@@ -1,0 +1,117 @@
+name: Build Apps (Android APK & Windows)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - "desktop/**"
+      - ".github/workflows/build-apps.yml"
+
+permissions: {}
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Prepare release keystore
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
+          else
+            keytool -genkeypair -v -keystore "$RUNNER_TEMP/temp.p12" -storetype PKCS12 \
+              -storepass temp1234 -alias combibet -keypass temp1234 -keyalg RSA -keysize 2048 \
+              -validity 365 -dname "CN=CombiBet, O=CombiBet, C=IT"
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/temp.p12" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=temp1234" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=combibet" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=temp1234" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build release APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          gradle -p android assembleRelease --no-daemon
+          mkdir -p out
+          cp android/app/build/outputs/apk/release/app-release.apk out/CombiBet.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: out/CombiBet.apk
+          if-no-files-found: error
+
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Windows app
+        shell: pwsh
+        run: |
+          dotnet build desktop/CombiBet.csproj -c Release
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc desktop/installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: desktop/out/CombiBet-Windows-Setup.exe
+          if-no-files-found: error
+
+  release:
+    needs: [build-android, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        working-directory: dist
+        run: sha256sum CombiBet.apk CombiBet-Windows-Setup.exe > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTES="Download diretto per CombiBet (Android APK firmato e Installer Windows 10/11). Verifica sempre SHA256SUMS.txt."
+          if gh release view app-latest --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload app-latest dist/CombiBet.apk dist/CombiBet-Windows-Setup.exe dist/SHA256SUMS.txt \
+              --repo "${{ github.repository }}" --clobber
+            gh release edit app-latest --repo "${{ github.repository }}" --title "CombiBet App (Android APK & Windows)" --notes "$NOTES"
+          else
+            gh release create app-latest dist/CombiBet.apk dist/CombiBet-Windows-Setup.exe dist/SHA256SUMS.txt \
+              --repo "${{ github.repository }}" --title "CombiBet App (Android APK & Windows)" --notes "$NOTES"
+          fi

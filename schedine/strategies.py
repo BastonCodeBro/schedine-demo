@@ -1,4 +1,4 @@
-"""I 5 portafogli: cinque persone, cinque strategie, ognuna con il suo saldo virtuale.
+"""I 6 portafogli: sei persone, sei strategie, ognuna con il suo saldo virtuale.
 Tutti condividono il Dossier Partita completo (forma, casa/trasferta, classifica, H2H, riposo,
 Dixon-Coles, notizie/infortuni) e i paletti oggettivi `dossier_guardrail`.
 
@@ -476,7 +476,116 @@ class Andrea(Bot):
         return out
 
 
-ALL_BOTS = [Marco(), Giulia(), Luca(), Sofia(), Andrea()]
+class Davide(Bot):
+    id, name, nick = "decision", "Davide", "il Calibratore"
+    description = ("Modello decisionale calibrato Google Gemini Decision 1 (cieco alle quote): valuta "
+                   "forma, sede, classifica, H2H, riposo, Dixon-Coles e notizie senza vedere i prezzi, "
+                   "applica blend adattivo su Brier Score e filtri anti-trappola. Singole 1.45-3.40, "
+                   "1/6 di Kelly (max 2%).")
+    daily_max = 4
+
+    def make_slips(self, cands, bankroll, rng, used, ctx):
+        decisions = ctx.get("decisions") or {}
+        if not decisions:
+            return []
+        dcal = ctx.get("decision_cal") or {}
+        w_dec = float(dcal.get("blend_weight") or 0.32)
+        dossiers = ctx.get("dossiers") or {}
+        mcache = {}
+        pool = []
+        for c in cands:
+            if not c.real or c.market not in ("1X2", "DNB", "DC", "OU1.5", "OU2.5", "GGNG"):
+                continue
+            if not 1.45 <= c.odds <= 3.40:
+                continue
+            eid = c.event["id"]
+            if eid in used or eid not in decisions or not _eligible_event(c.event, ctx):
+                continue
+            dec = decisions[eid]
+            checks = dec.get("checks") or {}
+            trap_prob = float(checks.get("trap_prob") or 0.5)
+            data_clarity = float(checks.get("data_clarity") or 0.0)
+            home_edge = float(checks.get("home_edge") or 2.0)
+            goal_tempo = float(checks.get("goal_tempo") or 1.5)
+            home_risk = float(checks.get("home_risk") or 0.0)
+            away_risk = float(checks.get("away_risk") or 0.0)
+            if trap_prob > 0.65 or data_clarity < 1.2:
+                continue
+            if c.market in ("1X2", "DNB") and c.sel == "1":
+                if home_risk >= 2.2 or home_edge < 2.15:
+                    continue
+            elif c.market in ("1X2", "DNB") and c.sel == "2":
+                if away_risk >= 2.2 or home_edge > 1.85:
+                    continue
+            elif c.market == "DC" and c.sel == "1X":
+                if home_risk >= 2.2 or home_edge < 1.9:
+                    continue
+            elif c.market == "DC" and c.sel == "X2":
+                if away_risk >= 2.2 or home_edge > 2.1:
+                    continue
+            elif c.market == "OU2.5" and c.sel == "Over":
+                if goal_tempo < 1.55:
+                    continue
+            elif c.market == "OU2.5" and c.sel == "Under":
+                if goal_tempo > 1.45:
+                    continue
+
+            conf_key = "1X2" if c.market in ("1X2", "DNB", "DC") else c.market
+            conf = float((dec.get("conf") or {}).get(conf_key) or 0.0)
+            min_conf = 0.42 if c.market in ("1X2", "DNB", "DC") else 0.56
+            if conf < min_conf:
+                continue
+
+            p_dec = (dec.get("probs") or {}).get(c.market, {}).get(c.sel)
+            if not p_dec:
+                continue
+            p_mkt = c.sharp or c.prob
+            gap = p_dec - p_mkt
+            if not 0.03 <= gap <= 0.16:
+                continue
+
+            d, item = news_adj(c, ctx)
+            if d < -0.015:
+                continue
+
+            mp = _model_prob(c, ctx, mcache)
+            w_eff = w_dec * (1.0 - 0.35 * trap_prob)
+            p_prior = (0.80 * p_mkt + 0.20 * mp) if mp is not None else p_mkt
+            p_final = (1.0 - w_eff) * p_prior + w_eff * p_dec
+
+            ok, ev_pen, sm = _learn(ctx, self.id, c)
+            if not ok:
+                continue
+            dos = dossiers.get(eid)
+            g_ok, g_pen, _ = dossier_guardrail(dos, item, c.market, c.sel, c.odds, model_p=p_dec, market_p=p_mkt)
+            if not g_ok:
+                continue
+
+            ev = p_final * c.odds - 1
+            if ev >= 0.03 + ev_pen + g_pen and p_final >= 0.30:
+                pool.append((ev, data_clarity, p_final, p_dec, p_mkt, trap_prob, home_risk, away_risk, dos, sm, c))
+
+        pool.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        out, seen = [], set(used)
+        for ev, data_clarity, p_final, p_dec, p_mkt, trap_prob, home_risk, away_risk, dos, sm, c in pool:
+            if c.event["id"] in seen or len(out) >= ctx["left"]:
+                continue
+            seen.add(c.event["id"])
+            kelly = ev / (c.odds - 1)
+            clarity_mult = 0.75 + 0.35 * min(1.0, data_clarity / 3.0)
+            stake = _round_stake(bankroll * min(0.02, (kelly / 6.0) * clarity_mult) * sm)
+            out.append((
+                stake,
+                [c],
+                f"Decision 1 {p_dec * 100:.0f}% vs mercato {p_mkt * 100:.0f}% "
+                f"(blend {p_final * 100:.0f}% @ {c.odds:.2f}, EV {ev * 100:+.1f}%): "
+                f"chiarezza {data_clarity:.1f}/3, trappola {trap_prob * 100:.0f}%, "
+                f"rischi C {home_risk:.1f}/O {away_risk:.1f}.{_dossier_context(dos)}",
+            ))
+        return out
+
+
+ALL_BOTS = [Marco(), Giulia(), Luca(), Sofia(), Andrea(), Davide()]
 
 
 def make_rng(seed):

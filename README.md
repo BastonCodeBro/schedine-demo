@@ -2,7 +2,7 @@
 
 # CombiBet ⚽
 
-Cinque portafogli virtuali che giocano **da soli** schedine di calcio sulle **partite reali**
+Sei portafogli virtuali che giocano **da soli** schedine di calcio sulle **partite reali**
 di tutto il mondo, su tutti i mercati. Gira **nel cloud ogni ora, anche a PC spento**, e mostra
 tutto in una dashboard web. **Solo demo**: saldi virtuali, nessun denaro reale, nessun collegamento
 a siti di scommesse. Tutto gratuito.
@@ -16,7 +16,8 @@ a siti di scommesse. Tutto gratuito.
 | Quote di molti bookmaker europei (Serie A, Premier, LaLiga, Bundesliga, Ligue 1, Champions) | [The Odds API](https://the-odds-api.com), piano gratuito | Sì, facoltativa |
 | Notizie, infortuni, formazioni e live (titoli + estratti, ultime 5, classifica, H2H, live 30s) | Google News RSS, testate sportive RSS, ESPN Summary/Live, Bluesky API | No |
 | Infortuni ufficiali & fixture extra (opzionale) | [API-Football](https://www.api-football.com), piano gratuito (100 req/giorno) | Sì, facoltativa (`API_FOOTBALL_KEY`) |
-| Analisi Dossier & agente IA | [Google Gemini](https://aistudio.google.com/apikey), piano gratuito | Sì, facoltativa (`GEMINI_API_KEY`) |
+| Analisi Dossier & agente IA Sofia | [Google Gemini](https://aistudio.google.com/apikey), piano gratuito | Sì, facoltativa (`GEMINI_API_KEY`) |
+| Probabilità calibrate & rubriche rischio (Davide) | [Gemini Decision 1](https://aistudio.google.com/docs/models/gemini-decision-1), piano gratuito (0 output token) | Sì, usa `GEMINI_API_KEY` |
 
 **Mercati**: oltre a quelli quotati dai bookmaker, il programma calcola le quote di tutti gli altri
 mercati (doppia chance, Draw No Bet, Under/Over da 0.5 a 6.5, Goal/No Goal, Pari/Dispari, gol
@@ -27,9 +28,9 @@ Le scommesse si refertano sul risultato dei 90 minuti (supplementari e rigori es
 L'API di ESPN è pubblica ma non documentata ufficialmente: se un giorno cambia, va adattato
 `schedine/providers/espn.py`.
 
-## I 5 portafogli (1.000 € virtuali ciascuno)
+## I 6 portafogli (1.000 € virtuali ciascuno)
 
-Tutti e 5 gli agenti condividono un **Dossier Partita** completo (forma 5/10 gare, rendimento separato casa/trasferta, classifica, H2H, giorni di riposo/fatica, modello Dixon-Coles e notizie/infortuni), giocano solo sui campionati principali nella finestra pre-match (20 min – 8 ore) e rispettano paletti oggettivi anti-assurdità (`dossier_guardrail`).
+Tutti e 6 gli agenti condividono un **Dossier Partita** completo (forma 5/10 gare, rendimento separato casa/trasferta, classifica, H2H, giorni di riposo/fatica, modello Dixon-Coles e notizie/infortuni), giocano solo sui campionati principali nella finestra pre-match (20 min – 8 ore) e rispettano paletti oggettivi anti-assurdità (`dossier_guardrail`).
 
 | Portafoglio | Strategia |
 |---|---|
@@ -38,6 +39,7 @@ Tutti e 5 gli agenti condividono un **Dossier Partita** completo (forma 5/10 gar
 | **Luca** (*il Matematico*) | Modello statistico Dixon-Coles con forza separata casa/trasferta e dimezzamento a 55 giorni, integrato con notizie e Dossier. Gioca quote 1.50-3.20 con 3,5-11 punti di scarto coerenti con i dati. |
 | **Sofia** (*l'Analista IA*) | Google Gemini (piano gratuito, con ricerca Google) legge l'intero Dossier Partita (forma, casa/trasferta, classifica, H2H, riposo, infortuni, Dixon-Coles, notizie e storico errori), poi compone 0-3 schedine motivate. |
 | **Andrea** (*il Segugio*) | Sfrutta notizie concrete dell'ultima ora (assenze pesanti, turnover, cambi allenatore) su mercati coerenti solo se confermate da fiducia >= 65% e coerenti col Dossier. Max 4 al giorno. |
+| **Davide** (*il Calibratore*) | `gemini-decision-1` (Decisions API gratuita, 0 output token) valuta il Dossier **cieco alle quote** con 10 domande calibrate in parallelo, confronta con il mercato, si auto-calibra su Brier Score/Log-Loss e gioca singole 1.45-3.40 con 1/6 di Kelly (max 2%). |
 
 ## Live Match Center (stile Diretta.it)
 
@@ -82,11 +84,12 @@ cloud_run.py                  un giro completo (usato da GitHub Actions)
 run.py                        versione locale con dashboard
 schedine/engine.py            ciclo: partite -> portafogli giocano -> refertazione
 schedine/markets.py           mercati, modello di Poisson, refertazione
-schedine/strategies.py        i 5 portafogli (Marco, Giulia, Luca, Sofia, Andrea)
+schedine/strategies.py        i 6 portafogli (Marco, Giulia, Luca, Sofia, Andrea, Davide)
 schedine/intel.py             analisi condivisa di notizie e social (Gemini 4)
 schedine/news.py              raccolta notizie e social (Google News, Bluesky, ESPN)
 schedine/model.py             modello statistico di Luca (Poisson su 8 mesi)
 schedine/ai_agent.py          client Gemini 4 e agente IA Sofia
+schedine/decision_agent.py    client Gemini Decision 1 e agente calibrato Davide
 schedine/providers/espn.py    partite, quote e risultati reali
 schedine/providers/oddsapi.py quote multi-bookmaker (facoltativo)
 schedine/providers/sim.py     mondo simulato
