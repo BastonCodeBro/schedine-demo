@@ -4,8 +4,9 @@ Chiave gratuita: https://aistudio.google.com/apikey -> variabile d'ambiente GEMI
 (su GitHub: Settings > Secrets > Actions > GEMINI_API_KEY).
 
 gemini_json() sceglie da solo il modello in base al ruolo:
-  - sofia: preferisce Gemini 4 Hydrogen (v1/interactions, thinking_level=medium)
-  - intel / podcast: preferisce Gemini 3.8 Flash / 3.5 Flash-Lite / Gemma 4 (thinking_level=low)
+  - sofia: preferisce Gemini 4 Hydrogen (v1/interactions, thinking_level=medium), riservato a lei
+  - intel / podcast / posts: Gemini 3.8 Flash / 3.5 Flash-Lite / Gemma 4 (thinking_level=low), mai Hydrogen
+    (posts.py usa Hydrogen solo con la quota avanzata, passando only=...)
 Gestisce 429 RPM con attesa breve (non ban 24h) e banna 18h solo per limiti giornalieri RPD/limit:0.
 """
 import json
@@ -44,12 +45,12 @@ ROLE_PRIORITY = {
         "gemma-4-31b-it",
         "gemma-4-26b-a4b-it",
         "gemini-3.6-flash",
-        "gemini-4-hydrogen",
     ],
+    # post degli agenti: il secondo modello piu' potente; Hydrogen solo con la quota avanzata (vedi posts.py)
     "posts": [
-        "gemini-4-hydrogen",
         "gemini-3.8-flash",
         "gemini-3.6-flash",
+        "gemini-3.5-flash",
         "gemini-3.5-flash-lite",
         "gemma-4-31b-it",
     ],
@@ -59,9 +60,12 @@ ROLE_PRIORITY = {
         "gemma-4-31b-it",
         "gemma-4-26b-a4b-it",
         "gemini-3.6-flash",
-        "gemini-4-hydrogen",
     ],
 }
+
+# Il modello piu' potente del piano gratuito e' riservato a chi CREA le schedine (Sofia):
+# notizie, podcast e post non lo usano, cosi' la sua quota giornaliera resta per le giocate.
+SLIP_MODELS = ("gemini-4-hydrogen",)
 
 
 def _post(url, headers, body, timeout=150):
@@ -260,11 +264,12 @@ def _fallback_openai_compat(prompt):
     return None, None
 
 
-def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, role="sofia", url_context=False):
+def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, role="sofia", url_context=False,
+                only=None, allow_fallback=True):
     """Chiede a Gemini una risposta JSON. Restituisce (dati, modello) oppure (None, errori)."""
     key = os.environ.get("GEMINI_API_KEY") or (cfg or {}).get("gemini_api_key", "")
     if not key:
-        fb_data, fb_model = _fallback_openai_compat(prompt)
+        fb_data, fb_model = _fallback_openai_compat(prompt) if allow_fallback else (None, None)
         if fb_data is not None:
             return fb_data, fb_model
         return None, "chiave GEMINI_API_KEY mancante"
@@ -273,13 +278,17 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
     try:
         models = _candidate_models(key, (cfg or {}).get("gemini_model", ""), db.get_meta("ai_model"), role=role)
     except Exception as e:
-        fb_data, fb_model = _fallback_openai_compat(prompt)
+        fb_data, fb_model = _fallback_openai_compat(prompt) if allow_fallback else (None, None)
         if fb_data is not None:
             return fb_data, fb_model
         return None, f"elenco modelli non disponibile: {type(e).__name__}: {e}"
 
     blocked = {m: t for m, t in (db.get_meta("ai_blocked") or {}).items() if t > time.time()}
     models = [m for m in models if m not in blocked]
+    if only:
+        models = [m for m in models if m in only]
+    elif role != "sofia":
+        models = [m for m in models if m not in SLIP_MODELS]
 
     paid_search = bool((cfg or {}).get("gemini_paid_search") or os.environ.get("GEMINI_PAID_SEARCH", "").lower() == "true")
     raw_sb = db.get_meta("ai_search_blocked", {})
@@ -318,7 +327,8 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                     f"{model}{' +url' if use_url else ''}{' +ricerca' if use_search else ''}: HTTP {e.code} {detail[:140]}"
                 )
                 hint = re.search(r"use models/([\w.-]+)", detail)
-                if hint and hint.group(1) not in tried and hint.group(1) not in models and hint.group(1) not in PAID_ONLY_MODELS:
+                if (hint and hint.group(1) not in tried and hint.group(1) not in models and hint.group(1) not in PAID_ONLY_MODELS
+                        and not only and (role == "sofia" or hint.group(1) not in SLIP_MODELS)):
                     models.insert(models.index(model) + 1, hint.group(1))
                 if use_url and e.code == 400:
                     use_url = False
@@ -362,7 +372,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
         print(f"[{label}] scartato:", e[:200])
 
     if data is None:
-        fb_data, fb_model = _fallback_openai_compat(prompt)
+        fb_data, fb_model = _fallback_openai_compat(prompt) if allow_fallback else (None, None)
         if fb_data is not None:
             print(f"[{label}] fallback usato:", fb_model)
             return fb_data, fb_model

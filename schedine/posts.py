@@ -1,4 +1,8 @@
-"""Post social degli agenti, scritti da Google Gemini 4 Hydrogen (piano gratuito).
+"""Post social degli agenti, scritti da Google Gemini (piano gratuito).
+
+Gemini 4 Hydrogen, il modello piu' potente, e' riservato a Sofia per creare le schedine: i post li scrive
+il secondo modello (Gemini 3.8 Flash, poi le riserve) e, se a Hydrogen avanza quota, i post delle schedine
+in corso vengono riscritti con Hydrogen.
 
 Per ogni schedina nuova l'agente pubblica un post in prima persona, con il suo carattere,
 che spiega in parole semplici perche' l'ha giocata (squadre, notizie, assenze, forma).
@@ -15,8 +19,10 @@ from .ai_agent import gemini_json
 
 MAX_POSTS = 18        # schedine nuove per chiamata
 MAX_REACTIONS = 10    # commenti a schedine chiuse per chiamata
-MAX_UPGRADES = 8      # post di riserva da riscrivere con Gemini 4 Hydrogen quando torna disponibile
-PREFERRED = "gemini-4-hydrogen"
+MAX_UPGRADES = 8      # post da riscrivere con Gemini 4 Hydrogen quando ha quota avanzata
+PREFERRED = "gemini-4-hydrogen"   # riservato a Sofia per creare le schedine
+HYDROGEN_DAILY = 3    # massimo chiamate Hydrogen al giorno per i post
+SOFIA_GAP = 60 * 60   # Hydrogen per i post solo se Sofia non deve giocare entro 1 ora
 RETRY_AFTER = 50 * 60  # se Gemini non risponde, riprova al giro dopo
 
 PERSONAS = {
@@ -173,8 +179,22 @@ def _slip_block(db, s, with_news=True):
     return "\n".join(lines)
 
 
+def _hydrogen_left(db, now):
+    """Hydrogen e' riservato a Sofia per creare le schedine. Per i post si usa solo la quota avanzata:
+    non in pausa per limiti, Sofia ha gia' giocato in questa finestra (prossima chiamata tra oltre 1 ora)
+    e al massimo HYDROGEN_DAILY chiamate al giorno."""
+    if (db.get_meta("ai_blocked") or {}).get(PREFERRED, 0) > now:
+        return False
+    if float(db.get_meta("ai_next_call", 0) or 0) - now < SOFIA_GAP:
+        return False
+    used = db.get_meta("posts_hydrogen") or {}
+    return used.get("day") != time.strftime("%Y-%m-%d", time.gmtime(now)) or int(used.get("n", 0)) < HYDROGEN_DAILY
+
+
 def update(db, cfg=None, budget_s=150):
-    """Scrive i post mancanti. Restituisce il numero di testi salvati."""
+    """Scrive i post mancanti con il secondo modello piu' potente (Gemini 3.8 Flash e riserve);
+    poi, se Hydrogen ha quota avanzata, riscrive con Hydrogen i post delle schedine in corso.
+    Restituisce il numero di testi salvati."""
     ensure_table(db)
     now = time.time()
     new_rows = db.q(
@@ -188,41 +208,46 @@ def update(db, cfg=None, budget_s=150):
              AND COALESCE(p.tries, 0) < 3
              AND s.settled_at >= datetime('now', '-2 days')
            ORDER BY s.settled_at DESC LIMIT ?""", (MAX_REACTIONS,))
-    # Se Hydrogen ha di nuovo quota, riscrive i post delle schedine in corso scritti dal modello di riserva
-    blocked = db.get_meta("ai_blocked") or {}
-    upgrade_ids = set()
-    if blocked.get(PREFERRED, 0) <= now and len(new_rows) < MAX_POSTS:
-        have = {r["id"] for r in new_rows}
-        ups = [r for r in db.q(
+    saved = 0
+    if new_rows or settled:
+        saved += _write(db, cfg, new_rows, settled, now, budget_s, label="post", role="posts")
+
+    if _hydrogen_left(db, now):
+        ups = db.q(
             """SELECT s.* FROM slips s JOIN slip_posts p ON p.slip_id=s.id
                WHERE s.status='pending' AND p.post IS NOT NULL AND p.post!=''
                  AND COALESCE(p.model, '') NOT LIKE ? AND s.created_at >= datetime('now', '-3 days')
-               ORDER BY s.id DESC LIMIT ?""", (PREFERRED + "%", MAX_UPGRADES)) if r["id"] not in have]
-        ups = ups[: MAX_POSTS - len(new_rows)]
-        upgrade_ids = {r["id"] for r in ups}
-        new_rows = new_rows + ups
-    if not new_rows and not settled:
-        return 0
+               ORDER BY s.id DESC LIMIT ?""", (PREFERRED + "%", MAX_UPGRADES))
+        if ups:
+            day = time.strftime("%Y-%m-%d", time.gmtime(now))
+            used = db.get_meta("posts_hydrogen") or {}
+            n = int(used.get("n", 0)) if used.get("day") == day else 0
+            db.set_meta("posts_hydrogen", {"day": day, "n": n + 1})
+            saved += _write(db, cfg, ups, [], now, min(budget_s, 120), label="post-hydrogen", role="posts",
+                            only=(PREFERRED,), upgrade=True)
+    return saved
 
-    bots = sorted({r["bot_id"] for r in new_rows + settled})
+
+def _write(db, cfg, rows, settled, now, budget_s, label, role, only=None, upgrade=False):
+    bots = sorted({r["bot_id"] for r in rows + settled})
     personas = "\n".join(f"- {PERSONAS[b][0]} ({PERSONAS[b][1]}): {PERSONAS[b][2]}" for b in bots if b in PERSONAS)
+    skip = {r["id"] for r in rows} if upgrade else set()
     recent = [r for r in db.q("""SELECT s.id, s.bot_id, p.post FROM slip_posts p JOIN slips s ON s.id=p.slip_id
-                     WHERE p.post IS NOT NULL AND p.post!='' ORDER BY p.slip_id DESC LIMIT 20""") if r["id"] not in upgrade_ids][:12]
+                     WHERE p.post IS NOT NULL AND p.post!='' ORDER BY p.slip_id DESC LIMIT 24""") if r["id"] not in skip][:12]
     if recent:
         personas += "\n\nPost recenti gia' pubblicati (NON ripeterne attacchi o frasi):\n" + \
             "\n".join(f"- {PERSONAS.get(r['bot_id'], (r['bot_id'],))[0]}: {r['post'][:140]}" for r in recent)
     prompt = PROMPT.format(
         personas=personas,
-        new_items="\n".join(_slip_block(db, s) for s in new_rows) or "(nessuna)",
+        new_items="\n".join(_slip_block(db, s) for s in rows) or "(nessuna)",
         settled_items="\n".join(_slip_block(db, s, with_news=False) for s in settled) or "(nessuna)",
     )
-    data, model = gemini_json(prompt, db, cfg, search=False, label="post", budget_s=budget_s, role="posts")
+    data, model = gemini_json(prompt, db, cfg, search=False, label=label, budget_s=budget_s, role=role,
+                              only=only, allow_fallback=not upgrade)
 
-    new_ids = {r["id"] for r in new_rows}
+    new_ids = {r["id"] for r in rows}
     set_ids = {r["id"] for r in settled}
-    saved = 0
-    posts = {}
-    reacts = {}
+    posts, reacts = {}, {}
     if isinstance(data, dict):
         for it in data.get("posts") or []:
             try:
@@ -241,18 +266,16 @@ def update(db, cfg=None, budget_s=150):
             if sid in set_ids and txt:
                 reacts[sid] = txt
     mdl = str(model or "")[:60] if data else None
-    if upgrade_ids and not (mdl or "").startswith(PREFERRED):
-        # il modello di riserva non sostituisce un post gia' scritto: si aspetta Hydrogen
-        for sid in upgrade_ids:
-            posts.pop(sid, None)
-        new_ids -= upgrade_ids
+    if upgrade and not (mdl or "").startswith(PREFERRED):
+        posts = {}  # un post gia' scritto si sostituisce solo con Hydrogen
+    saved = 0
     with db.lock:
         for sid in new_ids | set_ids:
             db.conn.execute("INSERT OR IGNORE INTO slip_posts(slip_id, at, tries) VALUES(?, 0, 0)", (sid,))
             if sid in posts:
                 db.conn.execute("UPDATE slip_posts SET post=?, model=?, at=? WHERE slip_id=?", (posts[sid], mdl, now, sid))
                 saved += 1
-            elif sid in new_ids and sid not in upgrade_ids:
+            elif sid in new_ids and not upgrade:
                 db.conn.execute("UPDATE slip_posts SET at=? WHERE slip_id=?", (now, sid))
             if sid in reacts:
                 db.conn.execute("UPDATE slip_posts SET reaction=?, model=COALESCE(model, ?) WHERE slip_id=?", (reacts[sid], mdl, sid))
@@ -260,7 +283,8 @@ def update(db, cfg=None, budget_s=150):
             elif sid in set_ids:
                 db.conn.execute("UPDATE slip_posts SET tries=COALESCE(tries, 0)+1 WHERE slip_id=?", (sid,))
         db.conn.commit()
-    print(f"[post] {len(posts)} post e {len(reacts)} reazioni scritti ({model if data else 'nessun modello'})")
+    what = "riscritti con Hydrogen" if upgrade else "scritti"
+    print(f"[{label}] {len(posts)} post e {len(reacts)} reazioni {what} ({model if data else 'nessun modello'})")
     return saved
 
 
