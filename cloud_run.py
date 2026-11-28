@@ -45,7 +45,7 @@ def main():
         engine.db.conn.execute("VACUUM")
     api.export_static(engine, os.path.join(args.site, "data"))
     static_dir = os.path.join(ROOT, "schedine", "static")
-    for asset in ("index.html", "app.js", "sw.js", "manifest.webmanifest", "logo.svg", "logo-full.svg"):
+    for asset in ("index.html", "privacy.html", "app.js", "sw.js", "manifest.webmanifest", "logo.svg", "logo-full.svg"):
         src = os.path.join(static_dir, asset)
         if os.path.exists(src):
             shutil.copy(src, os.path.join(args.site, asset))

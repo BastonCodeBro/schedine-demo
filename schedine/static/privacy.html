@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none';">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Privacy · CombiBet</title>
+<link rel="icon" type="image/svg+xml" href="logo.svg">
+<style>
+:root { --bg: #f3f5fb; --card: #ffffff; --ink: #0f172a; --muted: #64748b; --line: #e6e9f2; --accent: #5b5bf6; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0b1020; --card: #151c33; --ink: #eef2ff; --muted: #8b97b5; --line: #232c48; --accent: #818cf8; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 760px; margin: 0 auto; padding: 32px 16px 48px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 24px; }
+h1 { margin: 0 0 4px; font-size: 26px; letter-spacing: -.02em; }
+h2 { font-size: 17px; margin: 24px 0 6px; }
+p, li { color: var(--ink); }
+.muted { color: var(--muted); font-size: 14px; }
+a { color: var(--accent); font-weight: 600; }
+.top { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; text-decoration: none; color: var(--ink); font-weight: 800; }
+.top img { width: 32px; height: 32px; border-radius: 10px; }
+</style>
+</head>
+<body>
+<main>
+  <a class="top" href="./"><img src="logo.svg" alt="">CombiBet</a>
+  <div class="card">
+    <h1>Informativa privacy</h1>
+    <p class="muted">Ultimo aggiornamento: 28 novembre 2026</p>
+
+    <p>CombiBet è un gioco dimostrativo e gratuito di pronostici sul calcio. Si gioca <b>solo con denaro virtuale</b>:
+      non si effettuano pagamenti, non si vincono premi reali e non si raccolgono dati di pagamento.</p>
+
+    <h2>Quali dati trattiamo</h2>
+    <ul>
+      <li><b>Account</b>: indirizzo email e, se accedi con Google, il nome e l'identificativo del tuo account Google
+        forniti da Google al momento dell'accesso.</li>
+      <li><b>Profilo di gioco</b>: nickname e colore dell'avatar che scegli, saldo virtuale, schedine giocate e relativo storico.</li>
+      <li><b>Dati tecnici</b>: indirizzo IP usato solo per limitare i tentativi di registrazione ripetuti (protezione anti-abuso).</li>
+    </ul>
+
+    <h2>Cosa è pubblico</h2>
+    <p>Nickname, colore, saldo virtuale e schedine compaiono nella classifica pubblica del sito.
+      Email e nome dell'account Google <b>non</b> vengono mostrati ad altri utenti.</p>
+
+    <h2>Perché e dove</h2>
+    <p>I dati servono solo a farti accedere e a far funzionare il gioco. Sono conservati su
+      <a href="https://supabase.com/privacy" target="_blank" rel="noopener noreferrer">Supabase</a> (database e autenticazione)
+      e il sito è pubblicato tramite GitHub Pages. Non vendiamo né cediamo i dati a terzi e non usiamo pubblicità o profilazione.</p>
+
+    <h2>Accesso con Google</h2>
+    <p>Con "Continua con Google" riceviamo solo i dati di base del profilo (nome, email, identificativo) necessari all'accesso.
+      L'uso di queste informazioni rispetta le
+      <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener noreferrer">Norme sui dati utente dei servizi API di Google</a>,
+      inclusi i requisiti di uso limitato.</p>
+
+    <h2>Password</h2>
+    <p>Le password non sono mai visibili a noi: vengono conservate in forma cifrata (hash) da Supabase. In fase di registrazione
+      verifichiamo in modo anonimo, tramite il servizio Pwned Passwords di HaveIBeenPwned, che la password non compaia
+      in archivi di password rubate: viene inviato solo un frammento dell'impronta, mai la password.</p>
+
+    <h2>Cancellazione e diritti</h2>
+    <p>Puoi chiedere in qualsiasi momento l'accesso, la correzione o la cancellazione del tuo account e dei tuoi dati aprendo una
+      segnalazione nel <a href="https://github.com/BastonCodeBro/schedine-demo/issues" target="_blank" rel="noopener noreferrer">progetto su GitHub</a>
+      (senza scrivere dati personali nel testo: ti ricontatteremo noi), oppure scrivendo all'indirizzo di supporto indicato nella
+      schermata di accesso con Google.</p>
+
+    <p class="muted"><a href="./">← Torna a CombiBet</a></p>
+  </div>
+</main>
+</body>
+</html>
