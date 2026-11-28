@@ -1967,8 +1967,19 @@ function updateNotifyBtn() {
   }
   if ($("notifModal") && !$("notifModal").hidden) renderNotifPerm();
 }
+// iPhone/iPad (anche iPadOS che si presenta come Mac): gli avvisi esistono solo nell'app aggiunta alla Home, da iOS 16.4.
+function isAppleMobile() {
+  return /iPhone|iPad|iPod/i.test(navigator.userAgent || "") || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+function iosNotifyHint() {
+  if (!isAppleMobile() || "Notification" in window) return "";
+  const installed = navigator.standalone === true || window.matchMedia?.("(display-mode: standalone)").matches;
+  return installed
+    ? "Per gli avvisi serve iOS 16.4 o più recente: aggiorna l'iPhone da Impostazioni → Generali → Aggiornamento Software."
+    : "Su iPhone gli avvisi arrivano solo dall'app: in Safari tocca Condividi → Aggiungi a schermata Home, poi apri CombiBet dall'icona e attiva gli avvisi.";
+}
 async function toggleDeviceNotify() {
-  if (!("Notification" in window)) { alert("Questo browser non supporta le notifiche."); return; }
+  if (!("Notification" in window)) { alert(iosNotifyHint() || "Questo browser non supporta le notifiche."); return; }
   if (liveNotify && Notification.permission === "granted") {
     liveNotify = false;
     try { localStorage.setItem("combibet_notify", "0"); } catch (e) {}
@@ -3912,11 +3923,18 @@ function renderNotifBadge() {
 function renderNotifPerm() {
   const box = $("notifPermBox");
   if (!box) return;
-  if (!("Notification" in window)) { box.hidden = true; return; }
+  if (!("Notification" in window)) {
+    const hint = iosNotifyHint();
+    box.hidden = !hint;
+    if (hint) box.innerHTML = `<span>📲 ${hint}</span>`;
+    return;
+  }
   box.hidden = false;
   const active = liveNotify && Notification.permission === "granted";
   const denied = Notification.permission === "denied";
-  box.innerHTML = `<span>${active ? "🔔 Notifiche dispositivo attive per gol, commenti e reazioni" : denied ? "Notifiche bloccate dal browser: abilita i permessi dal lucchetto" : "Ricevi avvisi su telefono o PC anche quando non guardi il feed"}</span>
+  const deniedMsg = isAppleMobile() ? "Notifiche bloccate: abilitale da Impostazioni → Notifiche → CombiBet"
+                                    : "Notifiche bloccate dal browser: abilita i permessi dal lucchetto";
+  box.innerHTML = `<span>${active ? "🔔 Notifiche dispositivo attive per gol, commenti e reazioni" : denied ? deniedMsg :"Ricevi avvisi su telefono o PC anche quando non guardi il feed"}</span>
     ${denied ? "" : `<button type="button" class="btn sm ${active ? "ghost" : "primary"}" id="notifPushToggle">${active ? "Disattiva" : "Attiva avvisi"}</button>`}`;
   if ($("notifPushToggle")) $("notifPushToggle").onclick = toggleDeviceNotify;
 }
