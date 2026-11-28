@@ -244,7 +244,8 @@ const formBoxes = f => f ?`<span class="form-row">${String(f).slice(0, 5).split(
 
 let S = null, H = {}, INTEL = [], CATALOG = { labels: {}, events: [] }, DOSSIERS = {}, USERS = [], STATIC = null, ALLSLIPS = [];
 let PODCAST = {}, REACTIONS = {}, MY_REACTIONS = new Set(), CONSENSUS = {}, PERIOD_LB = null;
-let activeView = "dash", feedTab = "all", chartFocus = null, lbFilter = "", lbPeriod = "all";
+let activeView = "dash", feedTab = "all", chartFocus = null, lbFilter = "", lbPeriod = "all", lbSearch = "";
+let peopleQuery = "", peopleFilter = "", peopleRemote = [], peopleTimer = 0, peopleSeq = 0;
 let FOLLOW = new Set();
 /* social: voci degli agenti (cloud), commenti/condivisioni delle persone (Supabase), post delle persone */
 let SOCIAL = [], UCOMMENTS = [], USHARES = [], USER_SLIPS = [], OPEN_THREADS = new Set(), REPLY_TO = {}, DRAFTS = {}, SHARE_BOX = null;
@@ -976,6 +977,7 @@ window.addEventListener("popstate", () => {
   if (skipPop > 0) { skipPop--; return; }
   if (navDepth > 0) navDepth--;
   if (storyState) closeStories(true);
+  else if ($("peopleModal") && !$("peopleModal").hidden) closePeopleModal(true);
   else if ($("sofiaModal") && !$("sofiaModal").hidden) closeSofiaModal(true);
   else if (!$("authModal").hidden) closeAuthModal(true);
   else if (mmState) closeMatchModal(true);
@@ -1523,18 +1525,18 @@ function lbRows(periodDays = null) {
       return { ...g, equity: 1000 + profit, profit, roi };
     });
     const users = (PERIOD_LB || []).map(u => ({
-      kind: "user", id: u.id, name: u.username, nick: "Giocatore", c: safeColor(u.color), start: 1000,
+      kind: "user", id: u.id, name: u.username, nick: "Giocatore", bio: u.bio || "", c: safeColor(u.color), start: 1000,
       equity: 1000 + Number(u.profit || 0), profit: Number(u.profit || 0), roi: Number(u.roi || 0),
       won: u.won || 0, lost: u.lost || 0, pending: 0, n: u.n || 0, reloads: u.reloads_count || 0,
     }));
     return [...bots, ...users].filter(r => r.n > 0).sort((a, b) => (b.profit - a.profit) || (b.roi - a.roi) || (b.n - a.n));
   }
   const bots = (S?.bots || []).map(b => ({
-    kind: "bot", id: b.id, name: b.name, nick: b.nick || "Agente IA", c: col(b.id), start: b.start_bankroll,
+    kind: "bot", id: b.id, name: b.name, nick: b.nick || "Agente IA", bio: AGENT_BIO[b.id] || "", c: col(b.id), start: b.start_bankroll,
     equity: b.equity, profit: b.profit, roi: b.roi, won: b.won, lost: b.lost, pending: b.pending, n: b.n, reloads: 0,
   }));
   const users = (USERS || []).map(u => ({
-    kind: "user", id: u.id, name: u.username, nick: "Giocatore", c: safeColor(u.color), start: u.start_bankroll || 1000,
+    kind: "user", id: u.id, name: u.username, nick: "Giocatore", bio: u.bio || "", c: safeColor(u.color), start: u.start_bankroll || 1000,
     equity: u.equity, profit: u.profit, roi: u.roi, won: u.won, lost: u.lost, pending: u.pending, n: u.n, reloads: u.reloads_count || 0,
     avatar: u.avatar || "",
   }));
@@ -1554,8 +1556,17 @@ function renderLeaderboard() {
   $("lbFilters").innerHTML = [["", "Tutti"], ["user", "Persone"], ["bot", "Agenti IA"]]
     .map(([v, l]) => `<button class="seg ${lbFilter === v ? "on" : ""}" data-lb="${v}">${l}</button>`).join("");
   $("lbFilters").querySelectorAll(".seg").forEach(b => b.onclick = () => { lbFilter = b.dataset.lb; renderLeaderboard(); });
+  if ($("lbSearch") && !$("lbSearch").dataset.wired) {
+    $("lbSearch").dataset.wired = "1";
+    $("lbSearch").oninput = e => { lbSearch = e.target.value; renderLeaderboard(); };
+  }
   const isPeriod = lbPeriod !== "all";
-  const rows = lbRows(isPeriod ? Number(lbPeriod) : null).filter(r => !lbFilter || r.kind === lbFilter);
+  const q = lbSearch.trim().toLowerCase();
+  const rows = lbRows(isPeriod ? Number(lbPeriod) : null).filter(r => {
+    if (lbFilter && r.kind !== lbFilter) return false;
+    if (q && !`${r.name} ${r.nick || ""} ${r.bio || ""}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
   $("leaderboard").innerHTML = `<tr><th>#</th><th>Giocatore</th><th class="r">${isPeriod ? "Profitto" : "Saldo"}</th><th class="r hide-m">${isPeriod ? "Giocate" : "Profitto"}</th><th class="r">Rendimento</th><th class="r hide-m">Vinte</th><th class="r hide-m">In corso</th></tr>` +
     (rows.length ? rows.map((r, i) => {
       const done = r.won + r.lost, isMe = ME && r.kind === "user" && r.id === ME.id;
@@ -3582,13 +3593,126 @@ function renderDrawer(d) {
 $("overlay").onclick = () => closeDrawer();
 document.addEventListener("keydown", e => {
   if (e.key === "Escape") {
-    if ($("sofiaModal") && !$("sofiaModal").hidden) closeSofiaModal();
+    if ($("peopleModal") && !$("peopleModal").hidden) closePeopleModal();
+    else if ($("sofiaModal") && !$("sofiaModal").hidden) closeSofiaModal();
     else if (!$("appModal").hidden) closeAppModal();
     else if (!$("authModal").hidden) closeAuthModal();
     else if (mmState) closeMatchModal();
     else if (drawerBot) closeDrawer();
   }
 });
+
+/* ---------- Cerca persone e agenti ---------- */
+function peopleCandidates() {
+  const byId = new Map();
+  for (const b of (S?.bots || [])) {
+    byId.set(b.id, {
+      kind: "bot", id: b.id, name: b.name, nick: b.nick || "Agente IA",
+      bio: AGENT_BIO[b.id] || "", equity: Number(b.equity || 0), n: b.n || 0, c: col(b.id), avatar: "",
+    });
+  }
+  for (const u of [...(USERS || []), ...(peopleRemote || [])]) {
+    if (!u || !u.id) continue;
+    rememberUser(u.id, u.color, u.avatar);
+    if (byId.has(u.id)) continue;
+    byId.set(u.id, {
+      kind: "user", id: u.id, name: u.username || "Giocatore", nick: "Giocatore",
+      bio: u.bio || "", equity: Number(u.equity || 0), n: u.n || 0, c: safeColor(u.color), avatar: u.avatar || "",
+    });
+  }
+  return [...byId.values()];
+}
+function renderPeopleResults() {
+  const fltBox = $("peopleFilters"), listBox = $("peopleList");
+  if (!fltBox || !listBox) return;
+  fltBox.innerHTML = [["", "Tutti"], ["user", "Persone"], ["bot", "Agenti IA"], ["follow", "Seguiti"]]
+    .map(([v, l]) => `<button type="button" class="seg ${peopleFilter === v ? "on" : ""}" data-pf="${v}">${l}</button>`).join("");
+  fltBox.querySelectorAll("[data-pf]").forEach(b => b.onclick = () => { peopleFilter = b.dataset.pf; renderPeopleResults(); });
+
+  const q = peopleQuery.trim().toLowerCase();
+  const rows = peopleCandidates().filter(r => {
+    if (peopleFilter === "user" && r.kind !== "user") return false;
+    if (peopleFilter === "bot" && r.kind !== "bot") return false;
+    if (peopleFilter === "follow" && !FOLLOW.has(r.id)) return false;
+    if (q && !`${r.name} ${r.nick} ${r.bio}`.toLowerCase().includes(q)) return false;
+    return true;
+  }).sort((a, b) => {
+    if (q) {
+      const an = a.name.toLowerCase(), bn = b.name.toLowerCase();
+      const as = an === q ? 0 : an.startsWith(q) ? 1 : an.includes(q) ? 2 : 3;
+      const bs = bn === q ? 0 : bn.startsWith(q) ? 1 : bn.includes(q) ? 2 : 3;
+      if (as !== bs) return as - bs;
+    }
+    return (b.equity - a.equity) || (b.n - a.n);
+  }).slice(0, 40);
+
+  if (!rows.length) {
+    listBox.innerHTML = `<div class="empty" style="padding:20px 10px">${q ? `Nessuna persona trovata per "${esc(peopleQuery.trim())}".` : peopleFilter === "follow" ? "Non segui ancora nessuno." : "Nessun risultato disponibile."}</div>`;
+    return;
+  }
+  listBox.innerHTML = rows.map(r => {
+    const isMe = Boolean(ME && r.id === ME.id), fol = FOLLOW.has(r.id);
+    const sub = r.bio ? r.bio : `${r.kind === "bot" ? r.nick : "Giocatore"} · ${eur(r.equity)} · ${r.n || 0} ${(r.n || 0) === 1 ? "schedina" : "schedine"}`;
+    return `<div class="p-row" style="--c:${r.c}">
+      <button type="button" class="p-main" data-p-kind="${r.kind}" data-p-id="${esc(r.id)}">
+        ${avatarHTML(r.id, r.name, r.c, { cls: "mini", av: r.avatar })}
+        <span class="p-info">
+          <span class="p-name">${esc(r.name)} <span class="badge-type ${r.kind}">${r.kind === "bot" ? "Agente IA" : "Persona"}</span>${isMe ? `<span class="badge-type me">Tu</span>` : ""}</span>
+          <span class="p-sub">${esc(sub)}</span>
+        </span>
+      </button>
+      ${!isMe ? `<button type="button" class="btn sm agc-follow ${fol ? "on" : ""}" data-p-fol="${esc(r.id)}" aria-pressed="${fol}">${fol ? "Segui già" : "Segui"}</button>` : ""}
+    </div>`;
+  }).join("");
+  listBox.querySelectorAll(".p-main").forEach(btn => btn.onclick = () => {
+    const kind = btn.dataset.pKind, id = btn.dataset.pId;
+    swapOverlay(closePeopleModal, () => openPlayer(kind, id));
+  });
+  listBox.querySelectorAll("[data-p-fol]").forEach(btn => btn.onclick = e => {
+    e.stopPropagation();
+    toggleFollow(btn.dataset.pFol);
+    renderPeopleResults();
+  });
+}
+async function searchPeopleRemote(q) {
+  const clean = String(q || "").replace(/[%*,()]/g, "").trim();
+  if (clean.length < 2) { peopleRemote = []; renderPeopleResults(); return; }
+  const seq = ++peopleSeq;
+  try {
+    const r = await fetch(`${SB_URL}/rest/v1/leaderboard_users?username=ilike.*${encodeURIComponent(clean)}*&select=*&order=equity.desc&limit=30`,
+      { headers: sbHeaders(), cache: "no-store" });
+    if (!r.ok || seq !== peopleSeq) return;
+    const data = await r.json();
+    if (Array.isArray(data) && seq === peopleSeq) { peopleRemote = data; renderPeopleResults(); }
+  } catch (e) {}
+}
+function openPeopleModal() {
+  if (!$("peopleModal")) return;
+  if ($("peopleModal").hidden) overlayOpened();
+  $("peopleModal").hidden = false;
+  document.body.classList.add("lock");
+  if ($("peopleInput")) $("peopleInput").value = peopleQuery;
+  renderPeopleResults();
+  if (!USERS.length) loadLeaderboard().then(renderPeopleResults);
+  setTimeout(() => $("peopleInput")?.focus(), 0);
+}
+function closePeopleModal(fromPop = false) {
+  if (!$("peopleModal") || $("peopleModal").hidden) return;
+  $("peopleModal").hidden = true;
+  if (!drawerBot && !mmState && $("authModal").hidden && $("appModal").hidden && (!$("sofiaModal") || $("sofiaModal").hidden)) {
+    document.body.classList.remove("lock");
+  }
+  if (fromPop !== true) overlayClosed();
+}
+if ($("openPeopleModal")) $("openPeopleModal").onclick = openPeopleModal;
+if ($("peopleClose")) $("peopleClose").onclick = () => closePeopleModal();
+if ($("peopleModal")) $("peopleModal").onclick = e => { if (e.target === $("peopleModal")) closePeopleModal(); };
+if ($("peopleInput")) $("peopleInput").oninput = e => {
+  peopleQuery = e.target.value;
+  renderPeopleResults();
+  clearTimeout(peopleTimer);
+  peopleTimer = setTimeout(() => searchPeopleRemote(peopleQuery), 220);
+};
 
 /* ---------- PWA, App Modal e Deep Link ---------- */
 let deferredInstallPrompt = null;
