@@ -16,8 +16,12 @@ a siti di scommesse. Tutto gratuito.
 | Quote di molti bookmaker europei (Serie A, Premier, LaLiga, Bundesliga, Ligue 1, Champions) | [The Odds API](https://the-odds-api.com), piano gratuito | Sì, facoltativa |
 | Notizie, infortuni, formazioni e live (titoli + estratti, ultime 5, classifica, H2H, live 30s) | Google News RSS, testate sportive RSS, ESPN Summary/Live, Bluesky API | No |
 | Infortuni ufficiali & fixture extra (opzionale) | [API-Football](https://www.api-football.com), piano gratuito (100 req/giorno) | Sì, facoltativa (`API_FOOTBALL_KEY`) |
-| Analisi Dossier & agente IA Sofia | [Google Gemini](https://aistudio.google.com/apikey), piano gratuito | Sì, facoltativa (`GEMINI_API_KEY`) |
+| Meteo stadio all'ora del calcio d'inizio | [Open-Meteo API](https://open-meteo.com), 100% gratuito | No |
+| Analisi Dossier, agente IA Sofia & lettura articoli (`url_context`) | [Google Gemini](https://aistudio.google.com/apikey) (`gemini-4-hydrogen`, `gemini-3.8-flash`, `gemma-4`), piano gratuito | Sì, facoltativa (`GEMINI_API_KEY`) |
 | Probabilità calibrate & rubriche rischio (Davide) | [Gemini Decision 1](https://aistudio.google.com/docs/models/gemini-decision-1), piano gratuito (0 output token) | Sì, usa `GEMINI_API_KEY` |
+| Mini-podcast "Il Bar dello Spogliatoio" & vocale Sofia | [Gemini 3.8 Flash TTS](https://aistudio.google.com/docs/speech-generation), piano gratuito | Sì, usa `GEMINI_API_KEY` |
+| Precedenti storici simili (ricerca semantica) | [Gemini Embedding 2](https://aistudio.google.com/docs/embeddings), piano gratuito | Sì, usa `GEMINI_API_KEY` |
+| Fallback IA gratuito & notifiche canale Telegram (opzionali) | Groq / OpenRouter `:free` · Bot API Telegram | Sì, facoltative (`GROQ_API_KEY`, `OPENROUTER_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`) |
 
 **Mercati**: oltre a quelli quotati dai bookmaker, il programma calcola le quote di tutti gli altri
 mercati (doppia chance, Draw No Bet, Under/Over da 0.5 a 6.5, Goal/No Goal, Pari/Dispari, gol
@@ -41,9 +45,12 @@ Tutti e 6 gli agenti condividono un **Dossier Partita** completo (forma 5/10 gar
 | **Andrea** (*il Segugio*) | Sfrutta notizie concrete dell'ultima ora (assenze pesanti, turnover, cambi allenatore) su mercati coerenti solo se confermate da fiducia >= 65% e coerenti col Dossier. Max 4 al giorno. |
 | **Davide** (*il Calibratore*) | `gemini-decision-1` (Decisions API gratuita, 0 output token) valuta il Dossier **cieco alle quote** con 10 domande calibrate in parallelo, confronta con il mercato, si auto-calibra su Brier Score/Log-Loss e gioca singole 1.45-3.40 con 1/6 di Kelly (max 2%). |
 
-## Live Match Center (stile Diretta.it)
+## Live Match Center, Podcast, Card PNG & Funzioni Social
 
-La dashboard include una vista **🔴 Live** in tempo reale (aggiornamento ogni 30 secondi direttamente via ESPN anche su GitHub Pages) con minuti, marcatori, cartellini rossi, flash sui gol, preferiti ⭐, filtro "In schedina" con stato live delle scommesse e pannello unificato con Dossier, Cronaca/Stats live, Formazioni e Classifica.
+- **🔴 Live (stile Diretta.it)**: aggiornamento ogni 30s via ESPN con stemmi reali delle squadre, marcatori, cartellini rossi, **xG** (quando disponibili), avvisi gol (Notification API) e Dossier unificato.
+- **🎙️ Il Bar dello Spogliatoio**: episodio audio multi-voce Sofia & Marco generato con `gemini-3.8-flash-tts` + nota vocale di Sofia sulla sua schedina.
+- **🌦️ Meteo & 🧠 Partite simili**: previsione meteo allo stadio (Open-Meteo) e statistiche sui precedenti simili (`gemini-embedding-2`).
+- **🎲 Sistemi, 🚦 Check IA, 📸 Card PNG & 💬 Chiedi a Sofia**: utenti possono giocare anche sistemi (`2/3`, `3/4`, `Trixie`, `Yankee`), ricevere un semaforo IA pre-invio, scaricare/condividere la card grafica PNG della schedina, reagire alle schedine (`🔥👏🤡`), vedere la classifica **Sempre / 7 giorni / 30 giorni** e richiedere una ricarica gratuita salva-bancarotta (`+250 €`) se scendono sotto `50 €`.
 
 ## Nel cloud (PC spento)
 
@@ -88,9 +95,13 @@ schedine/strategies.py        i 6 portafogli (Marco, Giulia, Luca, Sofia, Andrea
 schedine/intel.py             analisi condivisa di notizie e social (Gemini 4)
 schedine/news.py              raccolta notizie e social (Google News, Bluesky, ESPN)
 schedine/model.py             modello statistico di Luca (Poisson su 8 mesi)
-schedine/ai_agent.py          client Gemini 4 e agente IA Sofia
+schedine/ai_agent.py          client Gemini 4 (v1/interactions) + fallback gratuito e agente IA Sofia
 schedine/decision_agent.py    client Gemini Decision 1 e agente calibrato Davide
-schedine/providers/espn.py    partite, quote e risultati reali
+schedine/weather.py           meteo stadio gratuito (Open-Meteo)
+schedine/embeddings.py        similarita' semantica partite (gemini-embedding-2)
+schedine/podcast.py           mini-podcast e vocale di Sofia (gemini-3.8-flash-tts)
+schedine/telegram_notify.py   notifiche automatiche canale Telegram (opzionale)
+schedine/providers/espn.py    partite, loghi, quote e risultati reali
 schedine/providers/oddsapi.py quote multi-bookmaker (facoltativo)
 schedine/providers/sim.py     mondo simulato
 schedine/api.py               dati della dashboard

@@ -196,13 +196,32 @@ class Engine:
                 af_data = apifootball.fetch_daily(self.db, af_key, open_evs)
             except Exception as e:
                 print(f"[api-football] non disponibile: {type(e).__name__}: {e}")
+        weather_map = {}
+        try:
+            from . import weather
+            weather_map = weather.batch_weather(self.db, open_evs)
+        except Exception as e:
+            print(f"[weather] non disponibile: {type(e).__name__}: {e}")
         try:
             from . import dossier
-            ctx["dossiers"] = dossier.build_dossiers(self.db, open_evs, ratings=ctx["ratings"], cfg=self.cfg, af_data=af_data)
+            ctx["dossiers"] = dossier.build_dossiers(
+                self.db, open_evs, ratings=ctx["ratings"], cfg=self.cfg,
+                af_data=af_data, weather_map=weather_map,
+            )
             print(f"[dossier] partite profilate: {len(ctx['dossiers'])}")
         except Exception as e:
             traceback.print_exc()
             print(f"[dossier] non disponibile: {type(e).__name__}: {e}")
+        similar_map = {}
+        try:
+            from . import embeddings
+            similar_map = embeddings.update_and_match(self.db, open_evs, ctx["dossiers"], cfg=self.cfg)
+            if similar_map:
+                for eid, sim in similar_map.items():
+                    if eid in ctx["dossiers"]:
+                        ctx["dossiers"][eid]["similar_matches"] = sim
+        except Exception as e:
+            print(f"[embeddings] non disponibile: {type(e).__name__}: {e}")
         priority_ids = set()
         if cands:
             from .markets import market_probabilities
@@ -234,6 +253,7 @@ class Engine:
                 ctx["dossiers"] = dossier.build_dossiers(
                     self.db, open_evs, ratings=ctx["ratings"], cfg=self.cfg,
                     summaries=summaries, af_data=af_data_upd or af_data,
+                    weather_map=weather_map, similar_map=similar_map,
                 )
         except Exception as e:
             traceback.print_exc()

@@ -96,6 +96,8 @@ def slips(engine, bot="", status="", limit=40):
             l["score"] = json.loads(l.pop("score_json") or "null")
             ex = json.loads(l.pop("extra_json") or "null") or {}
             l["espn_id"] = ex.get("espn_id") or (l["event_id"].replace("espn-", "") if str(l.get("event_id", "")).startswith("espn-") else "")
+            l["home_logo"] = ex.get("home_logo", "")
+            l["away_logo"] = ex.get("away_logo", "")
             l["clv"] = round((l["odds"] * l["close_prob"] - 1) * 100, 1) if l.get("close_prob") else None
             it = json.loads(l.pop("intel") or "null")
             dos = json.loads(l.pop("dossier", None) or "null") or {}
@@ -226,6 +228,8 @@ def intel_feed(engine, limit=40):
             "_score": score,
             "event_id": r["event_id"],
             "espn_id": ex.get("espn_id") or dos.get("espn_id") or r["event_id"].replace("espn-", ""),
+            "home_logo": ex.get("home_logo", ""),
+            "away_logo": ex.get("away_logo", ""),
             "home": r["home"], "away": r["away"],
             "league": r["league"], "country": r["country"], "kickoff": r["kickoff"],
             "analyzed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(r["at"])),
@@ -244,6 +248,8 @@ def intel_feed(engine, limit=40):
             "model_la": dos.get("model_la"),
             "h2h": dos.get("h2h"),
             "flags": dos.get("flags") or [],
+            "weather": dos.get("weather"),
+            "similar_matches": dos.get("similar_matches"),
             "decision": {
                 "probs": {"1X2": (dec.get("probs") or {}).get("1X2"), "OU2.5": (dec.get("probs") or {}).get("OU2.5"), "GGNG": (dec.get("probs") or {}).get("GGNG")},
                 "checks": dec.get("checks") or {},
@@ -297,6 +303,8 @@ def events_catalog(engine):
         out.append({
             "id": ev["id"],
             "espn_id": ex.get("espn_id") or dos.get("espn_id") or ev["id"].replace("espn-", ""),
+            "home_logo": ex.get("home_logo", ""),
+            "away_logo": ex.get("away_logo", ""),
             "league_key": ev.get("league_key", ""),
             "league": ev["league"], "country": ev.get("country", ""),
             "home": ev["home"], "away": ev["away"], "kickoff": ev["kickoff"],
@@ -308,6 +316,7 @@ def events_catalog(engine):
             "away_form": (dos.get("away_stats") or {}).get("form5") or ex.get("away_form") or "",
             "home_rank": (dos.get("rank_home") or {}).get("rank"),
             "away_rank": (dos.get("rank_away") or {}).get("rank"),
+            "weather": dos.get("weather"),
             "odds": mkts,
         })
     return {"labels": {m: market_label(m) for m in PLAY_MARKETS}, "events": out}
@@ -323,7 +332,7 @@ def dossiers_map(engine):
     if not all_ids:
         return {}
     marks = ",".join("?" * len(all_ids))
-    ev_rows = {r["id"]: r for r in db.q(f"SELECT id, home, away, league, country, kickoff, status FROM events WHERE id IN ({marks})", list(all_ids))}
+    ev_rows = {r["id"]: r for r in db.q(f"SELECT id, home, away, league, country, kickoff, status, extra_json FROM events WHERE id IN ({marks})", list(all_ids))}
     bets_by_ev = {}
     for br in db.q(f"""SELECT l.event_id, s.bot_id, b.name AS bot_name, l.market, l.selection, l.odds, l.status, s.note
                         FROM legs l JOIN slips s ON s.id=l.slip_id JOIN bots b ON b.id=s.bot_id
@@ -341,9 +350,12 @@ def dossiers_map(engine):
         dos = dos_rows.get(eid) or {}
         it = intel_rows.get(eid) or {}
         dec = dec_rows.get(eid) or None
+        ex = json.loads(ev.get("extra_json") or "null") or {}
         out[eid] = {
             **dos,
             "event_id": eid,
+            "home_logo": ex.get("home_logo", ""),
+            "away_logo": ex.get("away_logo", ""),
             "home": ev["home"], "away": ev["away"],
             "league": ev["league"], "country": ev["country"],
             "kickoff": ev["kickoff"], "status": ev["status"],
@@ -354,6 +366,12 @@ def dossiers_map(engine):
     return out
 
 
+def podcast(engine):
+    if not _has(engine.db, "meta"):
+        return {}
+    return engine.db.get_meta("podcast_meta") or {}
+
+
 def export_static(engine, out_dir, slips_limit=300):
     """Scrive i file JSON letti dalla dashboard pubblicata (GitHub Pages)."""
     import os
@@ -361,9 +379,18 @@ def export_static(engine, out_dir, slips_limit=300):
     files = {"state.json": state(engine), "history.json": history(engine),
              "slips.json": slips(engine, limit=slips_limit), "markets.json": markets(engine),
              "leagues.json": leagues(engine), "intel.json": intel_feed(engine),
-             "events.json": events_catalog(engine), "dossiers.json": dossiers_map(engine)}
+             "events.json": events_catalog(engine), "dossiers.json": dossiers_map(engine),
+             "podcast.json": podcast(engine)}
     for b in engine.db.q("SELECT id FROM bots"):
         files[f"bot_{b['id']}.json"] = bot_detail(engine, b["id"])
     for name, data in files.items():
         with open(os.path.join(out_dir, name), "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+    if _has(engine.db, "assets"):
+        audio_dir = os.path.join(out_dir, "audio")
+        os.makedirs(audio_dir, exist_ok=True)
+        for row in engine.db.q("SELECT key, data FROM assets"):
+            safe_name = os.path.basename(str(row["key"] or ""))
+            if safe_name and row.get("data"):
+                with open(os.path.join(audio_dir, safe_name), "wb") as f:
+                    f.write(bytes(row["data"]))

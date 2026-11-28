@@ -39,6 +39,14 @@ CREATE TABLE IF NOT EXISTS decisions (
     data TEXT, score_json TEXT, home TEXT, away TEXT, league TEXT, kickoff TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_decisions_at ON decisions(at);
+CREATE TABLE IF NOT EXISTS match_embeddings (
+    event_id TEXT PRIMARY KEY, day TEXT, league_key TEXT,
+    home TEXT, away TEXT, score_json TEXT, vec BLOB, at REAL
+);
+CREATE INDEX IF NOT EXISTS ix_emb_day ON match_embeddings(day);
+CREATE TABLE IF NOT EXISTS assets (
+    key TEXT PRIMARY KEY, mime TEXT, data BLOB, at REAL
+);
 CREATE INDEX IF NOT EXISTS ix_history_bot ON history(bot_id);
 """
 
@@ -98,7 +106,7 @@ class DB:
 
     def wipe(self):
         with self.lock:
-            for t in ("meta", "bots", "events", "event_odds", "slips", "legs", "history", "results", "intel", "dossiers", "decisions"):
+            for t in ("meta", "bots", "events", "event_odds", "slips", "legs", "history", "results", "intel", "dossiers", "decisions", "match_embeddings", "assets"):
                 self.conn.execute(f"DELETE FROM {t}")
             self.conn.commit()
             self.conn.execute("VACUUM")
@@ -150,6 +158,10 @@ class DB:
             self.conn.execute(
                 """DELETE FROM decisions
                    WHERE event_id NOT IN (SELECT event_id FROM decisions ORDER BY at DESC LIMIT 2000)
+                     AND event_id NOT IN (SELECT id FROM events WHERE status='open')""")
+            self.conn.execute(
+                """DELETE FROM match_embeddings
+                   WHERE event_id NOT IN (SELECT event_id FROM match_embeddings ORDER BY at DESC LIMIT 1500)
                      AND event_id NOT IN (SELECT id FROM events WHERE status='open')""")
             self.conn.execute(
                 """DELETE FROM events WHERE status!='open'

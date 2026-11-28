@@ -283,6 +283,9 @@ class EspnProvider:
             "kickoff": kick.strftime("%Y-%m-%dT%H:%M:00Z"), "odds": odds,
             "extra": {"espn_id": e["id"], "date": e["date"][:10],
                       "home_id": hc["team"].get("id"), "away_id": ac["team"].get("id"),
+                      "home_logo": hc["team"].get("logo", ""), "away_logo": ac["team"].get("logo", ""),
+                      "venue_city": ((comp.get("venue") or {}).get("address") or {}).get("city", ""),
+                      "venue_country": ((comp.get("venue") or {}).get("address") or {}).get("country", ""),
                       "home_form": hc.get("form", ""), "away_form": ac.get("form", ""),
                       "home_rec": rec(hc), "away_rec": rec(ac), "open_1x2": open_1x2(comp)},
         }

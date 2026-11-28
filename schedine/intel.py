@@ -107,6 +107,13 @@ def _describe(n, ev, info, dossier=None, af_item=None):
     if dos.get("h2h"):
         h2 = dos["h2h"]
         lines.append(f"  H2H ({h2.get('n', 0)} gare): casa {h2.get('home_w', 0)}V {h2.get('draws', 0)}P {h2.get('away_w', 0)}S | recenti: {', '.join(h2.get('recent') or [])}")
+    if dos.get("weather"):
+        w = dos["weather"]
+        lines.append(f"  meteo stadio: {w.get('label', '')}, {w.get('temp_c', '?')}°C, pioggia {w.get('rain_mm', 0)}mm, vento {w.get('wind_kmh', 0)}km/h"
+                     + (" [AVVERSO]" if w.get("adverse") else ""))
+    if dos.get("similar_matches"):
+        sm = dos["similar_matches"]
+        lines.append(f"  precedenti simili ({sm.get('n', 0)} gare): {sm.get('home_w', 0)}V-{sm.get('draws', 0)}P-{sm.get('away_w', 0)}S, Over2.5 {sm.get('over25_pct', '?')}%, GG {sm.get('btts_pct', '?')}%")
     if dos.get("flags"):
         lines.append("  segnali automatici: " + ", ".join(dos["flags"]))
 
@@ -129,6 +136,8 @@ def _describe(n, ev, info, dossier=None, af_item=None):
 
     for t in (info.get("notizie_espn") or [])[:4] + (info.get("notizie") or [])[:10]:
         lines.append(f"  NEWS: {t}")
+    for u in (info.get("urls") or [])[:2]:
+        lines.append(f"  ARTICOLO_URL: {u}")
     for p in (info.get("social") or [])[:3]:
         lines.append(f"  SOCIAL: {p}")
     return "\n".join(lines)
@@ -227,12 +236,18 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, af_data=None)
     dossiers = dossiers or {}
     saved, model_used = 0, None
     for i in range(0, len(chosen), BATCH):
+        if i > 0:
+            time.sleep(4)
         batch = chosen[i:i + BATCH]
         text = "\n\n".join(
             _describe(n, ev, infos.get(ev["id"], {}), dossiers.get(ev["id"]), af_data.get(ev["id"]))
             for n, ev in enumerate(batch, 1)
         )
-        data, info = gemini_json(PROMPT.format(matches=text, calibration=cal_note), db, cfg, search=True, label="intel", budget_s=300)
+        has_urls = any((infos.get(ev["id"]) or {}).get("urls") for ev in batch)
+        data, info = gemini_json(
+            PROMPT.format(matches=text, calibration=cal_note),
+            db, cfg, search=True, label="intel", budget_s=300, role="intel", url_context=has_urls,
+        )
         if data is None:
             db.set_meta("intel_status", f"Analisi notizie non riuscita: {info[:300]}")
             continue

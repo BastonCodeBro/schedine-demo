@@ -221,6 +221,13 @@ def _build_blind_input(ev, dos, intel_item):
     if dos.get("flags"):
         lines.append("AUTOMATIC_FLAGS: " + ", ".join(dos["flags"]))
 
+    if dos.get("weather"):
+        w = dos["weather"]
+        lines.append(
+            f"WEATHER: {w.get('label', '')}, temp={w.get('temp_c', '?')}C, "
+            f"rain={w.get('rain_mm', 0)}mm, wind={w.get('wind_kmh', 0)}km/h, adverse={bool(w.get('adverse'))}"
+        )
+
     if dos.get("lineups"):
         fm = dos["lineups"]
         for side, lbl in (("home", "HOME_LINEUP"), ("away", "AWAY_LINEUP")):

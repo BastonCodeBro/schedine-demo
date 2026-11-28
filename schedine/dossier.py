@@ -256,7 +256,8 @@ def load_dossiers(db, event_ids=None):
     return {r["event_id"]: json.loads(r["data"]) for r in rows}
 
 
-def build_dossiers(db, events, ratings=None, cfg=None, summaries=None, af_data=None, horizon_h=72):
+def build_dossiers(db, events, ratings=None, cfg=None, summaries=None, af_data=None, horizon_h=72,
+                   weather_map=None, similar_map=None):
     """Costruisce e aggiorna i Dossier Partita per le gare imminenti e salva in SQLite."""
     idx = TeamHistoryIndex(db)
     existing = load_dossiers(db, [e["id"] for e in events])
@@ -264,6 +265,8 @@ def build_dossiers(db, events, ratings=None, cfg=None, summaries=None, af_data=N
     cutoff = (now + timedelta(hours=horizon_h)).strftime("%Y-%m-%dT%H:%M")
     summaries = summaries or {}
     af_data = af_data or {}
+    weather_map = weather_map or {}
+    similar_map = similar_map or {}
 
     out = {}
     to_save = []
@@ -338,6 +341,8 @@ def build_dossiers(db, events, ratings=None, cfg=None, summaries=None, af_data=N
             "market_ou25": mkt_ou25,
             "move_1x2": _market_move(ev),
             "flags": flags,
+            "weather": weather_map.get(eid) or prev.get("weather"),
+            "similar_matches": similar_map.get(eid) or prev.get("similar_matches"),
         }
         out[eid] = dos
         to_save.append((eid, now_ts, json.dumps(dos, ensure_ascii=False, separators=(",", ":"))))

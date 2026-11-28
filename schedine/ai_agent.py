@@ -1,13 +1,12 @@
-"""Intelligenza artificiale: Google Gemini (piano gratuito).
+"""Intelligenza artificiale: Google Gemini (piano gratuito) + fallback opzionale Groq/OpenRouter.
 
 Chiave gratuita: https://aistudio.google.com/apikey -> variabile d'ambiente GEMINI_API_KEY
 (su GitHub: Settings > Secrets > Actions > GEMINI_API_KEY).
 
-gemini_json() sceglie da solo il modello: prova prima la generazione piu' recente (Gemini 4),
-salta per 24 ore i modelli senza quota gratuita (errore 429) e riprova quelli sovraccarichi (503).
-Viene usata da:
-  - intel.py: analisi di notizie e social delle partite (per tutti i portafogli)
-  - Sofia (ask_gemini): compone le schedine
+gemini_json() sceglie da solo il modello in base al ruolo:
+  - sofia: preferisce Gemini 4 Hydrogen (v1/interactions, thinking_level=medium)
+  - intel / podcast: preferisce Gemini 3.8 Flash / 3.5 Flash-Lite / Gemma 4 (thinking_level=low)
+Gestisce 429 RPM con attesa breve (non ban 24h) e banna 18h solo per limiti giornalieri RPD/limit:0.
 """
 import json
 import os
@@ -16,14 +15,56 @@ import time
 import urllib.error
 import urllib.request
 
-API = "https://generativelanguage.googleapis.com/v1beta"
+API_V1 = "https://generativelanguage.googleapis.com/v1"
+API_BETA = "https://generativelanguage.googleapis.com/v1beta"
 CALL_EVERY = 2 * 3600
 
+PAID_ONLY_MODELS = {
+    "gemini-4-carbon",
+    "gemini-4-argon",
+    "gemini-4-neon",
+    "gemini-3-pro-image",
+    "gemini-nano-banana-2.1",
+    "gemini-omni-1.2-flash",
+    "gemini-omni-1.1-flash",
+}
 
-def _post(url, key, body):
-    req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST",
-                                 headers={"Content-Type": "application/json", "x-goog-api-key": key})
-    with urllib.request.urlopen(req, timeout=150) as r:
+ROLE_PRIORITY = {
+    "sofia": [
+        "gemini-4-hydrogen",
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+        "gemini-3.5-flash-lite",
+        "gemma-4-31b-it",
+        "gemma-4-26b-a4b-it",
+    ],
+    "intel": [
+        "gemini-3.8-flash",
+        "gemini-3.5-flash-lite",
+        "gemma-4-31b-it",
+        "gemma-4-26b-a4b-it",
+        "gemini-3.6-flash",
+        "gemini-4-hydrogen",
+    ],
+    "podcast": [
+        "gemini-3.8-flash",
+        "gemini-3.5-flash-lite",
+        "gemma-4-31b-it",
+        "gemma-4-26b-a4b-it",
+        "gemini-3.6-flash",
+        "gemini-4-hydrogen",
+    ],
+}
+
+
+def _post(url, headers, body, timeout=150):
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json", **headers},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8"))
 
 
@@ -33,28 +74,57 @@ def _version(name):
     return (int(m.group(1)), int(m.group(2) or 0)) if m else (0, 0)
 
 
-def _candidate_models(key, wanted, last_ok, hinted=()):
-    req = urllib.request.Request(f"{API}/models?pageSize=200", headers={"x-goog-api-key": key})
+def _candidate_models(key, wanted, last_ok, hinted=(), role="sofia"):
+    req = urllib.request.Request(f"{API_BETA}/models?pageSize=200", headers={"x-goog-api-key": key})
     with urllib.request.urlopen(req, timeout=30) as r:
         models = json.loads(r.read().decode("utf-8")).get("models", [])
-    names = [m["name"].split("/")[-1] for m in models
-             if "generateContent" in m.get("supportedGenerationMethods", [])]
-    bad = ("image", "tts", "live", "audio", "embedding", "computer", "robotics", "thinking", "omni",
-           "transcribe", "customtools", "banana", "nano")
-    ok = [n for n in names if not any(b in n for b in bad)]
+    names = [
+        m["name"].split("/")[-1]
+        for m in models
+        if "generateContent" in m.get("supportedGenerationMethods", [])
+    ]
+    bad = (
+        "image", "tts", "live", "audio", "embedding", "computer", "robotics",
+        "thinking", "omni", "transcribe", "customtools", "banana", "nano", "decision",
+    )
+    ok = [
+        n for n in names
+        if not any(b in n for b in bad) and (n not in PAID_ONLY_MODELS or n == wanted)
+    ]
     tier = lambda n: 1 if "-pro" in n else 0
-    core = sorted([n for n in ok if re.fullmatch(r"gemini-\d+(\.\d+)?-[a-z]+(-preview.*|-\d+|-latest)?", n)
-                   and "lite" not in n],
-                  key=lambda n: (_version(n), tier(n), "preview" not in n), reverse=True)
-    lite = sorted([n for n in ok if "flash-lite" in n and n.startswith("gemini-")],
-                  key=lambda n: (_version(n), "preview" not in n), reverse=True)
+    core = sorted(
+        [
+            n for n in ok
+            if re.fullmatch(r"gemini-\d+(?:\.\d+)?-[a-z]+(-preview.*|-\d+|-latest)?", n)
+            and "lite" not in n
+        ],
+        key=lambda n: (_version(n), tier(n), "preview" not in n),
+        reverse=True,
+    )
+    lite = sorted(
+        [n for n in ok if "flash-lite" in n and n.startswith("gemini-")],
+        key=lambda n: (_version(n), "preview" not in n),
+        reverse=True,
+    )
     gemma = sorted([n for n in ok if n.startswith("gemma") and "it" in n], reverse=True)
-    order = [wanted, *hinted] + core + [last_ok] + lite + gemma[:2]
+
+    prio = ROLE_PRIORITY.get(role, ROLE_PRIORITY["sofia"])
+    # Per intel/podcast non rimettiamo last_ok davanti se era un modello inferiore o legacy, ma rispettiamo il ruolo
+    order = [wanted, *hinted, *prio]
+    if role == "sofia" and last_ok and last_ok not in PAID_ONLY_MODELS:
+        order.append(last_ok)
+    order.extend(core + lite + gemma[:3])
+
     seen, out = set(), []
     for n in order:
-        if n and n in names and n not in seen:
-            seen.add(n)
-            out.append(n)
+        if not n or n in seen:
+            continue
+        if n not in names:
+            continue
+        if n in PAID_ONLY_MODELS and n != wanted:
+            continue
+        seen.add(n)
+        out.append(n)
     return out
 
 
@@ -62,44 +132,174 @@ def gemini_key(ctx=None):
     return os.environ.get("GEMINI_API_KEY") or ((ctx or {}).get("cfg") or {}).get("gemini_api_key", "")
 
 
-def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420):
+def _extract_interaction_text(resp):
+    chunks = []
+    for step in resp.get("steps") or []:
+        if step.get("type") == "model_output":
+            for blk in step.get("content") or []:
+                if blk.get("type") == "text" and blk.get("text"):
+                    chunks.append(blk["text"])
+    if chunks:
+        return "".join(chunks)
+    if resp.get("output_text"):
+        return str(resp["output_text"])
+    return ""
+
+
+def _parse_json_text(text):
+    clean = re.sub(r"```(?:json)?\s*|\s*```", "", text or "").strip()
+    lo, hi = clean.find("{"), clean.rfind("}") + 1
+    if lo < 0 or hi <= lo:
+        raise ValueError("JSON non trovato nella risposta")
+    return json.loads(clean[lo:hi])
+
+
+def _is_daily_or_unsupported_429(detail):
+    low = (detail or "").lower()
+    markers = ("perday", "per_day", "rpd", "limit: 0", "limit\": 0", "limit': 0",
+               "generaterequestsperday", "free_tier", "not available on the free")
+    return any(m in low for m in markers)
+
+
+def _retry_delay_seconds(detail):
+    m = re.search(r"retry(?:\s+in|\s*delay\"?\s*:\s*\"?)?\s*(\d+(?:\.\d+)?)\s*s", detail or "", re.I)
+    if m:
+        return max(5, min(45, int(float(m.group(1))) + 1))
+    return 35
+
+
+def _call_gemini_model(key, model, prompt, use_search=False, use_url_context=False, thinking_level="medium"):
+    """Chiama v1/interactions per Gemini 4 / 3.8 (fallback a v1beta generateContent)."""
+    headers = {"x-goog-api-key": key}
+    use_interactions = model.startswith("gemini-4-") or model.startswith("gemini-3.8-")
+    if use_interactions:
+        body = {
+            "model": model,
+            "input": prompt,
+            "store": False,
+            "generation_config": {"thinking_level": thinking_level},
+        }
+        tools = []
+        if use_url_context:
+            tools.append({"type": "url_context"})
+        if use_search:
+            tools.append({"type": "google_search"})
+        if tools:
+            body["tools"] = tools
+        try:
+            resp = _post(f"{API_V1}/interactions", headers, body)
+            txt = _extract_interaction_text(resp)
+            if txt:
+                return _parse_json_text(txt)
+        except urllib.error.HTTPError as e:
+            if e.code not in (400, 404):
+                raise
+            # Se interactions non accetta qualcosa (es. schema/tool), prova generateContent sotto
+
+    gen = {} if model.startswith("gemini-4-") else {"temperature": 0.3}
+    tools_beta = []
+    if use_url_context and not model.startswith("gemma"):
+        tools_beta.append({"url_context": {}})
+    if use_search and not model.startswith("gemma"):
+        tools_beta.append({"google_search": {}})
+    if not tools_beta and not model.startswith("gemma"):
+        gen["responseMimeType"] = "application/json"
+    body = {"contents": [{"parts": [{"text": prompt}]}]}
+    if gen:
+        body["generationConfig"] = gen
+    if tools_beta:
+        body["tools"] = tools_beta
+    resp = _post(f"{API_BETA}/models/{model}:generateContent", headers, body)
+    parts = resp["candidates"][0]["content"]["parts"]
+    text = "".join(p.get("text", "") for p in parts if not p.get("thought")) or "".join(p.get("text", "") for p in parts)
+    return _parse_json_text(text)
+
+
+def _fallback_openai_compat(prompt):
+    """Fallback gratuito opzionale via Groq o OpenRouter (:free) se Gemini e' tutto saturo."""
+    providers = [
+        (
+            "groq",
+            os.environ.get("GROQ_API_KEY", ""),
+            "https://api.groq.com/openai/v1/chat/completions",
+            "llama-3.3-70b-versatile",
+        ),
+        (
+            "openrouter",
+            os.environ.get("OPENROUTER_API_KEY", ""),
+            "https://openrouter.ai/api/v1/chat/completions",
+            "meta-llama/llama-3.3-70b-instruct:free",
+        ),
+    ]
+    for pname, pkey, url, model in providers:
+        if not pkey:
+            continue
+        try:
+            resp = _post(
+                url,
+                {"Authorization": f"Bearer {pkey}"},
+                {
+                    "model": model,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.2,
+                    "response_format": {"type": "json_object"},
+                },
+                timeout=90,
+            )
+            txt = resp["choices"][0]["message"]["content"]
+            return _parse_json_text(txt), f"{pname}:{model}"
+        except Exception as e:
+            print(f"[fallback:{pname}] scartato: {type(e).__name__}: {e}")
+    return None, None
+
+
+def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, role="sofia", url_context=False):
     """Chiede a Gemini una risposta JSON. Restituisce (dati, modello) oppure (None, errori)."""
     key = os.environ.get("GEMINI_API_KEY") or (cfg or {}).get("gemini_api_key", "")
     if not key:
+        fb_data, fb_model = _fallback_openai_compat(prompt)
+        if fb_data is not None:
+            return fb_data, fb_model
         return None, "chiave GEMINI_API_KEY mancante"
+
     errors = []
     try:
-        models = _candidate_models(key, (cfg or {}).get("gemini_model", ""), db.get_meta("ai_model"))
+        models = _candidate_models(key, (cfg or {}).get("gemini_model", ""), db.get_meta("ai_model"), role=role)
     except Exception as e:
+        fb_data, fb_model = _fallback_openai_compat(prompt)
+        if fb_data is not None:
+            return fb_data, fb_model
         return None, f"elenco modelli non disponibile: {type(e).__name__}: {e}"
+
     blocked = {m: t for m, t in (db.get_meta("ai_blocked") or {}).items() if t > time.time()}
     models = [m for m in models if m not in blocked]
-    tried, started, data, model = [], time.time(), None, None
+
+    paid_search = bool((cfg or {}).get("gemini_paid_search") or os.environ.get("GEMINI_PAID_SEARCH", "").lower() == "true")
     raw_sb = db.get_meta("ai_search_blocked", {})
-    if isinstance(raw_sb, (int, float)):
-        search_blocked = {}
-    else:
-        search_blocked = {m: t for m, t in (raw_sb or {}).items() if t > time.time()}
-    use_search = False
+    search_blocked = {} if isinstance(raw_sb, (int, float)) else {m: t for m, t in (raw_sb or {}).items() if t > time.time()}
+
+    thinking_level = "low" if role in ("intel", "podcast") else "medium"
+    tried, started, data, model = [], time.time(), None, None
+    used_search, used_url = False, False
+
     while models and len(tried) < 8 and time.time() - started < budget_s:
         model = next((m for m in models if m not in tried), None)
         if model is None:
             break
         tried.append(model)
-        use_search = bool(search and time.time() >= search_blocked.get(model, 0))
+        use_search = bool(search and paid_search and not model.startswith("gemma") and time.time() >= search_blocked.get(model, 0))
+        use_url = bool(url_context and not model.startswith("gemma"))
+        rpm_retried = False
+
         for attempt in range(4):
-            gen = {"temperature": 0.3}
-            body = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": gen}
-            if use_search and not model.startswith("gemma"):
-                body["tools"] = [{"google_search": {}}]       # ricerca Google in tempo reale
-            elif not model.startswith("gemma"):
-                gen["responseMimeType"] = "application/json"
             try:
-                resp = _post(f"{API}/models/{model}:generateContent", key, body)
-                parts = resp["candidates"][0]["content"]["parts"]
-                text = "".join(p.get("text", "") for p in parts if not p.get("thought")) or "".join(p.get("text", "") for p in parts)
-                text = re.sub(r"```(?:json)?\s*|\s*```", "", text).strip()
-                data = json.loads(text[text.find("{"): text.rfind("}") + 1])
+                data = _call_gemini_model(
+                    key, model, prompt,
+                    use_search=use_search,
+                    use_url_context=use_url,
+                    thinking_level=thinking_level,
+                )
+                used_search, used_url = use_search, use_url
                 break
             except urllib.error.HTTPError as e:
                 detail = e.read().decode("utf-8", "replace")
@@ -107,38 +307,65 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420):
                     detail = json.loads(detail)["error"]["message"]
                 except Exception:
                     pass
-                errors.append(f"{model}{' +ricerca' if use_search else ''}: HTTP {e.code} {detail[:140]}")
+                errors.append(
+                    f"{model}{' +url' if use_url else ''}{' +ricerca' if use_search else ''}: HTTP {e.code} {detail[:140]}"
+                )
                 hint = re.search(r"use models/([\w.-]+)", detail)
-                if hint and hint.group(1) not in tried and hint.group(1) not in models:
+                if hint and hint.group(1) not in tried and hint.group(1) not in models and hint.group(1) not in PAID_ONLY_MODELS:
                     models.insert(models.index(model) + 1, hint.group(1))
-                if use_search and e.code in (400, 429):   # ricerca non disponibile su questo modello: bloccala solo su di lui per 6h
+                if use_url and e.code == 400:
+                    use_url = False
+                    continue
+                if use_search and e.code in (400, 429):
                     use_search = False
                     search_blocked[model] = time.time() + 6 * 3600
                     db.set_meta("ai_search_blocked", search_blocked)
                     continue
                 if e.code == 429:
-                    blocked[model] = time.time() + 24 * 3600
+                    if _is_daily_or_unsupported_429(detail):
+                        blocked[model] = time.time() + 18 * 3600
+                        break
+                    if not rpm_retried and time.time() - started < budget_s - 45:
+                        rpm_retried = True
+                        wait_s = _retry_delay_seconds(detail)
+                        print(f"[{label}] {model} 429 RPM: attendo {wait_s}s...")
+                        time.sleep(wait_s)
+                        continue
+                    blocked[model] = time.time() + 180  # cooldown breve 3 minuti, non 24h
+                    break
                 if e.code in (500, 503) and attempt < 3:
-                    time.sleep(20 * (attempt + 1))
+                    time.sleep(15 * (attempt + 1))
                     continue
                 break
             except Exception as e:
                 errors.append(f"{model}: {type(e).__name__}: {e}")
+                if use_url:
+                    use_url = False
+                    continue
                 if use_search:
                     use_search = False
                     continue
                 break
         if data is not None:
             break
+
     db.set_meta("ai_blocked", blocked)
     db.set_meta("ai_search_blocked", search_blocked)
     for e in errors:
         print(f"[{label}] scartato:", e[:200])
-    used = (model + (" + ricerca Google" if use_search else "")) if data is not None else "nessuno"
-    print(f"[{label}] modello usato:", used)
+
     if data is None:
+        fb_data, fb_model = _fallback_openai_compat(prompt)
+        if fb_data is not None:
+            print(f"[{label}] fallback usato:", fb_model)
+            return fb_data, fb_model
+        print(f"[{label}] modello usato: nessuno")
         return None, " | ".join(errors)[:900] or "nessun modello disponibile"
-    db.set_meta("ai_model", model)
+
+    used = model + (" + url" if used_url else "") + (" + ricerca Google" if used_search else "")
+    print(f"[{label}] modello usato:", used)
+    if role == "sofia":
+        db.set_meta("ai_model", model)
     return data, used
 
 
@@ -196,6 +423,12 @@ def _menu(cands, used, ctx, max_events=28):
         if dos.get("h2h"):
             h2 = dos["h2h"]
             lines.append(f"  H2H: {', '.join(h2.get('recent') or [])} (media gol {h2.get('avg_goals', '?')})")
+        if dos.get("weather") and dos["weather"].get("adverse"):
+            w = dos["weather"]
+            lines.append(f"  meteo avverso: {w.get('label', '')} ({w.get('temp_c', '?')}°C, pioggia {w.get('rain_mm', 0)}mm, vento {w.get('wind_kmh', 0)}km/h)")
+        if dos.get("similar_matches"):
+            sm = dos["similar_matches"]
+            lines.append(f"  precedenti simili ({sm.get('n', 0)}): {sm.get('home_w', 0)}V-{sm.get('draws', 0)}P-{sm.get('away_w', 0)}S, O2.5 {sm.get('over25_pct', '?')}%, GG {sm.get('btts_pct', '?')}%")
         if dos.get("flags"):
             lines.append("  segnali: " + ", ".join(dos["flags"]))
         if it:
@@ -275,7 +508,7 @@ def ask_gemini(cands, bankroll, used, ctx):
         return []
     left = min(ctx["left"], 3)
     prompt = PROMPT.format(bankroll=bankroll, left=left, menu=menu, history=_track_record(db))
-    data, info = gemini_json(prompt, db, ctx.get("cfg"), search=True, label="sofia")
+    data, info = gemini_json(prompt, db, ctx.get("cfg"), search=True, label="sofia", role="sofia")
     if data is None:
         db.set_meta("ai_status", "Errore Gemini (riprovo al prossimo giro). " + info)
         db.set_meta("ai_next_call", time.time() + 50 * 60)

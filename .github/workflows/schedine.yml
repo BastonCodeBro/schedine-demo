@@ -12,6 +12,10 @@ on:
         description: "Interpella subito Sofia e Davide (ignora l'attesa oraria)"
         type: boolean
         default: false
+      forza_podcast:
+        description: "Rigenera subito l'episodio audio Il Bar dello Spogliatoio"
+        type: boolean
+        default: false
       azzera_schedine:
         description: "Azzera solo le schedine e riparte da 1000 EUR (conserva risultati storici, notizie e cache)"
         type: boolean
@@ -54,7 +58,12 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           API_FOOTBALL_KEY: ${{ secrets.API_FOOTBALL_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           AI_FORCE: ${{ inputs.forza_ia }}
+          PODCAST_FORCE: ${{ inputs.forza_podcast }}
           RESET_BETS: ${{ inputs.azzera_schedine }}
         run: python3 cloud_run.py --db state/schedine.db --site site
 

@@ -109,7 +109,13 @@ def _parse_rss_items(xml, limit=12, with_desc=True):
                 if desc and len(desc) > 25 and desc[:40].lower() != title[:40].lower():
                     snippet = desc[:150]
         line = title + (f" — {snippet}" if snippet else "") + (f" ({when})" if when else "")
-        out.append((title, line))
+        link = ""
+        l_m = re.search(r"<link>(.*?)</link>", item, re.S)
+        if l_m:
+            raw_link = html.unescape(re.sub(r"<!\[CDATA\[(.*?)\]\]>", r"\1", l_m.group(1), flags=re.S)).strip()
+            if raw_link.startswith("http") and "news.google.com" not in raw_link:
+                link = raw_link
+        out.append((title, line, link))
     return out
 
 
@@ -121,7 +127,7 @@ def google_news(query, lang="en", gl=None, ceid=None, days=3, limit=8):
         xml = _get(f"https://news.google.com/rss/search?q={q}&hl={lang}&gl={gl}&ceid={ceid}", timeout=15)
     except Exception:
         return []
-    return [line for _, line in _parse_rss_items(xml, limit=limit, with_desc=True)]
+    return [line for _, line, _ in _parse_rss_items(xml, limit=limit, with_desc=True)]
 
 
 def _load_sports_feeds():
@@ -132,8 +138,8 @@ def _load_sports_feeds():
     for src, url in SPORTS_RSS:
         try:
             xml = _get(url, timeout=8)
-            for title, line in _parse_rss_items(xml, limit=30, with_desc=True):
-                items.append((f"[{src}] {line}", f"{title} {line}".lower()))
+            for title, line, link in _parse_rss_items(xml, limit=30, with_desc=True):
+                items.append((f"[{src}] {line}", f"{title} {line}".lower(), link))
         except Exception:
             continue
     _FEED_CACHE["t"] = now
@@ -150,16 +156,18 @@ def _team_tokens(name):
 def sports_rss_news(home, away, limit=5):
     items = _load_sports_feeds()
     if not items:
-        return []
+        return [], []
     ht = _team_tokens(home)
     at = _team_tokens(away)
-    hits = []
-    for line, low in items:
+    hits, urls = [], []
+    for line, low, link in items:
         if any(t in low for t in ht) or any(t in low for t in at):
             hits.append(line)
+            if link and link not in urls:
+                urls.append(link)
             if len(hits) >= limit:
                 break
-    return hits
+    return hits, urls
 
 
 def bluesky(query, limit=4):
@@ -245,13 +253,17 @@ def espn_summary(espn_id, home="", away=""):
             break
 
     # Articoli ESPN con descrizione (molto piu' informativi del solo titolo)
-    arts = []
+    arts, art_urls = [], []
     for a in ((d.get("news") or {}).get("articles") or [])[:5]:
         hl = (a.get("headline") or "").strip()
         desc = (a.get("description") or "").strip()
+        href = ((a.get("links") or {}).get("web") or {}).get("href") or ""
+        if href.startswith("http") and href not in art_urls:
+            art_urls.append(href)
         if hl:
             arts.append(f"{hl} — {desc[:180]}" if desc and desc[:35].lower() != hl[:35].lower() else hl)
     out["notizie"] = arts
+    out["urls"] = art_urls
 
     # Formazioni ufficiali se gia' pubblicate (~60 min prima)
     rosters = d.get("rosters") or []
@@ -286,7 +298,7 @@ def gather(event):
     if base_lang != "en" and len(news_list) < 6:
         news_list += google_news(f"{home} {away} (injury OR lineup)", "en", "US", "US:en", days=3, limit=5)
 
-    rss_hits = sports_rss_news(home, away, limit=4)
+    rss_hits, rss_urls = sports_rss_news(home, away, limit=4)
     news_list = list(dict.fromkeys(rss_hits + news_list))
 
     time.sleep(0.25)
@@ -294,8 +306,10 @@ def gather(event):
     summ = espn_summary((event.get("extra") or {}).get("espn_id", ""), home=home, away=away)
     table = summ.get("classifica", [])
     pos = [r for r in table if home.lower() in r.lower() or away.lower() in r.lower()]
+    urls = list(dict.fromkeys((summ.get("urls") or []) + rss_urls))[:3]
     return {
         "notizie": news_list[:14],
+        "urls": urls,
         "social": posts,
         "ultime5": summ.get("ultime5", {}),
         "classifica": pos or [],

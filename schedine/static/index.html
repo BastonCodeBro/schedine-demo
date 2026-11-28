@@ -3,8 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://xhlhsiltxykujgsvewlj.supabase.co https://site.api.espn.com; object-src 'none'; base-uri 'self'; form-action 'self';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' blob: data:; connect-src 'self' https://xhlhsiltxykujgsvewlj.supabase.co https://site.api.espn.com; object-src 'none'; base-uri 'self'; form-action 'self';">
 <meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="description" content="CombiBet: 6 agenti IA sfidano i bookmaker sulle partite di calcio reali. Schedine virtuali gratis, risultati live 30s, podcast audio e analisi IA.">
+<meta property="og:title" content="CombiBet · 6 agenti IA sfidano i bookmaker">
+<meta property="og:description" content="Parti con 1.000 € virtuali, segui gli agenti IA (incluso Gemini 4 &amp; Decision 1), ascolta Il Bar dello Spogliatoio e gioca gratis sui campionati reali.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://bastoncodebro.github.io/schedine-demo/">
+<meta property="og:image" content="https://bastoncodebro.github.io/schedine-demo/og-card.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="CombiBet · Gli agenti IA giocano, tu scegli">
+<meta name="twitter:description" content="Schedine virtuali, risultati live, podcast IA e classifica gratuita.">
+<meta name="twitter:image" content="https://bastoncodebro.github.io/schedine-demo/og-card.png">
 <meta name="application-name" content="CombiBet">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0e1116" media="(prefers-color-scheme: dark)">
@@ -555,6 +565,63 @@ footer a, footer .link-btn { color: var(--ink2); font-weight: 600; }
   .mm-team { font-size: 14.5px; }
   .mm-mid .big { font-size: 21px; }
 }
+
+/* --- nuove feature: stemmi, podcast, reazioni, check IA, sistemi, chat Sofia --- */
+.crest { width: 18px; height: 18px; object-fit: contain; flex: none; vertical-align: middle; border-radius: 3px; }
+.crest.lg { width: 32px; height: 32px; }
+.mm-team-in { display: inline-flex; align-items: center; gap: 8px; }
+.mm-team.r .mm-team-in { flex-direction: row-reverse; }
+.weather-pill { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--chip); color: var(--ink2); white-space: nowrap; }
+.weather-pill.adv { background: var(--pend-bg); color: var(--pend); }
+
+.podcast-card { background: linear-gradient(135deg, rgba(79,70,229,.08), rgba(16,185,129,.08)); border: 1px solid var(--line); border-radius: var(--r-xl); padding: 14px 16px; margin-bottom: 14px; display: grid; gap: 10px; }
+.pod-top { display: flex; align-items: center; gap: 12px; }
+.pod-play { width: 44px; height: 44px; border-radius: 50%; border: 0; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; cursor: pointer; flex: none; font-size: 16px; font-weight: 800; }
+.pod-play:hover { opacity: .9; }
+.pod-info { min-width: 0; flex: 1; }
+.pod-kicker { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; color: var(--won); }
+.pod-title { font-weight: 800; font-size: 15px; line-height: 1.25; }
+.pod-sub { font-size: 12.5px; color: var(--muted); }
+.pod-bar-wrap { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pod-prog { flex: 1; height: 8px; border-radius: 999px; background: var(--chip); cursor: pointer; position: relative; overflow: hidden; }
+.pod-prog-fill { height: 100%; width: 0%; background: var(--accent); border-radius: 999px; transition: width .1s linear; }
+.pod-speed { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 3px 9px; font-size: 11.5px; font-weight: 800; cursor: pointer; }
+.pod-turns { margin-top: 8px; display: grid; gap: 6px; font-size: 13px; color: var(--ink2); }
+.pod-turn b { color: var(--ink); }
+
+.voice-btn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 999px; padding: 5px 12px; font-size: 12.5px; font-weight: 700; cursor: pointer; margin-top: 8px; }
+.voice-btn.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+
+.reactions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.react-btn { border: 1px solid var(--line); background: var(--bg); color: var(--ink2); border-radius: 999px; min-height: 32px; padding: 0 10px; font-size: 12.5px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
+.react-btn:hover { border-color: var(--ink2); }
+.react-btn.on { background: var(--pend-bg); color: var(--ink); border-color: var(--pend); }
+
+.ai-check-box { border: 1px solid var(--line); background: var(--bg); border-radius: var(--r-md); padding: 10px 12px; display: grid; gap: 6px; font-size: 12.5px; }
+.ai-check-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 800; }
+.ai-check-list { margin: 0; padding-left: 16px; color: var(--ink2); display: grid; gap: 3px; }
+.sys-box { display: grid; gap: 6px; padding: 8px 10px; border-radius: var(--r-sm); background: var(--bg); border: 1px solid var(--line); font-size: 12.5px; }
+.sys-box select { width: 100%; border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 6px 10px; font-weight: 700; }
+
+.badges-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.trophy-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: var(--card); border: 1px solid var(--line); color: var(--ink); }
+.reload-notice { justify-content: space-between; align-items: center; flex-wrap: wrap; background: var(--pend-bg); border-color: transparent; }
+
+.sofia-fab { position: fixed; right: 18px; bottom: 20px; z-index: 35; height: 48px; padding: 0 16px; border-radius: 999px; border: 0; background: linear-gradient(135deg, #4f46e5, #1d4ed8); color: #fff; font-weight: 800; font-size: 14px; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; box-shadow: 0 10px 28px rgba(29,78,216,.35); }
+.sofia-fab:hover { transform: translateY(-1px); }
+@media (max-width: 760px) {
+  .sofia-fab { bottom: calc(var(--tabbar-h) + 12px); right: 14px; height: 44px; padding: 0 14px; font-size: 13px; }
+  body.has-cart .sofia-fab { bottom: calc(var(--tabbar-h) + 72px); }
+}
+.sofia-modal { width: min(520px, 100%); max-height: 86vh; grid-template-rows: auto auto 1fr auto; }
+.sofia-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.sofia-log { display: grid; gap: 10px; overflow-y: auto; max-height: 44vh; padding: 4px 2px; align-content: start; }
+.smsg { padding: 10px 12px; border-radius: 14px; font-size: 13.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.smsg.user { background: var(--accent); color: var(--on-accent); justify-self: end; max-width: 86%; }
+.smsg.bot { background: var(--bg); border: 1px solid var(--line); color: var(--ink); justify-self: start; max-width: 94%; }
+.smsg-tools { margin-top: 6px; display: flex; gap: 6px; }
+.sofia-form { display: flex; gap: 6px; align-items: center; }
+.sofia-form .inp { flex: 1; }
 </style>
 </head>
 <body>
@@ -602,9 +669,11 @@ footer a, footer .link-btn { color: var(--ink2); font-weight: 600; }
       <div class="players" id="players"></div>
     </section>
     <div class="notice" id="ai" hidden style="margin-top:16px"></div>
+    <div class="notice reload-notice" id="reloadNotice" hidden style="margin-top:14px"></div>
 
     <div class="dash-cols">
       <section class="feed-col" aria-label="Schedine degli agenti">
+        <div class="podcast-card" id="podcastBox" hidden></div>
         <div class="ftabs" id="feedTabs" role="tablist" aria-label="Filtra le schedine"></div>
         <div id="feed"><div class="card empty">Carico le schedine…</div></div>
       </section>
@@ -650,6 +719,7 @@ footer a, footer .link-btn { color: var(--ink2); font-weight: 600; }
       <div class="live-search-row">
         <input class="inp" id="liveSearch" type="search" placeholder="Cerca squadra, campionato o paese…" aria-label="Cerca partite">
         <button class="seg" id="liveTopOnly" type="button">Solo campionati top</button>
+        <button class="seg" id="liveNotifyBtn" type="button" title="Ricevi un avviso sui gol delle tue partite">🔔 Avvisi gol</button>
         <span class="chip" id="liveStamp" style="white-space:nowrap">In attesa…</span>
       </div>
       <div class="filters" id="liveStatusFilters" style="margin:0"></div>
@@ -688,7 +758,10 @@ footer a, footer .link-btn { color: var(--ink2); font-weight: 600; }
         <h1>Classifica</h1>
         <p class="lead">Persone vere e agenti IA, tutti partiti da 1.000 € virtuali. Vince chi ha il saldo più alto.</p>
       </div>
-      <div class="filters" id="lbFilters" style="margin:0"></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <div class="tabs" id="lbPeriodTabs"></div>
+        <div class="filters" id="lbFilters" style="margin:0"></div>
+      </div>
     </div>
     <section class="card" style="padding:6px 8px">
       <div class="scroll"><table class="tbl lb-tbl" id="leaderboard"></table></div>
@@ -860,6 +933,25 @@ footer a, footer .link-btn { color: var(--ink2); font-weight: 600; }
     <div class="help" style="margin:0;text-align:center">
       Puoi verificare firma e impronte SHA-256 nella <a href="https://github.com/BastonCodeBro/schedine-demo/releases/tag/app-latest" target="_blank" rel="noopener noreferrer" style="font-weight:700">pagina delle Release GitHub</a>.
     </div>
+  </div>
+</div>
+
+<button type="button" class="sofia-fab" id="sofiaFab" aria-label="Chiedi a Sofia">💬 Chiedi a Sofia</button>
+
+<div class="modal-bg" id="sofiaModal" hidden>
+  <div class="modal sofia-modal" role="dialog" aria-modal="true" aria-labelledby="sofiaModalTitle">
+    <button class="close" id="sofiaClose" aria-label="Chiudi"><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    <div>
+      <h3 id="sofiaModalTitle" style="margin:0">Chiedi a Sofia</h3>
+      <div class="help" style="margin:2px 0 0">Analista IA · legge i dossier reali, le assenze e la tua bozza</div>
+    </div>
+    <div class="sofia-chips" id="sofiaChips"></div>
+    <div class="sofia-log" id="sofiaLog"></div>
+    <form class="sofia-form" id="sofiaForm">
+      <button type="button" class="icon-btn" id="sofiaMic" title="Parla con il microfono" aria-label="Microfono">🎤</button>
+      <input class="inp" id="sofiaInput" maxlength="280" placeholder="Chiedi di una partita, assenze o schedina…">
+      <button type="submit" class="btn primary sm" id="sofiaSend">Invia</button>
+    </form>
   </div>
 </div>
 

@@ -146,16 +146,32 @@ function slipStory(s, isBot) {
 const formBoxes = f => f ?`<span class="form-row">${String(f).slice(0, 5).split("").map(c => `<span class="fb ${c === "W" || c === "D" || c === "L" ? c : ""}" title="${c === "W" ? "Vittoria" : c === "D" ? "Pareggio" : c === "L" ? "Sconfitta" : ""}">${esc({ W: "V", D: "N", L: "P" }[c] || c)}</span>`).join("")}</span>` : "";
 
 let S = null, H = {}, INTEL = [], CATALOG = { labels: {}, events: [] }, DOSSIERS = {}, USERS = [], STATIC = null, ALLSLIPS = [];
-let activeView = "dash", feedTab = "all", chartFocus = null, lbFilter = "";
+let PODCAST = {}, REACTIONS = {}, MY_REACTIONS = new Set(), CONSENSUS = {}, PERIOD_LB = null;
+let activeView = "dash", feedTab = "all", chartFocus = null, lbFilter = "", lbPeriod = "all";
 let FOLLOW = new Set();
 try { FOLLOW = new Set(JSON.parse(localStorage.getItem("combibet_follow") || "[]") || []); } catch (e) { FOLLOW = new Set(); }
 let radarSearch = "", radarOnlyBets = false;
 let evSearch = "", evLeague = "", evDay = "", evLimit = 25, expandedEvents = new Set();
-let CART = [], stakeVal = "10", noteVal = "", slipMsg = null;
+let CART = [], stakeVal = "10", noteVal = "", slipMsg = null, sysCode = "";
 try { CART = JSON.parse(sessionStorage.getItem("schedine_cart") || "[]") || []; } catch (e) { CART = []; }
 let AUTH = null, ME = null, authMode = "login", authColor = AV_COLORS[0];
 try { AUTH = JSON.parse(localStorage.getItem("schedine_auth") || "null"); } catch (e) { AUTH = null; }
 let drawerBot = null, drawerTab = "slips", drawerFilter = "", D = null;
+let liveNotify = false;
+try { liveNotify = localStorage.getItem("combibet_notify") === "1"; } catch (e) {}
+let activeVoiceAudio = null, activeVoiceBtn = null;
+const SOFIA_CHAT = [];
+
+const teamCrest = (url, cls = "") => {
+  const u = String(url || "");
+  return /^https:\/\/[^\s"'<>]+$/i.test(u)
+    ? `<img class="crest ${cls}" src="${esc(u)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
+    : "";
+};
+const weatherPill = (w, always = false) => {
+  if (!w || (!always && !w.adverse && (w.rain_mm || 0) < 0.4 && (w.wind_kmh || 0) < 25)) return "";
+  return `<span class="weather-pill ${w.adverse ? "adv" : ""}" title="${esc(w.city || "Stadio")}">${esc(w.icon || "🌦️")} ${esc(w.label || "")}${w.temp_c != null ? ` · ${esc(w.temp_c)}°C` : ""}${w.wind_kmh >= 25 ? ` · ${esc(w.wind_kmh)} km/h` : ""}</span>`;
+};
 
 // Stato Live Match Center
 let liveDayOffset = 0, liveFilter = "all", liveSearch = "", liveTopOnly = false;
@@ -298,7 +314,186 @@ async function loadLeaderboard() {
                           { headers: sbHeaders(), cache: "no-store" });
     if (r.ok) USERS = await r.json();
   } catch (e) {}
+  if (lbPeriod !== "all") await loadPeriodLeaderboard(Number(lbPeriod));
   renderLeaderboard();
+  renderReloadNotice();
+}
+async function loadPeriodLeaderboard(days) {
+  try {
+    const r = await fetch(`${SB_URL}/rest/v1/rpc/get_period_leaderboard`, {
+      method: "POST", headers: { ...sbHeaders(), "Content-Type": "application/json" },
+      body: JSON.stringify({ p_days: days }), cache: "no-store",
+    });
+    if (r.ok) PERIOD_LB = await r.json();
+  } catch (e) { PERIOD_LB = null; }
+}
+async function loadReactions() {
+  try {
+    const r = await fetch(`${SB_URL}/rest/v1/slip_reaction_counts?select=*`, { headers: sbHeaders(), cache: "no-store" });
+    if (r.ok) {
+      const rows = await r.json();
+      const map = {};
+      for (const row of rows || []) {
+        (map[row.slip_key] ||= {})[row.emoji] = row.cnt;
+      }
+      REACTIONS = map;
+    }
+    if (ME && AUTH) {
+      const tok = await ensureSession();
+      if (tok) {
+        const mr = await fetch(`${SB_URL}/rest/v1/slip_reactions?user_id=eq.${encodeURIComponent(ME.id)}&select=slip_key,emoji`,
+                               { headers: sbHeaders(tok), cache: "no-store" });
+        if (mr.ok) {
+          const mrows = await mr.json();
+          MY_REACTIONS = new Set((mrows || []).map(x => `${x.slip_key}|${x.emoji}`));
+        }
+      }
+    } else {
+      MY_REACTIONS = new Set();
+    }
+  } catch (e) {}
+}
+async function toggleReaction(slipKey, emoji) {
+  if (!ME || !AUTH) { openAuthModal("login"); return; }
+  const tok = await ensureSession();
+  if (!tok) { openAuthModal("login"); return; }
+  const k = `${slipKey}|${emoji}`;
+  const had = MY_REACTIONS.has(k);
+  if (had) MY_REACTIONS.delete(k); else MY_REACTIONS.add(k);
+  REACTIONS[slipKey] = REACTIONS[slipKey] || {};
+  REACTIONS[slipKey][emoji] = Math.max(0, (REACTIONS[slipKey][emoji] || 0) + (had ? -1 : 1));
+  loadFeed();
+  try {
+    if (had) {
+      await fetch(`${SB_URL}/rest/v1/slip_reactions?slip_key=eq.${encodeURIComponent(slipKey)}&user_id=eq.${encodeURIComponent(ME.id)}&emoji=eq.${encodeURIComponent(emoji)}`,
+                  { method: "DELETE", headers: sbHeaders(tok) });
+    } else {
+      await fetch(`${SB_URL}/rest/v1/slip_reactions`, {
+        method: "POST", headers: { ...sbHeaders(tok), "Content-Type": "application/json", "Prefer": "resolution=ignore-duplicates" },
+        body: JSON.stringify({ slip_key: slipKey, user_id: ME.id, emoji }),
+      });
+    }
+  } catch (e) {}
+}
+async function loadConsensus() {
+  try {
+    const r = await fetch(`${SB_URL}/rest/v1/community_consensus?select=*`, { headers: sbHeaders(), cache: "no-store" });
+    if (!r.ok) return;
+    const rows = await r.json();
+    const map = {};
+    for (const row of rows || []) {
+      const ev = (map[row.event_id] ||= { total: 0, markets: {} });
+      ev.total += row.picks;
+      const m = (ev.markets[row.market] ||= {});
+      m[row.selection] = (m[row.selection] || 0) + row.picks;
+    }
+    CONSENSUS = map;
+  } catch (e) {}
+}
+async function claimReload(btn) {
+  if (!ME || !AUTH) { openAuthModal("login"); return; }
+  const tok = await ensureSession();
+  if (!tok) return;
+  if (btn) { btn.disabled = true; btn.textContent = "Accredito…"; }
+  try {
+    const r = await fetch(`${SB_URL}/rest/v1/rpc/claim_bankroll_reload`, {
+      method: "POST", headers: { ...sbHeaders(tok), "Content-Type": "application/json" }, body: "{}",
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.message || "Ricarica non disponibile ora");
+    await Promise.all([loadMe(), loadLeaderboard()]);
+    renderSlipBox();
+    if (drawerBot === ME.id) openUserDrawer(ME.id);
+  } catch (e) {
+    alert(e.message || "Impossibile accreditare la ricarica");
+    if (btn) { btn.disabled = false; btn.textContent = "♻️ Ricarica +250 € gratis"; }
+  }
+}
+function renderReloadNotice() {
+  const el = $("reloadNotice");
+  if (!el) return;
+  const totalEq = ME ? (Number(ME.bankroll || 0) + Number(ME.at_risk || 0)) : 9999;
+  const canReload = ME && totalEq < 50 && (!ME.last_reload_at || (Date.now() - Date.parse(ME.last_reload_at)) > 7 * 86400_000);
+  el.hidden = !canReload;
+  if (!canReload) return;
+  el.innerHTML = `<span><b>Saldo quasi esaurito (${eur(totalEq)})</b>: puoi richiedere una ricarica gratuita salva-bancarotta una volta a settimana.</span>
+    <button type="button" class="btn primary sm" id="claimReloadBtn">♻️ Ricarica +250 € gratis</button>`;
+  $("claimReloadBtn").onclick = () => claimReload($("claimReloadBtn"));
+}
+function renderPodcast() {
+  const box = $("podcastBox");
+  if (!box) return;
+  if (!PODCAST || !PODCAST.audio_url) { box.hidden = true; return; }
+  box.hidden = false;
+  const fmtT = s => {
+    if (!isFinite(s)) return "0:00";
+    const m = Math.floor(s / 60), sec = Math.floor(s % 60);
+    return `${m}:${String(sec).padStart(2, "0")}`;
+  };
+  const turnsHtml = (PODCAST.turns || []).length
+    ? `<details class="more-news"><summary>Leggi la trascrizione (Sofia &amp; Marco)</summary>
+        <div class="pod-turns">${PODCAST.turns.map(t => `<div class="pod-turn"><b>${esc(t.speaker)}:</b> ${esc(t.text)}</div>`).join("")}</div></details>`
+    : "";
+  box.innerHTML = `
+    <div class="pod-top">
+      <button type="button" class="pod-play" id="podPlayBtn" aria-label="Riproduci Il Bar dello Spogliatoio">▶</button>
+      <div class="pod-info">
+        <div class="pod-kicker">🎙️ Il Bar dello Spogliatoio · Audio IA</div>
+        <div class="pod-title">${esc(PODCAST.title || "Le partite del giorno")}</div>
+        <div class="pod-sub">${esc(PODCAST.subtitle || "")}${PODCAST.created_at ? " · " + esc(ago(PODCAST.created_at)) : ""}</div>
+      </div>
+      <button type="button" class="pod-speed" id="podSpeedBtn">1x</button>
+    </div>
+    <div class="pod-bar-wrap">
+      <span id="podCur">0:00</span>
+      <div class="pod-prog" id="podProg"><div class="pod-prog-fill" id="podFill"></div></div>
+      <span id="podDur">—</span>
+    </div>
+    <audio id="podAudio" preload="none" src="${esc(PODCAST.audio_url)}"></audio>
+    ${turnsHtml}`;
+  const aud = $("podAudio"), playBtn = $("podPlayBtn"), fill = $("podFill"), cur = $("podCur"), dur = $("podDur"), spdBtn = $("podSpeedBtn");
+  const speeds = [1, 1.25, 1.5];
+  let spIdx = 0;
+  playBtn.onclick = () => {
+    if (activeVoiceAudio && !activeVoiceAudio.paused) { activeVoiceAudio.pause(); }
+    if (aud.paused) { aud.play().catch(() => {}); playBtn.textContent = "❚❚"; }
+    else { aud.pause(); playBtn.textContent = "▶"; }
+  };
+  spdBtn.onclick = () => {
+    spIdx = (spIdx + 1) % speeds.length;
+    aud.playbackRate = speeds[spIdx];
+    spdBtn.textContent = speeds[spIdx] + "x";
+  };
+  aud.addEventListener("loadedmetadata", () => { dur.textContent = fmtT(aud.duration); });
+  aud.addEventListener("timeupdate", () => {
+    cur.textContent = fmtT(aud.currentTime);
+    if (aud.duration) fill.style.width = `${(100 * aud.currentTime / aud.duration).toFixed(1)}%`;
+  });
+  aud.addEventListener("ended", () => { playBtn.textContent = "▶"; fill.style.width = "0%"; });
+  $("podProg").onclick = e => {
+    if (!aud.duration) return;
+    const rect = $("podProg").getBoundingClientRect();
+    aud.currentTime = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) * aud.duration;
+  };
+}
+function playVoiceUrl(url, btn) {
+  if (activeVoiceAudio && activeVoiceBtn === btn && !activeVoiceAudio.paused) {
+    activeVoiceAudio.pause();
+    btn.classList.remove("on");
+    btn.textContent = "▶ Vocale di Sofia";
+    return;
+  }
+  if (activeVoiceAudio) {
+    activeVoiceAudio.pause();
+    if (activeVoiceBtn) { activeVoiceBtn.classList.remove("on"); activeVoiceBtn.textContent = "▶ Vocale di Sofia"; }
+  }
+  const podAud = $("podAudio");
+  if (podAud && !podAud.paused) { podAud.pause(); if ($("podPlayBtn")) $("podPlayBtn").textContent = "▶"; }
+  const aud = new Audio(url);
+  activeVoiceAudio = aud; activeVoiceBtn = btn;
+  btn.classList.add("on"); btn.textContent = "❚❚ Pausa vocale";
+  aud.play().catch(() => {});
+  aud.onended = () => { btn.classList.remove("on"); btn.textContent = "▶ Vocale di Sofia"; };
 }
 function renderAuthBar() {
   const el = $("authBar");
@@ -672,11 +867,12 @@ function renderRadar() {
     if (Math.abs(ig) >= 0.15) imps.push(`<span class="rpill">${ig > 0 ? "Si attendono tanti gol" : "Si attendono pochi gol"}</span>`);
     const injTot = (r.assenze_casa?.length || 0) + (r.assenze_ospite?.length || 0);
     if (injTot) imps.push(`<span class="rpill warn">${injTot === 1 ? "1 assente" : `${injTot} assenti`}</span>`);
+    const wPill = weatherPill(r.weather);
     const tags = (r.notizie_chiave || []).map(plainText).filter(t => t.length > 15).slice(0, 3);
     const rk = (r.rank_home?.rank && r.rank_away?.rank) ? ` · ${r.rank_home.rank}ª contro ${r.rank_away.rank}ª in classifica` : "";
     return `<article class="rcard" data-open-dos="${esc(r.event_id)}" data-espn="${esc(r.espn_id || "")}">
-      <div class="rmeta"><span>${esc(r.country)} · ${esc(r.league)} · ${esc(when(r.kickoff))}${rk}</span>${phaseBadge(r.kickoff, "pending", r.event_id)}</div>
-      <div class="rmatch"><span>${esc(r.home)} – ${esc(r.away)}</span><span class="dos-btn">${IC_DOC}Apri</span></div>
+      <div class="rmeta"><span>${esc(r.country)} · ${esc(r.league)} · ${esc(when(r.kickoff))}${rk}</span>${phaseBadge(r.kickoff, "pending", r.event_id)}${wPill}</div>
+      <div class="rmatch"><span>${teamCrest(r.home_logo)}${esc(r.home)} – ${teamCrest(r.away_logo)}${esc(r.away)}</span><span class="dos-btn">${IC_DOC}Apri</span></div>
       ${(r.home_form || r.away_form) ? `<div style="display:flex;gap:8px;align-items:center;font-size:11.5px;color:var(--muted)"><span style="flex:none">Ultime partite</span><span style="margin-left:auto;display:grid;gap:3px;justify-items:end"><span>${esc(r.home)} ${formBoxes(r.home_form)}</span><span>${esc(r.away)} ${formBoxes(r.away_form)}</span></span></div>` : ""}
       ${imps.length ? `<div class="rimp">${imps.join("")}</div>` : ""}
       ${plainText(r.sintesi) ? `<div class="rsint">${esc(plainText(r.sintesi))}</div>` : ""}
@@ -693,38 +889,77 @@ function renderRadar() {
 $("radarSearch").oninput = e => { radarSearch = e.target.value; renderRadar(); };
 $("radarOnlyBets").onclick = () => { radarOnlyBets = !radarOnlyBets; $("radarOnlyBets").classList.toggle("on", radarOnlyBets); renderRadar(); };
 
-function lbRows() {
+function lbRows(periodDays = null) {
+  if (periodDays) {
+    const cutoff = Date.now() - periodDays * 86400_000;
+    const botAgg = new Map();
+    for (const b of (S?.bots || [])) {
+      botAgg.set(b.id, { kind: "bot", id: b.id, name: b.name, nick: b.nick || "Agente IA", c: col(b.id),
+                         start: b.start_bankroll || 1000, n: 0, won: 0, lost: 0, pending: 0, staked: 0, returned: 0, reloads: 0 });
+    }
+    for (const s of (ALLSLIPS || [])) {
+      if (s.status === "pending") continue;
+      const ts = parseTS(s.settled_at || s.created_at);
+      if (isNaN(ts) || ts < cutoff) continue;
+      const g = botAgg.get(s.bot_id);
+      if (!g) continue;
+      g.n += 1; if (s.status === "won") g.won += 1; if (s.status === "lost") g.lost += 1;
+      g.staked += Number(s.stake || 0); g.returned += Number(s.payout || 0);
+    }
+    const bots = [...botAgg.values()].map(g => {
+      const profit = Math.round((g.returned - g.staked) * 100) / 100;
+      const roi = g.staked ? Math.round(10000 * profit / g.staked) / 100 : 0;
+      return { ...g, equity: 1000 + profit, profit, roi };
+    });
+    const users = (PERIOD_LB || []).map(u => ({
+      kind: "user", id: u.id, name: u.username, nick: "Giocatore", c: safeColor(u.color), start: 1000,
+      equity: 1000 + Number(u.profit || 0), profit: Number(u.profit || 0), roi: Number(u.roi || 0),
+      won: u.won || 0, lost: u.lost || 0, pending: 0, n: u.n || 0, reloads: u.reloads_count || 0,
+    }));
+    return [...bots, ...users].filter(r => r.n > 0).sort((a, b) => (b.profit - a.profit) || (b.roi - a.roi) || (b.n - a.n));
+  }
   const bots = (S?.bots || []).map(b => ({
     kind: "bot", id: b.id, name: b.name, nick: b.nick || "Agente IA", c: col(b.id), start: b.start_bankroll,
-    equity: b.equity, profit: b.profit, roi: b.roi, won: b.won, lost: b.lost, pending: b.pending, n: b.n,
+    equity: b.equity, profit: b.profit, roi: b.roi, won: b.won, lost: b.lost, pending: b.pending, n: b.n, reloads: 0,
   }));
   const users = (USERS || []).map(u => ({
     kind: "user", id: u.id, name: u.username, nick: "Giocatore", c: safeColor(u.color), start: u.start_bankroll || 1000,
-    equity: u.equity, profit: u.profit, roi: u.roi, won: u.won, lost: u.lost, pending: u.pending, n: u.n,
+    equity: u.equity, profit: u.profit, roi: u.roi, won: u.won, lost: u.lost, pending: u.pending, n: u.n, reloads: u.reloads_count || 0,
   }));
   return [...bots, ...users].sort((a, b) => (b.equity - a.equity) || (b.profit - a.profit) || (b.n - a.n));
 }
 function openPlayer(kind, id) { kind === "bot" ? openDrawer(id) : openUserDrawer(id); }
 function renderLeaderboard() {
+  if ($("lbPeriodTabs")) {
+    $("lbPeriodTabs").innerHTML = [["all", "Sempre"], ["7", "Ultimi 7 gg"], ["30", "Ultimi 30 gg"]]
+      .map(([v, l]) => `<button type="button" class="${lbPeriod === v ? "on" : ""}" data-lp="${v}">${l}</button>`).join("");
+    $("lbPeriodTabs").querySelectorAll("button").forEach(b => b.onclick = async () => {
+      lbPeriod = b.dataset.lp;
+      if (lbPeriod !== "all") await loadPeriodLeaderboard(Number(lbPeriod));
+      renderLeaderboard();
+    });
+  }
   $("lbFilters").innerHTML = [["", "Tutti"], ["user", "Persone"], ["bot", "Agenti IA"]]
     .map(([v, l]) => `<button class="seg ${lbFilter === v ? "on" : ""}" data-lb="${v}">${l}</button>`).join("");
   $("lbFilters").querySelectorAll(".seg").forEach(b => b.onclick = () => { lbFilter = b.dataset.lb; renderLeaderboard(); });
-  const rows = lbRows().filter(r => !lbFilter || r.kind === lbFilter);
-  $("leaderboard").innerHTML = `<tr><th>#</th><th>Giocatore</th><th class="r">Saldo</th><th class="r hide-m">Profitto</th><th class="r">Rendimento</th><th class="r hide-m">Vinte</th><th class="r hide-m">In corso</th></tr>` +
+  const isPeriod = lbPeriod !== "all";
+  const rows = lbRows(isPeriod ? Number(lbPeriod) : null).filter(r => !lbFilter || r.kind === lbFilter);
+  $("leaderboard").innerHTML = `<tr><th>#</th><th>Giocatore</th><th class="r">${isPeriod ? "Profitto" : "Saldo"}</th><th class="r hide-m">${isPeriod ? "Giocate" : "Profitto"}</th><th class="r">Rendimento</th><th class="r hide-m">Vinte</th><th class="r hide-m">In corso</th></tr>` +
     (rows.length ? rows.map((r, i) => {
       const done = r.won + r.lost, isMe = ME && r.kind === "user" && r.id === ME.id;
+      const reloadTag = r.reloads > 0 ? ` <span class="badge-type" title="Ha usato la ricarica salva-bancarotta">♻️ Ricaricato</span>` : "";
       return `<tr class="lb-row ${isMe ? "me" : ""}" data-kind="${r.kind}" data-id="${esc(r.id)}" tabindex="0">
         <td><span class="rank-n ${i < 3 ? "top" : ""}">${i + 1}</span></td>
         <td><div class="lb-name"><span class="avatar mini" style="--c:${r.c}">${esc((r.name || "?")[0].toUpperCase())}</span>
-          <div style="min-width:0"><div>${esc(r.name)} <span class="badge-type ${r.kind}">${r.kind === "bot" ? "Agente IA" : "Persona"}</span>${isMe ? ` <span class="badge-type me">Tu</span>` : ""}</div>
+          <div style="min-width:0"><div>${esc(r.name)} <span class="badge-type ${r.kind}">${r.kind === "bot" ? "Agente IA" : "Persona"}</span>${isMe ? ` <span class="badge-type me">Tu</span>` : ""}${reloadTag}</div>
             <div class="help" style="margin:0;font-weight:500">${esc(r.nick)}</div></div></div></td>
-        <td class="r"><b>${eur(r.equity)}</b></td>
-        <td class="r hide-m ${sgn(r.profit)}">${eur(r.profit)}</td>
+        <td class="r ${isPeriod ? sgn(r.profit) : ""}"><b>${eur(isPeriod ? r.profit : r.equity)}</b></td>
+        <td class="r hide-m ${isPeriod ? "" : sgn(r.profit)}">${isPeriod ? r.n : eur(r.profit)}</td>
         <td class="r ${sgn(r.roi)}">${pct(r.roi)}</td>
         <td class="r hide-m">${r.won}/${done}</td>
         <td class="r hide-m">${r.pending}</td>
       </tr>`;
-    }).join("") : `<tr><td colspan="7" class="empty">Nessun giocatore registrato ancora.</td></tr>`);
+    }).join("") : `<tr><td colspan="7" class="empty">${isPeriod ? "Nessuna schedina refertata in questo periodo." : "Nessun giocatore registrato ancora."}</td></tr>`);
   $("leaderboard").querySelectorAll(".lb-row").forEach(tr => {
     tr.onclick = () => openPlayer(tr.dataset.kind, tr.dataset.id);
     tr.onkeydown = e => { if (e.key === "Enter") openPlayer(tr.dataset.kind, tr.dataset.id); };
@@ -847,11 +1082,21 @@ async function fetchLiveScoreboard(manual = false) {
     const now = Date.now();
     if (liveDayOffset === 0) {
       let liveCount = 0;
+      const bMap = liveBetsIndex();
       for (const m of list) {
         if (m.state === "in") liveCount++;
         const prev = PREV_SCORES[m.id];
         if (prev && m.h != null && m.a != null && (m.h !== prev.h || m.a !== prev.a)) {
           GOAL_FLASH.set(m.id, now + 15000);
+          if (liveNotify && "Notification" in window && Notification.permission === "granted" && (FAV_MATCHES.has(m.id) || bMap.has(m.id))) {
+            const title = `⚽ GOL! ${m.home} ${m.h}–${m.a} ${m.away}`;
+            const body = `${m.minute || "LIVE"} · ${m.league}`;
+            if (navigator.serviceWorker?.controller) {
+              navigator.serviceWorker.ready.then(reg => reg.showNotification(title, { body, icon: "./icons/icon-192.png", tag: m.id })).catch(() => {});
+            } else {
+              try { new Notification(title, { body, icon: "./icons/icon-192.png" }); } catch (e) {}
+            }
+          }
         }
         if (m.h != null && m.a != null) PREV_SCORES[m.id] = { h: m.h, a: m.a };
         LIVE_BY_ID[m.id] = m;
@@ -950,8 +1195,8 @@ function renderLive() {
           <button type="button" class="star-btn ${fav ? "on" : ""}" data-fav="${esc(m.id)}" title="Preferito">${fav ? "★" : "☆"}</button>
           <div class="m-time ${timeCls}">${flash ? "GOL!" : esc(m.minute)}</div>
           <div class="m-teams">
-            <div class="m-team ${hw ? "win" : aw ? "dim" : ""}"><span>${esc(m.home)}</span>${m.redH ? `<span class="red-card" title="Espulso"></span>` : ""}</div>
-            <div class="m-team ${aw ? "win" : hw ? "dim" : ""}"><span>${esc(m.away)}</span>${m.redA ? `<span class="red-card" title="Espulso"></span>` : ""}</div>
+            <div class="m-team ${hw ? "win" : aw ? "dim" : ""}">${teamCrest(m.homeLogo)}<span>${esc(m.home)}</span>${m.redH ? `<span class="red-card" title="Espulso"></span>` : ""}</div>
+            <div class="m-team ${aw ? "win" : hw ? "dim" : ""}">${teamCrest(m.awayLogo)}<span>${esc(m.away)}</span>${m.redA ? `<span class="red-card" title="Espulso"></span>` : ""}</div>
           </div>
           <div class="m-score ${isIn ? "in" : ""}">
             <div class="sc-main">${m.h != null ? `${m.h} – ${m.a}` : "—"}</div>
@@ -976,6 +1221,29 @@ function renderLive() {
 $("liveSearch").oninput = e => { liveSearch = e.target.value; renderLive(); };
 $("liveTopOnly").onclick = () => { liveTopOnly = !liveTopOnly; $("liveTopOnly").classList.toggle("on", liveTopOnly); renderLive(); };
 $("liveRefreshBtn").onclick = () => fetchLiveScoreboard(true);
+function updateNotifyBtn() {
+  const btn = $("liveNotifyBtn");
+  if (!btn) return;
+  const active = liveNotify && "Notification" in window && Notification.permission === "granted";
+  btn.classList.toggle("on", active);
+  btn.textContent = active ? "🔔 Avvisi attivi" : "🔔 Avvisi gol";
+}
+if ($("liveNotifyBtn")) {
+  updateNotifyBtn();
+  $("liveNotifyBtn").onclick = async () => {
+    if (!("Notification" in window)) { alert("Questo browser non supporta le notifiche."); return; }
+    if (liveNotify && Notification.permission === "granted") {
+      liveNotify = false;
+      try { localStorage.setItem("combibet_notify", "0"); } catch (e) {}
+      updateNotifyBtn();
+      return;
+    }
+    const perm = await Notification.requestPermission();
+    liveNotify = perm === "granted";
+    try { localStorage.setItem("combibet_notify", liveNotify ? "1" : "0"); } catch (e) {}
+    updateNotifyBtn();
+  };
+}
 
 /* ---------- MODALE DETTAGLIO PARTITA (DOSSIER + CRONACA/STATS + CLASSIFICA) ---------- */
 async function fetchEspnSummary(espnId) {
@@ -1026,15 +1294,19 @@ function renderMatchModal() {
   const aScore = lv.a ?? (ac?.score !== undefined && ac.score !== "" ? ac.score : null);
   const minTxt = lv.minute || st.shortDetail || when(kickoff);
 
+  const homeLogo = dos.home_logo || lv.homeLogo || hc?.team?.logo || "";
+  const awayLogo = dos.away_logo || lv.awayLogo || ac?.team?.logo || "";
+  const wBadge = weatherPill(dos.weather, true);
+
   $("mmHead").innerHTML = `
-    <div class="mm-meta"><span>${esc(dos.country || lv.country || "")} ${league ? "· " + esc(league) : ""}</span><span>·</span><span>${esc(when(kickoff))}</span></div>
+    <div class="mm-meta"><span>${esc(dos.country || lv.country || "")} ${league ? "· " + esc(league) : ""}</span><span>·</span><span>${esc(when(kickoff))}</span>${wBadge}</div>
     <div class="mm-scoreboard">
-      <div class="mm-team">${esc(home)}</div>
+      <div class="mm-team"><span class="mm-team-in">${teamCrest(homeLogo, "lg")}<span>${esc(home)}</span></span></div>
       <div class="mm-mid">
         <div class="big">${hScore != null && aScore != null ? `${esc(hScore)} – ${esc(aScore)}` : "vs"}</div>
         <div class="sub ${isIn ? "in" : ""}">${esc(minTxt)}</div>
       </div>
-      <div class="mm-team r">${esc(away)}</div>
+      <div class="mm-team r"><span class="mm-team-in">${teamCrest(awayLogo, "lg")}<span>${esc(away)}</span></span></div>
     </div>
     <div class="tabs" id="mmTabs" style="margin-top:12px">
       <button type="button" data-mt="dossier" class="${tab === "dossier" ? "on" : ""}">Analisi e notizie</button>
@@ -1094,11 +1366,29 @@ function renderMatchModal() {
         </div>`).join("")}
       </div>` : "";
 
-    const hasAny = hs.n || aws.n || nw.sintesi || nl.count || mkp || bets.length;
+    const sim = dos.similar_matches;
+    const simCard = sim ? `
+      <div class="dos-box">
+        <h4><span>Partite simili in stagione</span><span class="rpill">${sim.n} gare</span></h4>
+        <div class="kv"><span>Esiti storici</span><b>${sim.home_w} casa · ${sim.draws} pari · ${sim.away_w} ospite</b></div>
+        <div class="kv"><span>Tendenza gol</span><b>Over 2.5 nel ${sim.over25_pct}% · Entrambe a segno ${sim.btts_pct}%</b></div>
+        ${(sim.examples || []).length ? `<div class="help" style="margin:2px 0 0">${sim.examples.map(ex => `${esc(ex.match)} (${esc(ex.score)})`).join(" · ")}</div>` : ""}
+      </div>` : "";
+
+    const cns = CONSENSUS[eventId];
+    const c1 = cns?.markets?.["1X2"];
+    const cTot = c1 ? ((c1["1"] || 0) + (c1["X"] || 0) + (c1["2"] || 0)) : 0;
+    const consCard = cTot > 0 ? `
+      <div class="dos-box">
+        <h4><span>Cosa gioca la Community</span><span class="rpill">${cns.total} giocate</span></h4>
+        <div class="kv"><span>1X2 degli utenti</span><b>1: ${Math.round(100 * (c1["1"] || 0) / cTot)}% · X: ${Math.round(100 * (c1["X"] || 0) / cTot)}% · 2: ${Math.round(100 * (c1["2"] || 0) / cTot)}%</b></div>
+      </div>` : "";
+
+    const hasAny = hs.n || aws.n || nw.sintesi || nl.count || mkp || bets.length || sim || consCard;
     body.innerHTML = hasAny ? `
       ${intelCard}
       <div class="dos-grid">${sideBox(home, hs, rh, dos.espn_form_home, injH, true)}${sideBox(away, aws, ra, dos.espn_form_away, injA, false)}</div>
-      ${favCard}${betsCard}
+      ${favCard}${simCard}${consCard}${betsCard}
     ` : `<div class="card empty">Per questa partita non c'è ancora un'analisi: gli agenti seguono i campionati principali. Prova le schede <b>In diretta</b> o <b>Classifica</b>.</div>`;
   } else if (tab === "live") {
     if (!summary) { body.innerHTML = `<div class="card empty">Caricamento dati live da ESPN…</div>`; return; }
@@ -1112,7 +1402,7 @@ function renderMatchModal() {
     if (bTeams.length === 2) {
       const m0 = Object.fromEntries((bTeams[0].statistics || []).map(s => [s.name, s]));
       const m1 = Object.fromEntries((bTeams[1].statistics || []).map(s => [s.name, s]));
-      const keys = [["possessionPct", "Possesso %"], ["totalShots", "Tiri totali"], ["shotsOnTarget", "Tiri in porta"],
+      const keys = [["expectedGoals", "Gol attesi (xG)"], ["possessionPct", "Possesso %"], ["totalShots", "Tiri totali"], ["shotsOnTarget", "Tiri in porta"],
                     ["wonCorners", "Calci d'angolo"], ["foulsCommitted", "Falli"], ["offsides", "Fuorigioco"], ["saves", "Parate"]];
       const rows = keys.filter(([k]) => m0[k] && m1[k]).map(([k, lbl]) => {
         const v0 = parseFloat(m0[k].displayValue) || 0, v1 = parseFloat(m1[k].displayValue) || 0, tot = (v0 + v1) || 1;
@@ -1244,13 +1534,16 @@ function renderEvents() {
       }).join("")}</div></div>`
     ).join("") : "";
     const rk = (ev.home_rank || ev.away_rank) ? ` · ${ev.home_rank || "?"}° vs ${ev.away_rank || "?"}°` : "";
+    const wBadge = weatherPill(ev.weather);
+    const cns = CONSENSUS[ev.id];
+    const cnsPill = cns && cns.total ? `<span class="chip" title="Scelte degli utenti">${cns.total} utenti</span>` : "";
     html += `<article class="match-card">
       <div class="match-top">
         <div style="min-width:0">
-          <div class="match-meta"><span>${esc(ev.country)} · ${esc(ev.league)} · ${esc(when(ev.kickoff))}${rk}</span>
+          <div class="match-meta"><span>${esc(ev.country)} · ${esc(ev.league)} · ${esc(when(ev.kickoff))}${rk}</span>${wBadge}${cnsPill}
             ${(ev.has_dossier || ev.has_intel) ? `<button type="button" class="dos-btn" data-dos="${esc(ev.id)}" data-espn="${esc(ev.espn_id || "")}">${IC_DOC}Notizie</button>` : ""}
           </div>
-          <div class="match-teams">${esc(ev.home)} – ${esc(ev.away)}</div>
+          <div class="match-teams">${teamCrest(ev.home_logo)}${esc(ev.home)} – ${teamCrest(ev.away_logo)}${esc(ev.away)}</div>
           ${(ev.home_form || ev.away_form) ? `<div style="margin-top:4px;font-size:11px;color:var(--muted);display:flex;gap:8px;flex-wrap:wrap">Casa ${formBoxes(ev.home_form)} · Ospite ${formBoxes(ev.away_form)}</div>` : ""}
         </div>
         <div class="qrow">
@@ -1274,14 +1567,94 @@ function renderEvents() {
   $("eventsList").querySelectorAll("[data-dos]").forEach(b => b.onclick = () => openMatchModal(b.dataset.dos, b.dataset.espn, byId.get(b.dataset.dos)));
   if ($("evMoreBtn")) $("evMoreBtn").onclick = () => { evLimit += 25; renderEvents(); };
 }
+const SYS_PRESETS = {
+  "2/3": { ks: [2], label: "Sistema 2/3 (1 errore)" },
+  "trixie": { ks: [2, 3], label: "Trixie (3 doppie + 1 tripla)" },
+  "3/4": { ks: [3], label: "Sistema 3/4 (1 errore)" },
+  "2/4": { ks: [2], label: "Sistema 2/4 (2 errori)" },
+  "yankee": { ks: [2, 3, 4], label: "Yankee (11 colonne)" },
+  "4/5": { ks: [4], label: "Sistema 4/5 (1 errore)" },
+  "3/5": { ks: [3], label: "Sistema 3/5 (2 errori)" },
+  "5/6": { ks: [5], label: "Sistema 5/6 (1 errore)" },
+  "4/6": { ks: [4], label: "Sistema 4/6 (2 errori)" },
+};
+function validSystemsFor(n) {
+  if (n < 3) return [];
+  return Object.entries(SYS_PRESETS).filter(([, p]) => p.ks.every(k => k <= n) && p.ks.some(k => k < n)).map(([code, p]) => [code, p.label]);
+}
+function calcSystemPreview(code, legs, stake) {
+  const preset = SYS_PRESETS[code];
+  if (!preset || legs.length < 3) return null;
+  const n = legs.length, cols = [];
+  const comb = (k, start = 0, cur = []) => {
+    if (cur.length === k) { cols.push([...cur]); return; }
+    for (let i = start; i <= n - (k - cur.length); i++) { cur.push(i); comb(k, i + 1, cur); cur.pop(); }
+  };
+  for (const k of preset.ks) if (k <= n) comb(k);
+  if (!cols.length || cols.length > 60) return null;
+  const unit = stake / cols.length;
+  let sumMult = 0;
+  for (const c of cols) sumMult += c.reduce((p, idx) => p * Number(legs[idx].odds || 1), 1);
+  return { code, label: preset.label, columns: cols.length, unitStake: unit, effectiveOdds: sumMult / cols.length, maxPayout: unit * sumMult };
+}
+function analyzeCartAI() {
+  if (!CART.length) return null;
+  const warns = [];
+  let probProd = 1, riskPts = 0;
+  for (const x of CART) {
+    const dos = DOSSIERS[x.event_id] || {};
+    const it = dos.intel || INTEL.find(r => r.event_id === x.event_id) || {};
+    const dec = dos.decision;
+    const pEst = 1 / Math.max(1.01, Number(x.odds || 2));
+    probProd *= pEst;
+    if (dec?.checks?.trap_prob >= 0.58) {
+      warns.push(`${x.home}–${x.away}: Davide segnala alta incertezza ("partita trappola")`);
+      riskPts += 2;
+    }
+    const inj = (it.assenze_casa?.length || 0) + (it.assenze_ospite?.length || 0);
+    if (inj >= 2) {
+      warns.push(`${x.home}–${x.away}: ${inj} assenze segnalate`);
+      riskPts += 1;
+    }
+    const avoid = (it.sconsigliato_su || []).map(s => String(s).toLowerCase());
+    if (avoid.includes(String(x.selection).toLowerCase())) {
+      warns.push(`${x.home}–${x.away}: esito ${x.selection} sconsigliato dalle notizie`);
+      riskPts += 3;
+    }
+    if (dos.weather?.adverse) {
+      warns.push(`${x.home}–${x.away}: ${dos.weather.icon} ${dos.weather.label} allo stadio`);
+      riskPts += 1;
+    }
+    const fl = dos.flags || [];
+    if ((x.selection === "1" || x.selection === "1X") && fl.includes("home_crisis")) {
+      warns.push(`${x.home}: striscia negativa recente`);
+      riskPts += 2;
+    }
+    if ((x.selection === "2" || x.selection === "X2") && fl.includes("away_crisis")) {
+      warns.push(`${x.away}: striscia negativa recente`);
+      riskPts += 2;
+    }
+  }
+  const totOdds = CART.reduce((a, x) => a * x.odds, 1);
+  if (totOdds >= 12) riskPts += 2;
+  let badge = "Solida", cls = "won";
+  if (riskPts >= 5 || totOdds >= 20) { badge = "Alto rischio"; cls = "lost"; }
+  else if (riskPts >= 2 || totOdds >= 6) { badge = "Equilibrata"; cls = "pending"; }
+  return { badge, cls, probPct: Math.max(1, Math.round(probProd * 100)), warns: warns.slice(0, 4) };
+}
 function renderSlipBox() {
   const totOdds = CART.reduce((a, x) => a * x.odds, 1);
   const stake = Math.max(0, Number(String(stakeVal).replace(",", ".")) || 0);
-  const pot = stake * (CART.length ? totOdds : 0);
-  const kind = CART.length === 0 ? "Nessuna selezione" : CART.length === 1 ? "Singola" : `Multipla · ${CART.length}`;
+  const sysOpts = validSystemsFor(CART.length);
+  if (sysCode && !sysOpts.some(([c]) => c === sysCode)) sysCode = "";
+  const sysPrev = sysCode ? calcSystemPreview(sysCode, CART, stake) : null;
+  const pot = sysPrev ? sysPrev.maxPayout : stake * (CART.length ? totOdds : 0);
+  const dispOdds = sysPrev ? sysPrev.effectiveOdds : totOdds;
+  const kind = CART.length === 0 ? "Nessuna selezione" : sysPrev ? sysPrev.label : CART.length === 1 ? "Singola" : `Multipla · ${CART.length}`;
+  const aiCheck = analyzeCartAI();
   $("betslip").innerHTML = `
     <div class="slip-hd">
-      <div class="hd-info"><div class="who">La tua schedina <span class="kind">${kind}</span></div>
+      <div class="hd-info"><div class="who">La tua schedina <span class="kind">${esc(kind)}</span></div>
         <div class="meta">${ME ? `Saldo disponibile: ${eur(ME.bankroll)}` : "Accedi o registrati gratis con 1.000 €"}</div></div>
       ${CART.length ? `<button class="seg" id="bsClear" style="margin-left:auto">Svuota</button>` : ""}
     </div>
@@ -1294,6 +1667,19 @@ function renderSlipBox() {
     </div>`).join("")}</div>` : `<div class="empty" style="padding:26px 16px">Clicca una quota dal palinsesto per costruire la tua schedina.</div>`}
     <div class="slip-cut"></div>
     <div class="bs-body">
+      ${sysOpts.length ? `<div class="sys-box">
+        <label for="bsSys" style="font-weight:700;color:var(--muted)">Modalità di gioco</label>
+        <select id="bsSys">
+          <option value="">Multipla classica (${CART.length} partite)</option>
+          ${sysOpts.map(([c, l]) => `<option value="${c}" ${sysCode === c ? "selected" : ""}>${esc(l)}</option>`).join("")}
+        </select>
+        ${sysPrev ? `<div class="help" style="margin:0">${sysPrev.columns} colonne da ${eur(sysPrev.unitStake)} ciascuna</div>` : ""}
+      </div>` : ""}
+      ${aiCheck ? `<div class="ai-check-box">
+        <div class="ai-check-hd"><span>🚦 Check IA</span><span class="st ${aiCheck.cls}">${esc(aiCheck.badge)} · ~${aiCheck.probPct}%</span></div>
+        ${aiCheck.warns.length ? `<ul class="ai-check-list">${aiCheck.warns.map(w => `<li>${esc(w)}</li>`).join("")}</ul>`
+          : `<div class="help" style="margin:0">Nessun segnale critico rilevato dai dossier su queste partite.</div>`}
+      </div>` : ""}
       <div class="stake-row">
         <div class="field"><label for="bsStake">Importo (€)</label><input class="inp" id="bsStake" type="number" min="1" step="0.5" value="${esc(stakeVal)}"></div>
         <div class="quick-stakes">${[5, 10, 25, 50].map(v => `<button type="button" class="seg" data-qs="${v}">${v} €</button>`).join("")}</div>
@@ -1301,22 +1687,31 @@ function renderSlipBox() {
       <input class="inp" id="bsNote" maxlength="200" placeholder="Motivazione (facoltativa)" value="${esc(noteVal)}">
       <div class="slip-ft" style="padding:8px 0 4px;background:transparent">
         <div class="fcol"><div class="fk">Importo</div><div class="fv">${eur(stake)}</div></div>
-        <div class="fcol c"><div class="fk">Quota totale</div><div class="fv">${CART.length ? odd(totOdds) : "—"}</div></div>
-        <div class="fcol r"><div class="fk">Vincita pot.</div><div class="fv pot">${eur(pot)}</div></div>
+        <div class="fcol c"><div class="fk">${sysPrev ? "Quota media" : "Quota totale"}</div><div class="fv">${CART.length ? odd(dispOdds) : "—"}</div></div>
+        <div class="fcol r"><div class="fk">${sysPrev ? "Vincita max" : "Vincita pot."}</div><div class="fv pot">${eur(pot)}</div></div>
       </div>
       ${slipMsg ? `<div class="msg ${slipMsg.err ? "err" : "ok"}">${esc(slipMsg.text)}</div>` : ""}
       <button type="button" class="btn primary" id="bsSubmit" style="padding:11px 16px" ${CART.length ? "" : "disabled"}>
         ${ME ? "Gioca schedina" : "Accedi per giocare"}
       </button>
-      ${CART.length ? `<button type="button" class="wa-btn wa-full" id="bsWhatsapp">${WA_SVG}<span>Invia schedina su WhatsApp</span></button>` : ""}
+      ${CART.length ? `<div style="display:grid;grid-template-columns:1fr auto;gap:8px">
+        <button type="button" class="wa-btn wa-full" id="bsWhatsapp">${WA_SVG}<span>WhatsApp</span></button>
+        <button type="button" class="btn" id="bsCardImg" title="Scarica o condividi immagine PNG">📸 Card</button>
+      </div>` : ""}
     </div>`;
-  if ($("bsClear")) $("bsClear").onclick = () => { CART = []; saveCart(); renderEvents(); renderSlipBox(); };
+  if ($("bsClear")) $("bsClear").onclick = () => { CART = []; sysCode = ""; saveCart(); renderEvents(); renderSlipBox(); };
+  if ($("bsSys")) $("bsSys").onchange = e => { sysCode = e.target.value; renderSlipBox(); };
   $("betslip").querySelectorAll("[data-del]").forEach(b => b.onclick = () => { CART.splice(+b.dataset.del, 1); saveCart(); renderEvents(); renderSlipBox(); });
   $("betslip").querySelectorAll("[data-qs]").forEach(b => b.onclick = () => { stakeVal = b.dataset.qs; renderSlipBox(); });
   $("bsStake").oninput = e => { stakeVal = e.target.value; renderSlipBox(); const i = $("bsStake"); i.focus(); i.setSelectionRange?.(i.value.length, i.value.length); };
   $("bsNote").oninput = e => { noteVal = e.target.value; };
   $("bsSubmit").onclick = submitUserSlip;
   if ($("bsWhatsapp")) $("bsWhatsapp").onclick = () => openWhatsApp(formatCartWhatsApp());
+  if ($("bsCardImg")) $("bsCardImg").onclick = () => shareSlipImage({
+    id: 0, bot_id: ME?.id || "bozza", bot_name: ME?.username || "La mia schedina",
+    created_at: new Date().toISOString(), stake, total_odds: dispOdds, status: "pending", payout: 0,
+    note: noteVal.trim(), legs: CART.map(x => ({ ...x, status: "pending" })),
+  });
   renderCartBar();
 }
 async function submitUserSlip() {
@@ -1333,14 +1728,15 @@ async function submitUserSlip() {
       body: JSON.stringify({
         stake: Number(String(stakeVal).replace(",", ".")),
         note: noteVal.trim() || null,
+        system_code: sysCode || undefined,
         legs: CART.map(x => ({ event_id: x.event_id, market: x.market, selection: x.selection })),
       }),
     });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || "Errore nel salvataggio schedina");
-    CART = []; noteVal = ""; saveCart();
+    CART = []; noteVal = ""; sysCode = ""; saveCart();
     slipMsg = { err: false, text: `Schedina #${String(d.slip_id).padStart(4, "0")} giocata! Saldo: ${eur(d.bankroll)}.` };
-    await Promise.all([loadMe(), loadLeaderboard()]);
+    await Promise.all([loadMe(), loadLeaderboard(), loadConsensus()]);
     renderEvents(); renderSlipBox();
     if (drawerBot === ME.id) openUserDrawer(ME.id);
   } catch (err) {
@@ -1489,7 +1885,7 @@ function slipHTML(s, compact, evMap) {
     return `<div class="pleg">
       <span class="dot ${dotCls}" title="${esc(ST[dotCls] || "")}"></span>
       <div class="pleg-info">
-        <div class="pleg-match"><span>${esc(l.home)} – ${esc(l.away)}</span>${sc}</div>
+        <div class="pleg-match">${teamCrest(l.home_logo)}<span>${esc(l.home)} – ${esc(l.away)}</span>${teamCrest(l.away_logo)}${sc}</div>
         <div class="pleg-meta"><b>${esc(pickText(l))}</b></div>
         <div class="pleg-meta" style="margin-top:0">${esc(l.league)} · ${esc(when(l.kickoff))}${phaseBadge(l.kickoff, l.status, l.event_id)}${est}${injBadge}</div>
       </div>
@@ -1499,7 +1895,7 @@ function slipHTML(s, compact, evMap) {
       ${more ? `<div class="pleg-news">${more}</div>` : ""}
     </div>`;
   }).join("");
-  const kind = s.legs.length === 1 ? "Singola" : `Multipla da ${s.legs.length}`;
+  const kind = s.system?.short ? s.system.short : (s.legs.length === 1 ? "Singola" : `Multipla da ${s.legs.length}`);
   const sure = noteTxt.startsWith("Surebet") ? `<span class="sure">Vincita sicura</span>` : "";
   const c = col(s.bot_id);
   const stKey = safeStatus(s.status);
@@ -1514,20 +1910,31 @@ function slipHTML(s, compact, evMap) {
   else sum = `<span>Quota <b>${odd(s.total_odds)}</b></span><span>${eur(s.stake)} diventano <b class="pos">${eur(s.stake * s.total_odds)}</b></span>`;
   const nCopy = copyableLegs(s, evMap).length, canCopy = nCopy > 0;
   const copyLbl = nCopy === s.legs.length ? "Copia schedina" : `Copia ${nCopy} di ${s.legs.length}`;
+  const sofiaVoice = isBot && s.bot_id === "ia" && stKey === "pending" && PODCAST?.sofia_slip_id === s.id && PODCAST?.sofia_audio_url
+    ? `<button type="button" class="voice-btn" data-voice="${esc(PODCAST.sofia_audio_url)}">▶ Vocale di Sofia</button>`
+    : "";
+  const rMap = REACTIONS[shareKey] || {};
+  const reactHtml = `<div class="reactions">${[["fire", "🔥"], ["clap", "👏"], ["clown", "🤡"]].map(([em, ic]) => {
+    const cnt = rMap[em] || 0, on = MY_REACTIONS.has(`${shareKey}|${em}`);
+    return `<button type="button" class="react-btn ${on ? "on" : ""}" data-react-key="${esc(shareKey)}" data-emoji="${em}">${ic}${cnt ? ` <span>${cnt}</span>` : ""}</button>`;
+  }).join("")}</div>`;
   const head = compact
-    ? `<div class="post-who"><div class="post-name">${kind} ${sure}</div>
+    ? `<div class="post-who"><div class="post-name">${esc(kind)} ${sure}</div>
          <div class="post-meta"><span class="tno">${ticketNo(s.id)}</span><span>·</span><span>${esc(when(s.created_at))}</span></div></div>`
     : `<button type="button" class="avatar" style="--c:${c}" data-open-bot="${esc(s.bot_id)}" data-kind="${isBot ? "bot" : "user"}" aria-label="Profilo di ${esc(s.bot_name)}">${esc((s.bot_name || "?")[0].toUpperCase())}</button>
        <div class="post-who"><div class="post-name">${esc(s.bot_name)} <span class="nick">${esc(nick)}</span></div>
-         <div class="post-meta"><span title="${esc(when(s.created_at))}">${esc(ago(s.created_at))}</span><span>·</span><span>${kind}</span>${sure}</div></div>`;
+         <div class="post-meta"><span title="${esc(when(s.created_at))}">${esc(ago(s.created_at))}</span><span>·</span><span>${esc(kind)}</span>${sure}</div></div>`;
   return `<article class="post" style="--c:${c}">
     <div class="post-hd">${head}<span class="st ${live ? "live" : stKey}">${live ? "Live" : ST[stKey]}</span></div>
     ${story ? `<p class="post-text">${esc(story)}</p>` : ""}
+    ${sofiaVoice}
     <div class="post-legs">${legs}</div>
     <div class="post-ft">
       <div class="post-sum">${sum}</div>
+      ${reactHtml}
       <div class="post-actions">
         <button type="button" class="wa-btn" data-wa-slip="${esc(shareKey)}" title="Condividi su WhatsApp" aria-label="Condividi su WhatsApp">${WA_SVG}<span>Condividi</span></button>
+        <button type="button" class="btn sm" data-img-slip="${esc(shareKey)}" title="Scarica o condividi card PNG">📸 Card</button>
         ${canCopy ? `<button type="button" class="btn primary" data-copy-slip="${esc(shareKey)}" title="${nCopy === s.legs.length ? "Metti queste selezioni nella tua schedina" : "Le altre selezioni sono già iniziate o non sono nel palinsesto"}">${IC_COPY}${copyLbl}</button>` : ""}
       </div>
     </div>
@@ -1559,6 +1966,82 @@ function copySlip(s) {
   renderEvents(); renderSlipBox();
   goToSlip();
 }
+async function shareSlipImage(s) {
+  const legs = (s.legs || []).slice(0, 8);
+  const W = 1080, rowH = 108, Hh = 330 + Math.max(1, legs.length) * rowH + 170;
+  const cv = document.createElement("canvas");
+  cv.width = W; cv.height = Hh;
+  const g = cv.getContext("2d");
+  const grad = g.createLinearGradient(0, 0, W, Hh);
+  grad.addColorStop(0, "#0f141c"); grad.addColorStop(1, "#181f2c");
+  g.fillStyle = grad; g.fillRect(0, 0, W, Hh);
+
+  // Header brand
+  const hdr = g.createLinearGradient(56, 46, W - 56, 190);
+  hdr.addColorStop(0, "#4f46e5"); hdr.addColorStop(0.6, "#7c3aed"); hdr.addColorStop(1, "#10b981");
+  g.fillStyle = hdr;
+  g.beginPath(); g.roundRect(56, 48, W - 112, 150, 28); g.fill();
+
+  g.fillStyle = "#ffffff";
+  g.font = "800 42px system-ui, sans-serif";
+  g.fillText("CombiBet", 92, 114);
+  g.font = "600 24px system-ui, sans-serif";
+  g.fillStyle = "rgba(255,255,255,0.88)";
+  const who = `${s.bot_name || "Giocatore"}${s.id ? " · " + ticketNo(s.id) : ""}`;
+  g.fillText(who, 92, 156);
+
+  const stKey = safeStatus(s.status);
+  const stLbl = stKey === "won" ? "VINTA" : stKey === "lost" ? "PERSA" : stKey === "void" ? "RIMBORSATA" : "IN CORSO";
+  g.fillStyle = stKey === "won" ? "#059669" : stKey === "lost" ? "#dc2626" : "#111827";
+  g.beginPath(); g.roundRect(W - 280, 86, 188, 56, 28); g.fill();
+  g.fillStyle = "#ffffff"; g.font = "800 24px system-ui, sans-serif"; g.textAlign = "center";
+  g.fillText(stLbl, W - 186, 122); g.textAlign = "left";
+
+  // Legs
+  let y = 246;
+  for (const l of legs) {
+    g.fillStyle = "#1f2634";
+    g.beginPath(); g.roundRect(56, y, W - 112, 92, 18); g.fill();
+    g.fillStyle = l.status === "won" ? "#34d399" : l.status === "lost" ? "#f87171" : "#94a3b8";
+    g.beginPath(); g.arc(88, y + 46, 8, 0, Math.PI * 2); g.fill();
+    g.fillStyle = "#ffffff"; g.font = "700 26px system-ui, sans-serif";
+    g.fillText(`${l.home} – ${l.away}`.slice(0, 44), 114, y + 38);
+    g.fillStyle = "#a5b4fc"; g.font = "600 22px system-ui, sans-serif";
+    g.fillText(pickText(l).slice(0, 52), 114, y + 72);
+    g.fillStyle = "#6ee7b7"; g.font = "800 28px system-ui, sans-serif"; g.textAlign = "right";
+    g.fillText(`@${odd(l.odds)}`, W - 86, y + 54); g.textAlign = "left";
+    y += rowH;
+  }
+
+  // Footer riepilogo
+  y += 18;
+  g.fillStyle = "#151b26";
+  g.beginPath(); g.roundRect(56, y, W - 112, 118, 22); g.fill();
+  g.fillStyle = "#94a3b8"; g.font = "600 20px system-ui, sans-serif";
+  g.fillText("IMPORTO", 92, y + 44);
+  g.fillText("QUOTA TOT.", 420, y + 44);
+  g.fillText(stKey === "won" ? "VINCITA" : "VINCITA POT.", 730, y + 44);
+  g.fillStyle = "#ffffff"; g.font = "800 32px system-ui, sans-serif";
+  g.fillText(eur(s.stake), 92, y + 88);
+  g.fillText(odd(s.total_odds), 420, y + 88);
+  g.fillStyle = stKey === "lost" ? "#f87171" : "#34d399";
+  g.fillText(stKey === "won" ? eur(s.payout) : stKey === "lost" ? "€ 0,00" : eur(s.stake * s.total_odds), 730, y + 88);
+
+  g.fillStyle = "#64748b"; g.font = "600 20px system-ui, sans-serif"; g.textAlign = "center";
+  g.fillText("Gioca gratis con 1.000 € virtuali · bastoncodebro.github.io/schedine-demo", W / 2, Hh - 32);
+
+  const blob = await new Promise(res => cv.toBlob(res, "image/png"));
+  if (!blob) return;
+  const file = new File([blob], `combibet-schedina-${s.id || "bozza"}.png`, { type: "image/png" });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: "CombiBet" }); return; } catch (e) {}
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = file.name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
 function wireDossierButtons(root) {
   root.querySelectorAll("[data-open-match]").forEach(btn => btn.onclick = e => {
     e.stopPropagation();
@@ -1568,6 +2051,19 @@ function wireDossierButtons(root) {
     e.stopPropagation();
     const s = SLIP_SHARE_MAP.get(btn.dataset.waSlip);
     if (s) openWhatsApp(formatSlipWhatsApp(s));
+  });
+  root.querySelectorAll("[data-img-slip]").forEach(btn => btn.onclick = e => {
+    e.stopPropagation();
+    const s = SLIP_SHARE_MAP.get(btn.dataset.imgSlip);
+    if (s) shareSlipImage(s);
+  });
+  root.querySelectorAll("[data-voice]").forEach(btn => btn.onclick = e => {
+    e.stopPropagation();
+    playVoiceUrl(btn.dataset.voice, btn);
+  });
+  root.querySelectorAll("[data-react-key]").forEach(btn => btn.onclick = e => {
+    e.stopPropagation();
+    toggleReaction(btn.dataset.reactKey, btn.dataset.emoji);
   });
   root.querySelectorAll("[data-copy-slip]").forEach(btn => btn.onclick = e => {
     e.stopPropagation();
@@ -1640,7 +2136,7 @@ async function openUserDrawer(id) {
     const normSlips = (sRows || []).map(s => ({
       id: s.id, bot_id: u.id, bot_name: u.username, created_at: s.created_at,
       stake: Number(s.stake), total_odds: Number(s.total_odds), status: s.status, payout: Number(s.payout || 0),
-      settled_at: s.settled_at, note: s.note,
+      settled_at: s.settled_at, note: s.note, system: s.system_json || null,
       legs: (s.user_legs || []).map(l => ({
         id: l.id, event_id: l.event_id, market: l.market, market_label: l.market_label,
         selection: l.selection, odds: Number(l.odds), bookmaker: l.bookmaker,
@@ -1673,7 +2169,8 @@ async function openUserDrawer(id) {
     renderDrawer({
       bot: { id: u.id, name: u.username, nick: "Giocatore", description: `Account registrato · saldo di partenza ${eur(u.start_bankroll)}.`,
              bankroll: u.bankroll, start_bankroll: u.start_bankroll, n: u.n, won: u.won, lost: u.lost, pending: u.pending,
-             at_risk: u.at_risk, equity: u.equity, profit: u.profit, roi: u.roi, best: u.best },
+             at_risk: u.at_risk, equity: u.equity, profit: u.profit, roi: u.roi, best: u.best,
+             reloads_count: u.reloads_count || 0, last_reload_at: u.last_reload_at || null },
       equity: (hRows || []).map(r => [r.ts, Number(r.equity)]),
       daily, markets, streak: { n: Math.abs(streakN), kind: streakKind },
       avg_odds: closedN ? Math.round(100 * oddSum / closedN) / 100 : 0, learning: null, slips: normSlips,
@@ -1684,6 +2181,20 @@ function closeDrawer() {
   drawerBot = null;
   $("overlay").classList.remove("on"); $("drawer").classList.remove("on"); $("drawer").setAttribute("aria-hidden", "true");
   if (!mmState && $("authModal").hidden && $("appModal").hidden) document.body.classList.remove("lock");
+}
+function computeBadges(d, isBot) {
+  const b = d.bot, out = [];
+  const done = (b.won || 0) + (b.lost || 0);
+  if (done >= 5 && (b.won / done) >= 0.6) out.push("🎯 Cecchino");
+  if ((d.slips || []).some(s => s.status === "won" && Number(s.total_odds) >= 5)) out.push("💣 Quota Pazza");
+  if (d.streak?.kind === "won" && d.streak.n >= 3) out.push(`🔥 ${d.streak.n} di fila`);
+  const top3 = lbRows().slice(0, 3).some(r => r.id === b.id);
+  if (top3) out.push("🏆 Podio");
+  const sofia = (S?.bots || []).find(x => x.id === "ia");
+  if (!isBot && sofia && b.equity > sofia.equity && b.n >= 3) out.push("🧠 Batti Sofia");
+  if (b.n >= 20) out.push("💎 Veterano");
+  if (b.reloads_count > 0) out.push("♻️ Ricaricato");
+  return out;
 }
 function renderDrawer(d) {
   D = d; const b = d.bot, c = col(b.id);
@@ -1743,8 +2254,12 @@ function renderDrawer(d) {
         ${dc.bins.map(x => `<tr><td>${esc(x.label)}</td><td class="r">${x.pred_avg}%</td><td class="r"><b>${x.obs_rate}%</b></td><td class="r">${x.n}</td></tr>`).join("")}
       </table>` : ""}` : ""}
     </div>` : "";
+  const badges = computeBadges(d, isBot);
+  const canUserReload = !isBot && ME && b.id === ME.id && b.equity < 50 && (!b.last_reload_at || (Date.now() - Date.parse(b.last_reload_at)) > 7 * 86400_000);
   $("db").innerHTML = `
     <div class="dkpis">${kp.map(([k, v]) => `<div class="kpi"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("")}</div>
+    ${badges.length ? `<div class="badges-row">${badges.map(t => `<span class="trophy-pill">${esc(t)}</span>`).join("")}</div>` : ""}
+    ${canUserReload ? `<div class="notice reload-notice" style="margin:0"><span>Saldo sotto 50 €: ottieni la ricarica settimanale.</span><button type="button" class="btn primary sm" id="drawerReloadBtn">♻️ +250 € gratis</button></div>` : ""}
     ${decCard}${learnCard}
     <div class="card" style="padding:16px 16px 10px"><h3 style="margin:0 0 6px; font-size:15px">Saldo nel tempo</h3>
       <div class="chart-box" id="dChartBox"><svg id="dChart" viewBox="0 0 1000 240" preserveAspectRatio="none" style="width:100%;height:200px;display:block"></svg><div class="chart-tip" id="dChartTip" hidden></div></div></div>
@@ -1760,12 +2275,14 @@ function renderDrawer(d) {
   $("db").querySelectorAll(".tabs button").forEach(x => x.onclick = () => { drawerTab = x.dataset.t; renderDrawer(D); });
   $("db").querySelectorAll("[data-f]").forEach(x => x.onclick = () => { drawerFilter = x.dataset.f; renderDrawer(D); });
   if ($("drawerWaBtn")) $("drawerWaBtn").onclick = () => openWhatsApp(formatPlayerSlipsWhatsApp(d, rows));
+  if ($("drawerReloadBtn")) $("drawerReloadBtn").onclick = () => claimReload($("drawerReloadBtn"));
   wireDossierButtons($("db"));
 }
 $("overlay").onclick = closeDrawer;
 document.addEventListener("keydown", e => {
   if (e.key === "Escape") {
-    if (!$("appModal").hidden) closeAppModal();
+    if ($("sofiaModal") && !$("sofiaModal").hidden) closeSofiaModal();
+    else if (!$("appModal").hidden) closeAppModal();
     else if (!$("authModal").hidden) closeAuthModal();
     else if (mmState) closeMatchModal();
     else if (drawerBot) closeDrawer();
@@ -1858,27 +2375,129 @@ function handleDeepLink() {
   }
 }
 
+/* ---------- Widget "Chiedi a Sofia" (chat + microfono + lettura vocale) ---------- */
+function localSofiaReply(msg) {
+  const q = msg.toLowerCase();
+  if (CART.length && (q.includes("schedina") || q.includes("bozza") || q.includes("pensi") || q.includes("analiz"))) {
+    const chk = analyzeCartAI();
+    const lines = chk?.warns?.length ? chk.warns.map(w => `• ${w}`).join("\n") : "• Nessun campanello d'allarme sui dossier attuali.";
+    return `Valutazione della tua bozza (${CART.length} selezioni): ${chk?.badge || "OK"} (~${chk?.probPct || "?"}%).\n${lines}`;
+  }
+  const hits = INTEL.filter(r => q.split(/\s+/).some(w => w.length >= 4 && `${r.home} ${r.away} ${r.league}`.toLowerCase().includes(w))).slice(0, 3);
+  const pool = hits.length ? hits : INTEL.slice(0, 3);
+  if (!pool.length) return "Non ci sono ancora dossier caricati in questo momento.";
+  return (hits.length ? "Ecco cosa ho trovato nei dossier:" : "Ecco le partite più interessanti di oggi:") + "\n" +
+    pool.map(r => `• ${r.home} – ${r.away}: ${plainText(r.sintesi) || "sfida equilibrata"}`).join("\n");
+}
+function renderSofiaChat() {
+  const chips = [
+    "Qual è la partita più interessante oggi?",
+    "Chi ha assenze pesanti oggi?",
+    ...(CART.length ? ["Cosa ne pensi della mia schedina?"] : []),
+  ];
+  $("sofiaChips").innerHTML = chips.map(c => `<button type="button" class="seg" data-sc="${esc(c)}">${esc(c)}</button>`).join("");
+  $("sofiaChips").querySelectorAll("[data-sc]").forEach(b => b.onclick = () => sendSofiaMsg(b.dataset.sc));
+  if (!SOFIA_CHAT.length) {
+    SOFIA_CHAT.push({ role: "bot", text: "Ciao! Sono Sofia. Chiedimi un parere su una partita, sulle assenze o sulla tua bozza di schedina." });
+  }
+  $("sofiaLog").innerHTML = SOFIA_CHAT.map((m, idx) => `<div class="smsg ${m.role}"><div>${esc(m.text)}</div>${
+    m.role === "bot" && "speechSynthesis" in window ? `<div class="smsg-tools"><button type="button" class="seg" data-speak="${idx}" style="min-height:28px;font-size:11.5px">🔊 Ascolta</button></div>` : ""
+  }</div>`).join("");
+  $("sofiaLog").querySelectorAll("[data-speak]").forEach(b => b.onclick = () => {
+    try {
+      window.speechSynthesis.cancel();
+      const ut = new SpeechSynthesisUtterance(SOFIA_CHAT[+b.dataset.speak]?.text || "");
+      ut.lang = "it-IT";
+      window.speechSynthesis.speak(ut);
+    } catch (e) {}
+  });
+  $("sofiaLog").scrollTop = $("sofiaLog").scrollHeight;
+}
+function openSofiaModal() {
+  $("sofiaModal").hidden = false;
+  document.body.classList.add("lock");
+  renderSofiaChat();
+  $("sofiaInput").focus();
+}
+function closeSofiaModal() {
+  $("sofiaModal").hidden = true;
+  if (!drawerBot && !mmState && $("authModal").hidden && $("appModal").hidden) document.body.classList.remove("lock");
+}
+async function sendSofiaMsg(text) {
+  const q = String(text || "").trim();
+  if (!q) return;
+  SOFIA_CHAT.push({ role: "user", text: q });
+  $("sofiaInput").value = "";
+  $("sofiaSend").disabled = true;
+  renderSofiaChat();
+  let reply = "";
+  try {
+    const r = await fetch(`${SB_URL}/functions/v1/chat-sofia`, {
+      method: "POST",
+      headers: { ...sbHeaders(), "Content-Type": "application/json" },
+      body: JSON.stringify({ message: q, cart: CART, active_event_id: mmState?.eventId || "" }),
+    });
+    if (r.ok) {
+      const d = await r.json();
+      reply = d.reply || "";
+    }
+  } catch (e) {}
+  if (!reply) reply = localSofiaReply(q);
+  SOFIA_CHAT.push({ role: "bot", text: reply });
+  $("sofiaSend").disabled = false;
+  renderSofiaChat();
+}
+if ($("sofiaFab")) $("sofiaFab").onclick = openSofiaModal;
+if ($("sofiaClose")) $("sofiaClose").onclick = closeSofiaModal;
+if ($("sofiaModal")) $("sofiaModal").onclick = e => { if (e.target === $("sofiaModal")) closeSofiaModal(); };
+if ($("sofiaForm")) $("sofiaForm").onsubmit = e => { e.preventDefault(); sendSofiaMsg($("sofiaInput").value); };
+if ($("sofiaMic")) {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    $("sofiaMic").hidden = true;
+  } else {
+    $("sofiaMic").onclick = () => {
+      const rec = new SR();
+      rec.lang = "it-IT";
+      rec.interimResults = false;
+      $("sofiaMic").textContent = "🔴";
+      rec.onresult = ev => {
+        const tr = ev.results?.[0]?.[0]?.transcript || "";
+        $("sofiaInput").value = tr;
+        if (tr) sendSofiaMsg(tr);
+      };
+      rec.onend = () => { $("sofiaMic").textContent = "🎤"; };
+      rec.onerror = () => { $("sofiaMic").textContent = "🎤"; };
+      try { rec.start(); } catch (e) { $("sofiaMic").textContent = "🎤"; }
+    };
+  }
+}
+
 /* ---------- aggiornamento ---------- */
 async function refresh(full) {
   try {
     if (STATIC === null) await detect();
     const st = await api("api/state");
     if (full) {
-      const [h, m, l, intel, cat, dos] = await Promise.all([
+      const [h, m, l, intel, cat, dos, pod] = await Promise.all([
         api("api/history"), api("api/markets"), api("api/leagues"),
         api("api/intel").catch(() => []),
         api("api/events").catch(() => ({ labels: {}, events: [] })),
         api("api/dossiers").catch(() => ({})),
+        api("api/podcast").catch(() => ({})),
       ]);
       H = h; INTEL = Array.isArray(intel) ? intel : [];
       if (cat && Array.isArray(cat.events)) CATALOG = cat;
       if (dos && typeof dos === "object") DOSSIERS = dos;
+      PODCAST = (pod && typeof pod === "object") ? pod : {};
+      renderPodcast();
       renderState(st); renderChart(h); renderRadar(); renderEvents(); renderSlipBox();
       renderMarkets(m); renderLeagues(l);
       if (STATIC) ALLSLIPS = await api("api/slips");
       else ALLSLIPS = await api("api/slips?limit=150").catch(() => []);
       renderHot();
-      await Promise.all([loadFeed(), loadLeaderboard(), loadMe()]);
+      await Promise.all([loadMe(), loadLeaderboard(), loadReactions(), loadConsensus()]);
+      await loadFeed();
       fetchLiveScoreboard(false);
     } else {
       renderState(st);

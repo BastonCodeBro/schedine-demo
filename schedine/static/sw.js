@@ -1,10 +1,11 @@
-const CACHE_NAME = "combibet-shell-v3";
+const CACHE_NAME = "combibet-shell-v4";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
   "./app.js",
   "./logo.svg",
   "./logo-full.svg",
+  "./og-card.png",
   "./manifest.webmanifest",
   "./icons/icon-192.png",
   "./icons/icon-512.png"
@@ -32,7 +33,7 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  const isAsset = /\.(png|svg|ico|webp)$/i.test(url.pathname);
+  const isAsset = /\.(png|svg|ico|webp|mp3|wav)$/i.test(url.pathname);
   if (isAsset) {
     event.respondWith(
       caches.match(req).then((cached) => {
@@ -59,5 +60,35 @@ self.addEventListener("fetch", (event) => {
         return resp;
       })
       .catch(() => caches.match(req).then((c) => c || (req.mode === "navigate" ? caches.match("./index.html") : undefined)))
+  );
+});
+
+self.addEventListener("push", (event) => {
+  let payload = { title: "CombiBet", body: "Nuovo aggiornamento su CombiBet!", url: "./" };
+  try {
+    if (event.data) payload = { ...payload, ...event.data.json() };
+  } catch (e) {
+    if (event.data) payload.body = event.data.text();
+  }
+  event.waitUntil(
+    self.registration.showNotification(payload.title || "CombiBet", {
+      body: payload.body || "",
+      icon: "./icons/icon-192.png",
+      badge: "./icons/icon-192.png",
+      data: { url: payload.url || "./" },
+    })
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const targetUrl = (event.notification.data && event.notification.data.url) || "./";
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+      for (const c of clients) {
+        if ("focus" in c) return c.focus();
+      }
+      if (self.clients.openWindow) return self.clients.openWindow(targetUrl);
+    })
   );
 });

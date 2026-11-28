@@ -40,18 +40,28 @@ def main():
     except Exception as e:
         engine.last_error = f"{type(e).__name__}: {e}"
         traceback.print_exc()
+    try:
+        from schedine import podcast
+        podcast.update(engine.db, engine.cfg)
+    except Exception as e:
+        print(f"[podcast] errore: {type(e).__name__}: {e}")
     with engine.db.lock:
         engine.db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         engine.db.conn.execute("VACUUM")
     api.export_static(engine, os.path.join(args.site, "data"))
     static_dir = os.path.join(ROOT, "schedine", "static")
-    for asset in ("index.html", "privacy.html", "app.js", "sw.js", "manifest.webmanifest", "logo.svg", "logo-full.svg"):
+    for asset in ("index.html", "privacy.html", "app.js", "sw.js", "manifest.webmanifest", "logo.svg", "logo-full.svg", "og-card.png"):
         src = os.path.join(static_dir, asset)
         if os.path.exists(src):
             shutil.copy(src, os.path.join(args.site, asset))
     icons_src = os.path.join(static_dir, "icons")
     if os.path.isdir(icons_src):
         shutil.copytree(icons_src, os.path.join(args.site, "icons"), dirs_exist_ok=True)
+    try:
+        from schedine import telegram_notify
+        telegram_notify.notify(engine.db)
+    except Exception as e:
+        print(f"[telegram] errore: {type(e).__name__}: {e}")
     s = api.state(engine)
     print("Portafogli:", ", ".join(f"{b['name']} {b['equity']:.2f}" for b in s["bots"]))
     print("Partite aperte:", s["open_events"], "- schedine totali:", s["slips"])
