@@ -85,6 +85,9 @@ def _tts_rest(key, model, payload):
     return None, None
 
 
+_TTS_RPD_EXHAUSTED = set()
+
+
 def synthesize_audio(key, items, speakers=None, voice="Kore"):
     """Sintetizza audio singolo o multi-speaker via Gemini 3.8 TTS. Restituisce (bytes, ext, mime) o (None, None, None)."""
     speech_cfg = {"speakers": speakers} if speakers else [{"voice": voice}]
@@ -96,24 +99,37 @@ def synthesize_audio(key, items, speakers=None, voice="Kore"):
         content.append({"type": "text", "text": str(it["text"])[:700], "annotations": [ann]})
 
     raw_bytes = None
-    for model in TTS_MODELS:
+    avail = [m for m in TTS_MODELS if m not in _TTS_RPD_EXHAUSTED] or list(TTS_MODELS)
+    for model in avail:
         payload = {
             "model": model,
             "input": [{"type": "user_input", "content": content}],
             "response_format": {"type": "audio"},
             "generation_config": {"speech_config": speech_cfg},
         }
-        try:
-            raw_bytes, _ = _tts_rest(key, model, payload)
-            if raw_bytes:
+        for attempt in range(2):
+            try:
+                raw_bytes, _ = _tts_rest(key, model, payload)
+                if raw_bytes:
+                    break
+            except urllib.error.HTTPError as e:
+                detail = e.read().decode("utf-8", "replace")[:200]
+                print(f"[podcast] {model} HTTP {e.code}: {detail}")
+                if e.code == 429:
+                    low = detail.lower()
+                    if "per day" in low:
+                        _TTS_RPD_EXHAUSTED.add(model)
+                        break
+                    if attempt == 0 and ("per minute" in low or model == avail[-1]):
+                        time.sleep(22)
+                        continue
+                    break
                 break
-        except urllib.error.HTTPError as e:
-            detail = e.read().decode("utf-8", "replace")[:160]
-            print(f"[podcast] {model} HTTP {e.code}: {detail}")
-            if e.code == 429:
-                continue
-        except Exception as e:
-            print(f"[podcast] {model} errore: {type(e).__name__}: {e}")
+            except Exception as e:
+                print(f"[podcast] {model} errore: {type(e).__name__}: {e}")
+                break
+        if raw_bytes:
+            break
     if not raw_bytes:
         return None, None, None
 
@@ -380,16 +396,20 @@ def update(db, cfg=None):
                     print(f"[podcast] generato vocale {bcfg['name']} ({bcfg['voice']}, {len(audio_bytes) // 1024} KB {ext}) per schedina #{info['slip_id']}")
 
     meta["voices"] = voices_meta
+    db.set_meta("podcast_meta", meta)
 
     # 3. Post Audio Giornalieri sul Feed (ogni giorno i 6 agenti consigliano a voce le partite del giorno)
     today_utc = datetime.utcnow().strftime("%Y-%m-%d")
     cur_daily = meta.get("daily_posts") or []
     need_daily = force or meta.get("daily_date") != today_utc or len(cur_daily) < 4
     if need_daily:
-        daily = _generate_daily_audio_posts(db, cfg, key, today_utc)
-        if daily:
-            meta["daily_posts"] = daily
-            meta["daily_date"] = today_utc
+        try:
+            daily = _generate_daily_audio_posts(db, cfg, key, today_utc)
+            if daily:
+                meta["daily_posts"] = daily
+                meta["daily_date"] = today_utc
+        except Exception as e:
+            print(f"[podcast] post audio errore: {type(e).__name__}: {e}")
 
     db.set_meta("podcast_meta", meta)
     return meta
@@ -398,9 +418,10 @@ def update(db, cfg=None):
 def _pick_daily_menu(db):
     now_iso = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
     rows = db.q(
-        """SELECT e.id, e.home, e.away, e.league, e.kickoff, e.odds_json, e.extra_json,
+        """SELECT e.id, e.home, e.away, e.league, e.kickoff, eo.odds_json,
                   i.data AS intel, d.data AS dos
            FROM events e
+           JOIN event_odds eo ON eo.event_id=e.id
            LEFT JOIN intel i ON i.event_id=e.id
            LEFT JOIN dossiers d ON d.event_id=e.id
            WHERE e.status='open' AND e.kickoff > ?
