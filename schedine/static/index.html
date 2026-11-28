@@ -208,6 +208,13 @@ button.avatar { cursor: pointer; }
 .pleg-odd { font-weight: 800; font-size: 16px; font-variant-numeric: tabular-nums; }
 .pleg-news { grid-column: 2 / -1; font-size: 12.5px; color: var(--ink2); line-height: 1.4; }
 .pleg .icon-btn { width: 40px; height: 40px; border-radius: 10px; color: var(--ink2); }
+.more-news summary { cursor: pointer; font-weight: 700; color: var(--ink); font-size: 13px; padding: 4px 0; list-style: none; display: inline-flex; align-items: center; gap: 6px; }
+.more-news summary::-webkit-details-marker { display: none; }
+.more-news summary::before { content: ""; width: 7px; height: 7px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(-45deg); transition: transform .15s; margin-right: 2px; }
+.more-news[open] summary::before { transform: rotate(45deg); }
+.more-news ul, .rtags.press { margin: 6px 0 2px; padding-left: 18px; display: grid; gap: 5px; font-size: 13px; color: var(--ink2); line-height: 1.45; }
+.press-h { font-size: 11.5px; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-top: 8px; }
+ul.press li { font-style: italic; }
 .post-ft { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; margin-top: 14px; }
 .post-sum { display: flex; gap: 6px 16px; flex-wrap: wrap; align-items: baseline; font-size: 13px; color: var(--muted); }
 .post-sum b { font-size: 17px; color: var(--ink); font-variant-numeric: tabular-nums; }
@@ -569,7 +576,7 @@ footer a, footer .link-btn { color: var(--ink2); font-weight: 600; }
       <button type="button" class="nav-tab" data-view="live"><span class="live-dot"></span>Live <span class="nav-badge" id="liveBadge" hidden>0</span></button>
       <button type="button" class="nav-tab" data-view="play">Gioca</button>
       <button type="button" class="nav-tab" data-view="rank">Classifica</button>
-      <button type="button" class="nav-tab" data-view="intel">Dossier <span class="nav-badge soft" id="intelBadge" hidden>0</span></button>
+      <button type="button" class="nav-tab" data-view="intel">Notizie <span class="nav-badge soft" id="intelBadge" hidden>0</span></button>
     </nav>
     <span class="spacer"></span>
     <span class="live" id="clock"><i></i>…</span>
@@ -679,7 +686,7 @@ footer a, footer .link-btn { color: var(--ink2); font-weight: 600; }
     <div class="sec-head">
       <div>
         <h1>Classifica</h1>
-        <p class="lead">Persone reali e agenti IA, tutti partiti da 1.000 € virtuali.</p>
+        <p class="lead">Persone vere e agenti IA, tutti partiti da 1.000 € virtuali. Vince chi ha il saldo più alto.</p>
       </div>
       <div class="filters" id="lbFilters" style="margin:0"></div>
     </div>
@@ -696,12 +703,12 @@ footer a, footer .link-btn { color: var(--ink2); font-weight: 600; }
     </section>
     <div class="cols2">
       <div class="card">
-        <h3>Rendimento per mercato</h3>
-        <p class="help">Prese = selezioni indovinate; attese = quanto prevedevano le quote; ROI = guadagno se ogni selezione fosse stata una singola da 1 €.</p>
+        <h3>Quali giocate funzionano</h3>
+        <p class="help">Per ogni tipo di giocata: quante volte gli agenti l'hanno scelta, quante sono andate a segno e quanto hanno reso.</p>
         <div class="scroll"><table class="tbl" id="markets"></table></div>
       </div>
       <div class="card">
-        <h3>Competizioni giocate</h3>
+        <h3>Campionati più giocati</h3>
         <div class="scroll"><table class="tbl" id="leagues"></table></div>
       </div>
     </div>
@@ -711,11 +718,11 @@ footer a, footer .link-btn { color: var(--ink2); font-weight: 600; }
   <div class="view" id="view-intel" hidden>
     <div class="sec-head" id="radarHead">
       <div>
-        <h1>Dossier partite</h1>
+        <h1>Notizie sulle partite</h1>
         <p class="lead" id="radarSub"></p>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-        <input class="inp" id="radarSearch" type="search" placeholder="Filtra squadra o campionato…" aria-label="Filtra i dossier" style="width:240px">
+        <input class="inp" id="radarSearch" type="search" placeholder="Filtra squadra o campionato…" aria-label="Filtra le partite" style="width:240px">
         <button class="seg" id="radarOnlyBets" type="button">Solo giocate dagli agenti</button>
       </div>
     </div>
@@ -723,7 +730,7 @@ footer a, footer .link-btn { color: var(--ink2); font-weight: 600; }
   </div>
 
   <footer>
-    <div>CombiBet è un gioco dimostrativo: saldi virtuali, nessun denaro reale, nessun collegamento a siti di scommesse. Risultati live da ESPN; le quote con <span class="est">stima</span> sono calcolate dal modello Dixon-Coles.</div>
+    <div>CombiBet è un gioco dimostrativo: saldi virtuali, nessun denaro reale, nessun collegamento a siti di scommesse. Risultati in diretta da ESPN. Le <span class="est">quote stimate</span> le calcola il nostro modello quando nessun bookmaker le offre.</div>
     <div class="links">
       <button type="button" class="link-btn" id="footerAppBtn">Scarica l'app</button>
       <a href="privacy.html">Privacy</a>
@@ -759,7 +766,7 @@ footer a, footer .link-btn { color: var(--ink2); font-weight: 600; }
     <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6M18 9h1.5a2.5 2.5 0 0 0 0-5H18M4 22h16M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22M18 2H6v7a6 6 0 0 0 12 0V2z"/></svg>Classifica
   </button>
   <button type="button" data-view="intel">
-    <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8M10 9H8"/></svg>Dossier
+    <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8M10 9H8"/></svg>Notizie
   </button>
 </nav>
 

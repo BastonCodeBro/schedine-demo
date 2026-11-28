@@ -9,6 +9,7 @@ Ogni 2 ore (o subito se compaiono nuove partite Core League nelle prossime 10 or
 import json
 import math
 import os
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
@@ -44,15 +45,20 @@ pienamente riflessi nelle quote. Se tutto è già prezzato metti 0.{calibration}
 Rispondi SOLO con JSON valido:
 {{"partite": [{{"id": "M1", "impatto_casa": 0, "impatto_gol": 0.0, "fiducia": 0.5,
   "assenze_casa": [], "assenze_ospite": [], "sconsigliato_su": [], "consiglio_mercato": "",
-  "sintesi": "1-2 frasi chiare in italiano con forma, assenze e contesto",
-  "notizie_chiave": ["fatto concreto 1", "fatto concreto 2"]}}]}}
+  "sintesi": "1-2 frasi semplici in italiano su forma, assenze e contesto",
+  "notizie_chiave": ["notizia 1", "notizia 2", "notizia 3", "notizia 4"]}}]}}
 Regole campi:
 - impatto_casa: punti % da -12 a +12 (negativo = favorisce ospite)
 - impatto_gol: gol attesi totali in più/meno da -0.5 a +0.5
 - fiducia: da 0.0 a 1.0
 - assenze_casa / assenze_ospite: max 4 nomi essenziali (es. "Dybala (out)")
 - sconsigliato_su: lista di esiti da EVITARE assolutamente tra ["1","X","2","Over","Under"] (es. ["1"] se casa decimata/in crisi)
-- consiglio_mercato: eventuale idea sintetica ("1", "1X", "2", "Over 2.5", "Under 2.5", "GG", o "")."""
+- consiglio_mercato: eventuale idea sintetica ("1", "1X", "2", "Over 2.5", "Under 2.5", "GG", o "").
+- sintesi e notizie_chiave le legge un tifoso qualunque nell'app: scrivi frasi brevi e naturali, come un giornalista
+  sportivo. NIENTE numeri statistici, percentuali, medie, quote o sigle (no "pt/g", "xG", "Dixon-Coles", "EV",
+  "Over/Under", nomi di segnali automatici). Si' a nomi di giocatori, allenatori, infortuni, squalifiche, striscia
+  di risultati detta a parole ("non vince da un mese", "tre vittorie di fila"), clima, motivazioni, curiosita'.
+- notizie_chiave: da 3 a 6 notizie diverse tra loro e diverse dalla sintesi, ognuna una frase."""
 
 
 def load(db):
@@ -126,6 +132,22 @@ def _describe(n, ev, info, dossier=None, af_item=None):
     for p in (info.get("social") or [])[:3]:
         lines.append(f"  SOCIAL: {p}")
     return "\n".join(lines)
+
+
+def _headlines(info, limit=6):
+    """Titoli di giornale da mostrare nell'app (senza estratti, date o post social)."""
+    out, seen = [], set()
+    for line in (info.get("notizie_espn") or []) + (info.get("notizie") or []):
+        t = str(line).split(" — ")[0]
+        t = re.sub(r"\s*\(\d{2}/\d{2} \d{2}:\d{2}\)\s*$", "", t).strip()
+        key = t.lower()[:60]
+        if len(t) < 20 or key in seen:
+            continue
+        seen.add(key)
+        out.append(t[:160])
+        if len(out) >= limit:
+            break
+    return out
 
 
 def _needs_core_refresh(db, events):
@@ -223,7 +245,8 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, af_data=None)
                 "sconsigliato_su": avoid,
                 "consiglio_mercato": str(item.get("consiglio_mercato") or "")[:30],
                 "sintesi": str(item.get("sintesi", ""))[:350],
-                "notizie_chiave": [str(x)[:200] for x in (item.get("notizie_chiave") or [])][:4],
+                "notizie_chiave": [str(x)[:200] for x in (item.get("notizie_chiave") or [])][:6],
+                "titoli": _headlines(infos.get(eid, {})),
                 "fonti": len(infos.get(eid, {}).get("notizie") or []) + len(infos.get(eid, {}).get("notizie_espn") or []) + len(infos.get(eid, {}).get("social") or []),
             }
             db.x("INSERT OR REPLACE INTO intel VALUES(?,?,?)", (eid, time.time(), json.dumps(clean, ensure_ascii=False)))

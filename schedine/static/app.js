@@ -51,7 +51,99 @@ const growth = (equity, start) => start ? (equity / start - 1) * 100 : 0;
 const IC_DOC = '<svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8"/></svg>';
 const IC_X = '<svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
 const IC_COPY = '<svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
-const formBoxes = f => f ?`<span class="form-row">${String(f).slice(0, 5).split("").map(c => `<span class="fb ${c === "W" || c === "D" || c === "L" ? c : ""}">${esc(c)}</span>`).join("")}</span>` : "";
+/* ---------- testi semplici per tutti (niente sigle o numeri tecnici) ---------- */
+const AGENT_BIO = {
+  value: "Cerca le quote sbagliate: gioca solo quando un sito paga più di quanto dovrebbe. Puntate piccole e costanti.",
+  favoriti: "Gioca sul sicuro: sceglie le squadre favorite, con vincite piccole ma frequenti.",
+  goal: "Si fida dei numeri: calcola le probabilità di ogni risultato e gioca solo dove i conti tornano.",
+  ia: "È un'intelligenza artificiale: legge notizie, forma e classifiche e costruisce le sue schedine.",
+  caos: "Va a caccia di sorprese: notizie fresche e quote che non si sono ancora adeguate.",
+  decision: "Valuta ogni partita senza guardare le quote e gioca solo dove la pensa diversamente dai bookmaker.",
+};
+const AGENT_WHY = {
+  value: "Ha trovato una quota più alta del normale: se entra, paga più di quanto dovrebbe.",
+  favoriti: "Punta sulla favorita: poco rischio, vincita contenuta.",
+  goal: "Ha fatto i conti con le statistiche di gol e risultati: secondo i numeri conviene.",
+  ia: "Ha letto notizie, forma e classifica e si è fatta un'idea precisa.",
+  caos: "Ha fiutato un'occasione che i bookmaker stanno sottovalutando.",
+  decision: "Ha studiato la partita senza guardare le quote e la vede diversamente dai bookmaker.",
+};
+function pickText(l) {
+  const m = String(l.market || ""), s = String(l.selection || ""), H = l.home || "la squadra di casa", A = l.away || "la squadra ospite";
+  const esito = x => x === "1" ? `Vince ${H}` : x === "2" ? `Vince ${A}` : x === "X" ? "Pareggio" : x;
+  const gol = n => n === 1 ? "1 gol" : `${n} gol`;
+  let r;
+  if (m === "1X2") return esito(s);
+  if (m === "HT1X2") return s === "X" ? "Pareggio nel primo tempo" : `${esito(s)} il primo tempo`;
+  if (m === "DC") return s === "1X" ? `${H} vince o pareggia` : s === "X2" ? `${A} vince o pareggia` : s === "12" ? "Non finisce in pareggio" : s;
+  if (m === "DNB") return `${esito(s)} (soldi indietro se pareggia)`;
+  if ((r = m.match(/^(HT)?OU(\d+(?:\.\d+)?)$/))) {
+    const L = Number(r[2]), ht = r[1] ? " nel primo tempo" : " in tutto";
+    if (s === "Over") return `Almeno ${gol(Math.ceil(L))}${ht}`;
+    if (s === "Under") return Math.floor(L) === 0 ? `Nessun gol${r[1] ? " nel primo tempo" : ""}` : `Al massimo ${gol(Math.floor(L))}${ht}`;
+  }
+  if ((r = m.match(/^([HA])OU(\d+(?:\.\d+)?)$/))) {
+    const L = Number(r[2]), team = r[1] === "H" ? H : A;
+    if (s === "Over") return `${team} segna almeno ${gol(Math.ceil(L))}`;
+    if (s === "Under") return Math.floor(L) === 0 ? `${team} non segna` : `${team} segna al massimo ${gol(Math.floor(L))}`;
+  }
+  if (m === "GGNG") return s === "GG" ? "Segnano entrambe le squadre" : "Almeno una squadra non segna";
+  if (m === "PD") return `Totale gol ${s.toLowerCase()}`;
+  if (m === "MG" && (r = s.match(/^(\d+)\D+(\d+)$/))) return `Tra ${r[1]} e ${r[2]} gol in tutto`;
+  if (m === "CS") return s === "Altro" ? "Un risultato esatto diverso dai soliti" : `Finisce ${s}`;
+  if (m === "COMBO" && (r = s.match(/^([12X])\+(Over|Under)$/))) return `${esito(r[1])} e ${r[2] === "Over" ? "almeno 3 gol" : "al massimo 2 gol"}`;
+  if ((r = m.match(/^AH([+-]\d+(?:\.\d+)?)$/))) {
+    const L = Number(r[1]);
+    if (s === "1") return L < 0 ? `${H} vince con almeno ${Math.floor(-L) + 1} gol di scarto` : Math.floor(L) === 0 ? `${H} vince o pareggia` : `${H} non perde con più di ${Math.floor(L)} gol di scarto`;
+    if (s === "2") return L > 0 ? `${A} vince con almeno ${Math.floor(L) + 1} gol di scarto` : Math.floor(-L) === 0 ? `${A} vince o pareggia` : `${H} non vince con più di ${Math.floor(-L)} gol di scarto`;
+  }
+  return `${s} · ${l.market_label || m}`;
+}
+function plainText(t) {
+  return String(t || "")
+    .replace(/\[[^\]]*\]/g, "")
+    .replace(/\s*\([^)]*\d[^)]*\)/g, "")
+    // frasi intere piene di gergo (il punto dei decimali non chiude la frase)
+    .replace(/(?:[^.!?]|\.(?=\d))*?(?:Dixon-Coles|\bEV\b|@\s*\d|[Ss]tima \d|\bxG\b|Brier|\bCLV\b|Kelly|[Ss]egnale automatico|pt\/g|\b[a-z]+_[a-z_]+\b|\d+\s*%|\b(?:Over|Under)\s*\d)(?:[^.!?]|\.(?=\d))*[.!?]?/g, "")
+    // pezzi di frase con medie e decimali ("con 2.6 punti di media", "e 3.4 gol subiti")
+    .replace(/,?\s+(con|a|da)\s+(?:[a-zà-ù']+\s+){0,2}\d+[.,]\d+\b[^,;]*?(?=\s+e\s|[,;]|\.(?!\d)|$)/gi, "")
+    .replace(/(,|;|\s+e)\s+[^,;:.]*?\d+[.,]\d+[^,;:]*?(?=,|;|:|\s+e\s|\.(?!\d)|$)/g, "")
+    .replace(/\s+([.,;:])/g, "$1").replace(/\.{2,}/g, ".").replace(/\s{2,}/g, " ").trim();
+}
+function matchNews(eventId, leg) {
+  const it = (INTEL || []).find(x => x.event_id === eventId) || {};
+  const dIt = DOSSIERS[eventId]?.intel || {};
+  const pick = (a, b, c) => (a && a.length ? a : b && b.length ? b : c && c.length ? c : []);
+  const items = pick(leg?.notizie, it.notizie_chiave, dIt.notizie_chiave).map(plainText).filter(t => t.length > 15);
+  const titoli = pick(leg?.titoli, it.titoli, dIt.titoli).map(t => String(t)).filter(Boolean);
+  const assH = pick(leg?.assenze_casa, it.assenze_casa, DOSSIERS[eventId]?.injuries_home);
+  const assA = pick(leg?.assenze_ospite, it.assenze_ospite, DOSSIERS[eventId]?.injuries_away);
+  const sintesi = plainText(leg?.news || it.sintesi || dIt.sintesi || "");
+  return { sintesi, items, titoli, assH, assA };
+}
+function newsList(n, home, away, skip = "", withAbsent = true) {
+  const rows = [];
+  n.items.filter(t => !skip || !skip.includes(t.slice(0, 40))).forEach(t => rows.push(`<li>${esc(t)}</li>`));
+  if (!withAbsent) return { rows, press: n.titoli.map(t => `<li>${esc(t)}</li>`), count: rows.length + n.titoli.length };
+  if (n.assH.length) rows.push(`<li><b>Assenti ${esc(home)}:</b> ${esc(n.assH.join(", "))}</li>`);
+  if (n.assA.length) rows.push(`<li><b>Assenti ${esc(away)}:</b> ${esc(n.assA.join(", "))}</li>`);
+  const press = n.titoli.map(t => `<li>${esc(t)}</li>`);
+  return { rows, press, count: rows.length + press.length };
+}
+function chanceText(totalOdds, nLegs) {
+  const o = Number(totalOdds) || 0;
+  if (o <= 1) return "";
+  const p = 1 / o, tutte = nLegs > 1 ? " che entrino tutte" : "";
+  if (p >= 0.9) return "Per i bookmaker è quasi sicura.";
+  const n10 = Math.round(p * 10);
+  return n10 >= 1 ? `Per i bookmaker ci sono circa ${n10} possibilità su 10${tutte}.` : `Per i bookmaker c'è circa 1 possibilità su ${Math.round(o)}${tutte}.`;
+}
+function slipStory(s, isBot) {
+  if (!isBot) return String(s.note || "").trim();
+  const why = String(s.note || "").startsWith("Surebet") ? "Ha combinato quote di siti diversi: vince qualunque cosa succeda." : (AGENT_WHY[s.bot_id] || "");
+  return safeStatus(s.status) === "pending" ? `${why} ${chanceText(s.total_odds, (s.legs || []).length)}`.trim() : why;
+}
+const formBoxes = f => f ?`<span class="form-row">${String(f).slice(0, 5).split("").map(c => `<span class="fb ${c === "W" || c === "D" || c === "L" ? c : ""}" title="${c === "W" ? "Vittoria" : c === "D" ? "Pareggio" : c === "L" ? "Sconfitta" : ""}">${esc({ W: "V", D: "N", L: "P" }[c] || c)}</span>`).join("")}</span>` : "";
 
 let S = null, H = {}, INTEL = [], CATALOG = { labels: {}, events: [] }, DOSSIERS = {}, USERS = [], STATIC = null, ALLSLIPS = [];
 let activeView = "dash", feedTab = "all", chartFocus = null, lbFilter = "";
@@ -568,7 +660,7 @@ function renderRadar() {
     if (q && !`${r.home} ${r.away} ${r.league} ${r.country} ${r.sintesi}`.toLowerCase().includes(q)) return false;
     return true;
   });
-  $("radarSub").textContent = `${rows.length} partite analizzate: tocca una partita per il dossier completo`;
+  $("radarSub").textContent = `${rows.length} partite raccontate dall'IA: tocca una partita per leggere tutto`;
   if (!rows.length) {
     $("radar").innerHTML = `<div class="card empty" style="grid-column:1/-1">Nessuna partita analizzata trovata con questi filtri.</div>`;
     return;
@@ -576,25 +668,20 @@ function renderRadar() {
   $("radar").innerHTML = rows.map(r => {
     const ic = r.impatto_casa || 0, ig = r.impatto_gol || 0;
     const imps = [];
-    if (Math.abs(ic) >= 0.5) imps.push(`<span class="rpill ${ic > 0 ? "pos" : "neg"}">${esc(ic > 0 ? r.home : r.away)} +${Math.abs(ic).toFixed(0)}%</span>`);
-    if (Math.abs(ig) >= 0.05) imps.push(`<span class="rpill ${ig > 0 ? "pos" : "neg"}">Gol ${ig > 0 ? "+" : ""}${ig.toFixed(2).replace(".", ",")}</span>`);
-    if (r.model_lh && r.model_la) imps.push(`<span class="rpill">xG ${r.model_lh.toFixed(1)}–${r.model_la.toFixed(1)}</span>`);
-    imps.push(`<span class="rpill">Fiducia ${Math.round((r.fiducia || 0) * 100)}%</span>`);
+    if (Math.abs(ic) >= 2) imps.push(`<span class="rpill ${ic > 0 ? "pos" : "neg"}">Notizie a favore di ${esc(ic > 0 ? r.home : r.away)}</span>`);
+    if (Math.abs(ig) >= 0.15) imps.push(`<span class="rpill">${ig > 0 ? "Si attendono tanti gol" : "Si attendono pochi gol"}</span>`);
     const injTot = (r.assenze_casa?.length || 0) + (r.assenze_ospite?.length || 0);
-    if (injTot) imps.push(`<span class="rpill warn">${injTot} assenze</span>`);
-    if (r.sconsigliato_su?.length) imps.push(`<span class="rpill neg">No: ${esc(r.sconsigliato_su.join(","))}</span>`);
-    const dec = r.decision || DOSSIERS[r.event_id]?.decision;
-    if (dec?.probs?.["1X2"]) imps.push(`<span class="rpill">Davide 1:${Math.round((dec.probs["1X2"]["1"] || 0) * 100)}% · O2.5:${Math.round((dec.probs?.["OU2.5"]?.Over || 0) * 100)}%</span>`);
-    const tags = (r.notizie_chiave || []).slice(0, 3);
-    const rk = (r.rank_home?.rank || r.rank_away?.rank) ? ` · ${r.rank_home?.rank || "?"}° vs ${r.rank_away?.rank || "?"}°` : "";
+    if (injTot) imps.push(`<span class="rpill warn">${injTot === 1 ? "1 assente" : `${injTot} assenti`}</span>`);
+    const tags = (r.notizie_chiave || []).map(plainText).filter(t => t.length > 15).slice(0, 3);
+    const rk = (r.rank_home?.rank && r.rank_away?.rank) ? ` · ${r.rank_home.rank}ª contro ${r.rank_away.rank}ª in classifica` : "";
     return `<article class="rcard" data-open-dos="${esc(r.event_id)}" data-espn="${esc(r.espn_id || "")}">
       <div class="rmeta"><span>${esc(r.country)} · ${esc(r.league)} · ${esc(when(r.kickoff))}${rk}</span>${phaseBadge(r.kickoff, "pending", r.event_id)}</div>
       <div class="rmatch"><span>${esc(r.home)} – ${esc(r.away)}</span><span class="dos-btn">${IC_DOC}Apri</span></div>
-      ${(r.home_form || r.away_form) ? `<div style="display:flex;gap:8px;align-items:center;font-size:11.5px;color:var(--muted)">Casa ${formBoxes(r.home_form)} · Ospite ${formBoxes(r.away_form)}</div>` : ""}
-      <div class="rimp">${imps.join("")}</div>
-      ${r.sintesi ? `<div class="rsint">${esc(r.sintesi)}</div>` : ""}
+      ${(r.home_form || r.away_form) ? `<div style="display:flex;gap:8px;align-items:center;font-size:11.5px;color:var(--muted)"><span style="flex:none">Ultime partite</span><span style="margin-left:auto;display:grid;gap:3px;justify-items:end"><span>${esc(r.home)} ${formBoxes(r.home_form)}</span><span>${esc(r.away)} ${formBoxes(r.away_form)}</span></span></div>` : ""}
+      ${imps.length ? `<div class="rimp">${imps.join("")}</div>` : ""}
+      ${plainText(r.sintesi) ? `<div class="rsint">${esc(plainText(r.sintesi))}</div>` : ""}
       ${tags.length ? `<ul class="rtags">${tags.map(t => `<li>${esc(t)}</li>`).join("")}</ul>` : ""}
-      ${r.bets && r.bets.length ? `<div class="rbets">${r.bets.map(b => `<button class="rbet" type="button" data-bot="${b.bot_id}" style="--c:${col(b.bot_id)}"><i></i>${esc(b.bot_name)} · ${esc(b.selection)} @ ${odd(b.odds)}</button>`).join("")}</div>` : ""}
+      ${r.bets && r.bets.length ? `<div class="rbets">${r.bets.map(b => `<button class="rbet" type="button" data-bot="${b.bot_id}" style="--c:${col(b.bot_id)}"><i></i>${esc(b.bot_name)}: ${esc(b.market ? pickText({ ...b, home: r.home, away: r.away }) : b.selection)}</button>`).join("")}</div>` : ""}
     </article>`;
   }).join("");
   $("radar").querySelectorAll(".rcard").forEach(card => card.onclick = e => {
@@ -623,7 +710,7 @@ function renderLeaderboard() {
     .map(([v, l]) => `<button class="seg ${lbFilter === v ? "on" : ""}" data-lb="${v}">${l}</button>`).join("");
   $("lbFilters").querySelectorAll(".seg").forEach(b => b.onclick = () => { lbFilter = b.dataset.lb; renderLeaderboard(); });
   const rows = lbRows().filter(r => !lbFilter || r.kind === lbFilter);
-  $("leaderboard").innerHTML = `<tr><th>#</th><th>Giocatore</th><th class="r">Saldo</th><th class="r hide-m">Profitto</th><th class="r">ROI</th><th class="r hide-m">Vinte</th><th class="r hide-m">In corso</th></tr>` +
+  $("leaderboard").innerHTML = `<tr><th>#</th><th>Giocatore</th><th class="r">Saldo</th><th class="r hide-m">Profitto</th><th class="r">Rendimento</th><th class="r hide-m">Vinte</th><th class="r hide-m">In corso</th></tr>` +
     (rows.length ? rows.map((r, i) => {
       const done = r.won + r.lost, isMe = ME && r.kind === "user" && r.id === ME.id;
       return `<tr class="lb-row ${isMe ? "me" : ""}" data-kind="${r.kind}" data-id="${esc(r.id)}" tabindex="0">
@@ -668,7 +755,7 @@ function renderHot() {
       if (!isNaN(t) && t < now - 130 * 60000) continue;
       const g = map.get(l.event_id) || { l, bots: new Map(), picks: new Map() };
       g.bots.set(s.bot_id, s.bot_name);
-      const pk = String(l.market || "").startsWith("OU") ? `${l.selection} ${String(l.market).slice(2)}` : `${l.selection}`;
+      const pk = pickText(l);
       g.picks.set(pk, (g.picks.get(pk) || 0) + 1);
       map.set(l.event_id, g);
     }
@@ -858,7 +945,7 @@ function renderLive() {
           const cls = evRes === true ? "live-won" : evRes === false ? "live-lost" : "";
           const mark = evRes === true ? " ✓" : evRes === false ? " ✗" : "";
           return `<span class="bet-tag ${cls}" style="--c:${col(b.bot_id)}">${esc(b.bot_name)} ${esc(b.sel)}${mark}</span>`;
-        }).join("") + (hasDos ? `<span class="dos-btn">${IC_DOC}Dossier</span>` : "");
+        }).join("") + (hasDos ? `<span class="dos-btn">${IC_DOC}Notizie</span>` : "");
         return `<div class="m-row ${flash ? "goal-flash" : ""}" data-mid="${esc(m.id)}" data-espn="${esc(m.espn_id)}">
           <button type="button" class="star-btn ${fav ? "on" : ""}" data-fav="${esc(m.id)}" title="Preferito">${fav ? "★" : "☆"}</button>
           <div class="m-time ${timeCls}">${flash ? "GOL!" : esc(m.minute)}</div>
@@ -950,8 +1037,8 @@ function renderMatchModal() {
       <div class="mm-team r">${esc(away)}</div>
     </div>
     <div class="tabs" id="mmTabs" style="margin-top:12px">
-      <button type="button" data-mt="dossier" class="${tab === "dossier" ? "on" : ""}">Dossier e analisi</button>
-      <button type="button" data-mt="live" class="${tab === "live" ? "on" : ""}">Cronaca e statistiche</button>
+      <button type="button" data-mt="dossier" class="${tab === "dossier" ? "on" : ""}">Analisi e notizie</button>
+      <button type="button" data-mt="live" class="${tab === "live" ? "on" : ""}">In diretta</button>
       <button type="button" data-mt="table" class="${tab === "table" ? "on" : ""}">Classifica</button>
     </div>`;
   $("mmTabs").querySelectorAll("button").forEach(b => b.onclick = () => { mmState.tab = b.dataset.mt; renderMatchModal(); });
@@ -965,68 +1052,54 @@ function renderMatchModal() {
     const bets = dos.bets || liveBetsIndex().get(eventId) || [];
     const mp = dos.model_probs?.["1X2"], mkp = dos.market_1x2;
 
+    const golWord = v => { const n = Number(v); return !isFinite(n) ? "" : n >= 2 ? "tanti" : n >= 1.2 ? "abbastanza" : "pochi"; };
     const sideBox = (title, stObj, rkObj, fEspn, inj, isHome) => `
       <div class="dos-box">
-        <h4><span>${esc(title)}</span>${rkObj.rank ? `<span class="rpill">${esc(rkObj.rank)}° (${esc(rkObj.pts ?? "?")} pt)</span>` : ""}</h4>
-        <div class="kv"><span>Ultime 5</span><b>${formBoxes(stObj.form5 || fEspn)} ${stObj.ppg5 != null ? `(${Number(stObj.ppg5).toFixed(1)} pt/g)` : ""}</b></div>
-        ${stObj.split_n ? `<div class="kv"><span>${isHome ? "In Casa" : "In Trasferta"} (${esc(stObj.split_n)}g)</span><b>${formBoxes(stObj.split_form5)} (${stObj.split_ppg != null ? Number(stObj.split_ppg).toFixed(1) : "?"} pt/g)</b></div>` : ""}
-        ${stObj.n ? `<div class="kv"><span>Media gol (ult.5)</span><b>${esc(stObj.gf5)} fatti · ${esc(stObj.ga5)} subiti</b></div>` : ""}
-        ${stObj.n ? `<div class="kv"><span>Over 2.5 / GG (10g)</span><b>${Math.round((stObj.over25_10 || 0) * 100)}% / ${Math.round((stObj.btts_10 || 0) * 100)}%</b></div>` : ""}
-        ${stObj.rest_days != null ? `<div class="kv"><span>Riposo</span><b>${esc(stObj.rest_days)} gg (${esc(stObj.games_14d || 0)} gare in 14gg)</b></div>` : ""}
-        ${inj.length ? `<div class="kv"><span>Assenze / Dubbi</span><b style="color:var(--lost);text-align:right">${esc(inj.join(", "))}</b></div>` : ""}
+        <h4><span>${esc(title)}</span>${rkObj.rank ? `<span class="rpill">${esc(rkObj.rank)}ª in classifica</span>` : ""}</h4>
+        ${(stObj.form5 || fEspn) ? `<div class="kv"><span>Ultime partite</span><b>${formBoxes(stObj.form5 || fEspn)}</b></div>` : ""}
+        ${stObj.split_n ? `<div class="kv"><span>${isHome ? "In casa" : "In trasferta"}</span><b>${formBoxes(stObj.split_form5)}</b></div>` : ""}
+        ${stObj.n ? `<div class="kv"><span>Gol</span><b>ne segna ${golWord(stObj.gf5)}, ne subisce ${golWord(stObj.ga5)}</b></div>` : ""}
+        ${stObj.rest_days != null && stObj.rest_days <= 3 ? `<div class="kv"><span>Stanchezza</span><b>ha giocato ${esc(stObj.rest_days)} giorni fa</b></div>` : ""}
+        ${inj.length ? `<div class="kv"><span>Assenti</span><b style="color:var(--lost);text-align:right">${esc(inj.join(", "))}</b></div>` : ""}
       </div>`;
 
-    const modelCard = (dos.model_lh || mp || mkp) ? `
+    const dec = dos.decision, d1x2 = dec?.probs?.["1X2"];
+    const outcomes = [["1", `Vince ${home}`], ["X", "Pareggio"], ["2", `Vince ${away}`]];
+    const davide = d1x2 ? outcomes.reduce((best, o) => ((d1x2[o[0]] || 0) > (d1x2[best[0]] || 0) ? o : best))[1] : "";
+    const favCard = (mkp || davide || dos.h2h?.recent?.length) ? `
       <div class="dos-box">
-        <h4><span>Modello Dixon-Coles e mercato</span>${dos.model_lh ? `<span class="rpill">xG ${esc(dos.model_lh)} – ${esc(dos.model_la)}</span>` : ""}</h4>
-        ${(mp && mkp) ? ["1", "X", "2"].map(k => `
-          <div class="kv"><span>Segno ${k}</span><b>Modello ${Math.round((mp[k] || 0) * 100)}% · Mercato ${Math.round((mkp[k] || 0) * 100)}%</b></div>`).join("") : ""}
-        ${dos.h2h ? `<div class="kv"><span>Scontri diretti (${dos.h2h.n})</span><b>${esc((dos.h2h.recent || []).join(" · ") || dos.h2h.summary || "")}</b></div>` : ""}
+        <h4><span>Chi è favorito</span></h4>
+        ${mkp ? `<div class="help" style="margin:0">Secondo i bookmaker, su 10 partite come questa:</div>
+          ${outcomes.map(([k, l]) => `<div class="kv"><span>${esc(l)}</span><b>circa ${Math.round((mkp[k] || 0) * 10)} volte</b></div>`).join("")}` : ""}
+        ${davide ? `<div class="kv"><span>Davide, che non guarda le quote, dice</span><b>${esc(davide)}</b></div>` : ""}
+        ${dos.h2h?.recent?.length ? `<div class="kv"><span>Ultimi scontri diretti</span><b>${esc(dos.h2h.recent.join(" · "))}</b></div>` : ""}
       </div>` : "";
 
-    const dec = dos.decision;
-    const dc = dec?.checks || {};
-    const d1x2 = dec?.probs?.["1X2"];
-    const decisionCard = dec ? `
+    const nw = matchNews(eventId, null);
+    const nl = newsList(nw, home, away, nw.sintesi, false);
+    const intelCard = (nw.sintesi || nl.count) ? `
       <div class="dos-box">
-        <h4><span>Davide · Decision 1 (senza guardare le quote)</span>${dec.conf?.["1X2"] != null ? `<span class="rpill">Confidenza ${Math.round(dec.conf["1X2"] * 100)}%</span>` : ""}</h4>
-        ${d1x2 ? ["1", "X", "2"].map(k => `
-          <div class="kv"><span>Segno ${k}</span><b>Decision 1 ${Math.round((d1x2[k] || 0) * 100)}%${mkp?.[k] != null ? ` · Mercato ${Math.round(mkp[k] * 100)}%` : ""}${mp?.[k] != null ? ` · DC ${Math.round(mp[k] * 100)}%` : ""}</b></div>`).join("") : ""}
-        ${dec.probs?.["OU2.5"] ? `<div class="kv"><span>Over 2.5 / Under 2.5</span><b>${Math.round((dec.probs["OU2.5"].Over || 0) * 100)}% / ${Math.round((dec.probs["OU2.5"].Under || 0) * 100)}%</b></div>` : ""}
-        ${dec.probs?.["GGNG"] ? `<div class="kv"><span>Goal / No Goal</span><b>${Math.round((dec.probs["GGNG"].GG || 0) * 100)}% / ${Math.round((dec.probs["GGNG"].NG || 0) * 100)}%</b></div>` : ""}
-        <div class="rimp">
-          <span class="rpill">Chiarezza ${(dc.data_clarity ?? 0).toFixed(1)}/3</span>
-          <span class="rpill ${(dc.trap_prob || 0) > 0.65 ? "neg" : ""}">Trappola ${Math.round((dc.trap_prob || 0) * 100)}%</span>
-          <span class="rpill ${(dc.home_risk || 0) >= 2.2 ? "warn" : ""}">Rischio Casa ${(dc.home_risk ?? 0).toFixed(1)}/3</span>
-          <span class="rpill ${(dc.away_risk || 0) >= 2.2 ? "warn" : ""}">Rischio Ospite ${(dc.away_risk ?? 0).toFixed(1)}/3</span>
-          <span class="rpill">Edge campo ${(dc.home_edge ?? 2).toFixed(1)}/4</span>
-          <span class="rpill">Ritmo gol ${(dc.goal_tempo ?? 1.5).toFixed(1)}/3</span>
-        </div>
-      </div>` : "";
-
-    const intelCard = (it.sintesi || (it.notizie_chiave || []).length || dos.af_advice) ? `
-      <div class="dos-box">
-        <h4><span>Notizie e analisi IA</span>${it.fiducia != null ? `<span class="rpill">Fiducia ${Math.round(it.fiducia * 100)}%</span>` : ""}</h4>
-        ${it.sintesi ? `<div style="font-size:13px;color:var(--ink2);line-height:1.45">${esc(it.sintesi)}</div>` : ""}
-        ${it.sconsigliato_su?.length ? `<div class="rimp"><span class="rpill neg">Esiti sconsigliati: ${esc(it.sconsigliato_su.join(", "))}</span></div>` : ""}
-        ${(it.notizie_chiave || []).length ? `<ul class="rtags">${it.notizie_chiave.map(t => `<li>${esc(t)}</li>`).join("")}</ul>` : ""}
-        ${dos.af_advice ? `<div class="help" style="margin:0">API-Football: ${esc(dos.af_advice)}</div>` : ""}
+        <h4><span>Notizie</span></h4>
+        ${nw.sintesi ? `<div style="font-size:14px;color:var(--ink2);line-height:1.5">${esc(nw.sintesi)}</div>` : ""}
+        ${nl.rows.length ? `<ul class="rtags">${nl.rows.join("")}</ul>` : ""}
+        ${nl.press.length ? `<div class="press-h">Dalla stampa</div><ul class="rtags press">${nl.press.join("")}</ul>` : ""}
       </div>` : "";
 
     const betsCard = bets.length ? `
       <div class="dos-box">
-        <h4><span>Giocate degli agenti su questa partita</span><span class="rpill">${bets.length}</span></h4>
-        ${bets.map(b => `<div style="padding:8px 10px;border-radius:10px;background:var(--chip);font-size:12.5px">
-          <b style="color:${col(b.bot_id)}">${esc(b.bot_name)}</b> · <span class="pick">${esc(b.market)}:${esc(b.selection)}</span> @ <b>${odd(b.odds)}</b>
-          ${b.note ? `<div style="margin-top:4px;color:var(--ink2)">${esc(b.note)}</div>` : ""}
+        <h4><span>Cosa hanno giocato gli agenti</span></h4>
+        ${bets.map(b => `<div style="padding:8px 10px;border-radius:10px;background:var(--chip);font-size:13px">
+          <b style="color:${col(b.bot_id)}">${esc(b.bot_name)}</b>: ${esc(b.market ? pickText({ ...b, home, away }) : b.selection)} · quota <b>${odd(b.odds)}</b>
+          ${AGENT_WHY[b.bot_id] ? `<div style="margin-top:4px;color:var(--ink2)">${esc(AGENT_WHY[b.bot_id])}</div>` : ""}
         </div>`).join("")}
       </div>` : "";
 
-    const hasAny = hs.n || aws.n || it.sintesi || dos.model_lh || dec || bets.length;
+    const hasAny = hs.n || aws.n || nw.sintesi || nl.count || mkp || bets.length;
     body.innerHTML = hasAny ? `
+      ${intelCard}
       <div class="dos-grid">${sideBox(home, hs, rh, dos.espn_form_home, injH, true)}${sideBox(away, aws, ra, dos.espn_form_away, injA, false)}</div>
-      ${modelCard}${decisionCard}${intelCard}${betsCard}
-    ` : `<div class="card empty">Dossier dettagliato non ancora disponibile per questa competizione (i bot analizzano i campionati principali). Prova le schede <b>Cronaca e statistiche</b> o <b>Classifica</b>.</div>`;
+      ${favCard}${betsCard}
+    ` : `<div class="card empty">Per questa partita non c'è ancora un'analisi: gli agenti seguono i campionati principali. Prova le schede <b>In diretta</b> o <b>Classifica</b>.</div>`;
   } else if (tab === "live") {
     if (!summary) { body.innerHTML = `<div class="card empty">Caricamento dati live da ESPN…</div>`; return; }
     const events = (summary.keyEvents || []).filter(ev => ev.text || ev.shortText);
@@ -1175,7 +1248,7 @@ function renderEvents() {
       <div class="match-top">
         <div style="min-width:0">
           <div class="match-meta"><span>${esc(ev.country)} · ${esc(ev.league)} · ${esc(when(ev.kickoff))}${rk}</span>
-            ${(ev.has_dossier || ev.has_intel) ? `<button type="button" class="dos-btn" data-dos="${esc(ev.id)}" data-espn="${esc(ev.espn_id || "")}">${IC_DOC}Dossier${ev.has_intel ? " + IA" : ""}</button>` : ""}
+            ${(ev.has_dossier || ev.has_intel) ? `<button type="button" class="dos-btn" data-dos="${esc(ev.id)}" data-espn="${esc(ev.espn_id || "")}">${IC_DOC}Notizie</button>` : ""}
           </div>
           <div class="match-teams">${esc(ev.home)} – ${esc(ev.away)}</div>
           ${(ev.home_form || ev.away_form) ? `<div style="margin-top:4px;font-size:11px;color:var(--muted);display:flex;gap:8px;flex-wrap:wrap">Casa ${formBoxes(ev.home_form)} · Ospite ${formBoxes(ev.away_form)}</div>` : ""}
@@ -1303,14 +1376,15 @@ function formatSlipWhatsApp(s) {
       ? ` [${l.score.h}-${l.score.a}]`
       : (lv && (lv.state === "in" || lv.state === "post") && lv.h != null ? ` [${lv.h}-${lv.a}]` : "");
     lines.push(`• *${l.home} - ${l.away}*${sc}`);
-    lines.push(`  ${l.market_label || l.market}: *${l.selection}* @ ${odd(l.odds)}${l.kickoff ? " · " + hm(l.kickoff) : ""}`);
+    lines.push(`  ${pickText(l)} · quota *${odd(l.odds)}*${l.kickoff ? " · " + hm(l.kickoff) : ""}`);
   }
   lines.push("");
   if (s.status === "won") lines.push(`💶 Importo: ${eur(s.stake)} · Quota tot: *${odd(s.total_odds)}* · ✅ Vinta: *${eur(s.payout)}*`);
   else if (s.status === "lost") lines.push(`💶 Importo: ${eur(s.stake)} · Quota tot: *${odd(s.total_odds)}* · ❌ Persa`);
   else if (s.status === "void") lines.push(`💶 Importo: ${eur(s.stake)} · Quota tot: *${odd(s.total_odds)}* · ↩️ Rimborsata: ${eur(s.payout)}`);
   else lines.push(`💶 Importo: ${eur(s.stake)} · Quota tot: *${odd(s.total_odds)}* · Vincita pot: *${eur(s.stake * s.total_odds)}*`);
-  if (s.note) lines.push(`💬 ${String(s.note).trim().slice(0, 160)}`);
+  const story = slipStory(s, isBot);
+  if (story) lines.push(`💬 ${story.slice(0, 200)}`);
   lines.push("");
   lines.push(`🔗 ${PUBLIC_URL}?${isBot ? "bot" : "user"}=${encodeURIComponent(s.bot_id)}`);
   return lines.join("\n");
@@ -1326,7 +1400,7 @@ function formatPlayerSlipsWhatsApp(d, rows) {
     : [...rows].sort((a, x) => ((x.status === "pending") - (a.status === "pending")) || (x.id - a.id));
   const header = [
     `⚽ *CombiBet* · Schedine di *${b.name}* (${role})`,
-    `💰 Saldo: ${eur(b.equity)} · Profitto: ${eur(b.profit)} · ROI ${pct(b.roi)}`,
+    `💰 Saldo: ${eur(b.equity)} · Guadagno: ${eur(b.profit)}`,
     `📋 Filtro: ${fltLabel} (${ordered.length} schedine)`,
     "",
   ];
@@ -1338,7 +1412,7 @@ function formatPlayerSlipsWhatsApp(d, rows) {
   let shown = 0;
   for (const s of ordered.slice(0, 5)) {
     const stKey = safeStatus(s.status);
-    const legsTxt = (s.legs || []).map(l => `${l.home}-${l.away} (${l.selection} @${odd(l.odds)})`).join(" + ");
+    const legsTxt = (s.legs || []).map(l => `${l.home}-${l.away}: ${pickText(l)}`).join(" + ");
     const outTxt = s.status === "won" ? `Vinta ${eur(s.payout)}` : s.status === "lost" ? "Persa" : s.status === "void" ? "Rimborsata" : `Pot. ${eur(s.stake * s.total_odds)}`;
     const entry = `${ST_EMOJI[stKey] || ""} *${ticketNo(s.id)}* · ${eur(s.stake)} @ ${odd(s.total_odds)} → ${outTxt}\n  ${legsTxt}`;
     const testLen = [...header, ...body, entry, ...footer].join("\n").length;
@@ -1383,6 +1457,7 @@ function copyableLegs(s, evMap = playableEvents()) {
 function slipHTML(s, compact, evMap) {
   const noteTxt = s.note || "";
   const isBot = Boolean(S?.bots?.some(b => b.id === s.bot_id));
+  const story = slipStory(s, isBot);
   let anyLive = false;
   const legs = s.legs.map(l => {
     const lv = LIVE_BY_ID[l.event_id];
@@ -1399,28 +1474,33 @@ function slipHTML(s, compact, evMap) {
       if (evR === true) dotCls = "won";
       else if (evR === false) dotCls = "lost";
     }
-    const est = l.estimated ? `<span class="est" title="Quota stimata dal modello">stima</span>` : "";
-    const clv = l.clv != null ? `<span class="clv ${sgn(l.clv)}" title="Closing line value">CLV ${pct(l.clv)}</span>` : "";
+    const est = l.estimated ? `<span class="est" title="Nessun bookmaker la offre: quota calcolata dal modello">quota stimata</span>` : "";
     const injN = (l.assenze_casa?.length || 0) + (l.assenze_ospite?.length || 0);
     const injBadge = injN ? `<span class="phase soon">${injN} assenze</span>` : "";
     const dosBtn = (l.has_dossier || l.espn_id || String(l.event_id || "").startsWith("espn-"))
-      ? `<button type="button" class="icon-btn" data-open-match="${esc(l.event_id)}" data-espn="${esc(l.espn_id || "")}" title="Dossier della partita" aria-label="Dossier di ${esc(l.home)} – ${esc(l.away)}">${IC_DOC}</button>`
+      ? `<button type="button" class="icon-btn" data-open-match="${esc(l.event_id)}" data-espn="${esc(l.espn_id || "")}" title="Notizie e analisi della partita" aria-label="Notizie su ${esc(l.home)} – ${esc(l.away)}">${IC_DOC}</button>`
       : `<span></span>`;
-    const showNews = l.news && !noteTxt.includes(l.news.slice(0, 40));
+    const news = plainText(l.news);
+    const showNews = news.length > 25 && !story.includes(news.slice(0, 40));
+    const nl = newsList(matchNews(l.event_id, l), l.home, l.away, showNews ? news : "");
+    const more = nl.count ? `<details class="more-news"><summary>Altre notizie (${nl.count})</summary>
+        ${nl.rows.length ? `<ul>${nl.rows.join("")}</ul>` : ""}
+        ${nl.press.length ? `<div class="press-h">Dalla stampa</div><ul class="press">${nl.press.join("")}</ul>` : ""}</details>` : "";
     return `<div class="pleg">
       <span class="dot ${dotCls}" title="${esc(ST[dotCls] || "")}"></span>
       <div class="pleg-info">
         <div class="pleg-match"><span>${esc(l.home)} – ${esc(l.away)}</span>${sc}</div>
-        <div class="pleg-meta"><b>${esc(l.selection)}</b> · ${esc(l.market_label || l.market)}</div>
-        <div class="pleg-meta" style="margin-top:0">${esc(l.league)} · ${esc(when(l.kickoff))}${phaseBadge(l.kickoff, l.status, l.event_id)}${est}${clv}${injBadge}</div>
+        <div class="pleg-meta"><b>${esc(pickText(l))}</b></div>
+        <div class="pleg-meta" style="margin-top:0">${esc(l.league)} · ${esc(when(l.kickoff))}${phaseBadge(l.kickoff, l.status, l.event_id)}${est}${injBadge}</div>
       </div>
       <span class="pleg-odd">${odd(l.odds)}</span>
       ${dosBtn}
-      ${showNews ? `<div class="pleg-news">${esc(l.news)}</div>` : ""}
+      ${showNews ? `<div class="pleg-news">${esc(news)}</div>` : ""}
+      ${more ? `<div class="pleg-news">${more}</div>` : ""}
     </div>`;
   }).join("");
   const kind = s.legs.length === 1 ? "Singola" : `Multipla da ${s.legs.length}`;
-  const sure = noteTxt.startsWith("Surebet") ? `<span class="sure">SUREBET</span>` : "";
+  const sure = noteTxt.startsWith("Surebet") ? `<span class="sure">Vincita sicura</span>` : "";
   const c = col(s.bot_id);
   const stKey = safeStatus(s.status);
   const shareKey = `${s.bot_id}:${s.id}`;
@@ -1439,10 +1519,10 @@ function slipHTML(s, compact, evMap) {
          <div class="post-meta"><span class="tno">${ticketNo(s.id)}</span><span>·</span><span>${esc(when(s.created_at))}</span></div></div>`
     : `<button type="button" class="avatar" style="--c:${c}" data-open-bot="${esc(s.bot_id)}" data-kind="${isBot ? "bot" : "user"}" aria-label="Profilo di ${esc(s.bot_name)}">${esc((s.bot_name || "?")[0].toUpperCase())}</button>
        <div class="post-who"><div class="post-name">${esc(s.bot_name)} <span class="nick">${esc(nick)}</span></div>
-         <div class="post-meta"><span title="${esc(when(s.created_at))}">${esc(ago(s.created_at))}</span><span>·</span><span>${kind}</span><span>·</span><span class="tno">${ticketNo(s.id)}</span>${sure}</div></div>`;
+         <div class="post-meta"><span title="${esc(when(s.created_at))}">${esc(ago(s.created_at))}</span><span>·</span><span>${kind}</span>${sure}</div></div>`;
   return `<article class="post" style="--c:${c}">
     <div class="post-hd">${head}<span class="st ${live ? "live" : stKey}">${live ? "Live" : ST[stKey]}</span></div>
-    ${noteTxt ? `<p class="post-text">${esc(noteTxt)}</p>` : ""}
+    ${story ? `<p class="post-text">${esc(story)}</p>` : ""}
     <div class="post-legs">${legs}</div>
     <div class="post-ft">
       <div class="post-sum">${sum}</div>
@@ -1520,9 +1600,9 @@ async function loadFeed() {
   wireDossierButtons($("feed"));
 }
 function renderMarkets(rows) {
-  $("markets").innerHTML = `<tr><th>Mercato</th><th class="r">Sel.</th><th class="r">Prese</th><th class="r">Attese</th><th class="r">ROI</th></tr>` +
-    (rows.length ? rows.map(r => `<tr><td>${esc(r.label)}</td><td class="r">${r.n}</td><td class="r">${r.hit}%</td><td class="r">${r.exp_hit}%</td><td class="r ${r.flat_roi > 0 ? "pos" : "neg"}">${pct(r.flat_roi)}</td></tr>`).join("")
-      : `<tr><td colspan="5" class="empty">In attesa dei primi risultati…</td></tr>`);
+  $("markets").innerHTML = `<tr><th>Tipo di giocata</th><th class="r">Giocate</th><th class="r">Indovinate</th><th class="r">Rendimento</th></tr>` +
+    (rows.length ? rows.map(r => `<tr><td>${esc(r.label)}</td><td class="r">${r.n}</td><td class="r">${r.hit}%</td><td class="r ${r.flat_roi > 0 ? "pos" : "neg"}">${pct(r.flat_roi)}</td></tr>`).join("")
+      : `<tr><td colspan="4" class="empty">In attesa dei primi risultati…</td></tr>`);
 }
 function renderLeagues(rows) {
   $("leagues").innerHTML = `<tr><th>Competizione</th><th class="r">Schedine</th><th class="r">Vinte</th><th class="r">Perse</th></tr>` +
@@ -1618,17 +1698,16 @@ function renderDrawer(d) {
     ${ME && b.id === ME.id ? `<button type="button" class="btn sm ghost" id="drawerLogout">Esci</button>` : ""}
     <button type="button" class="wa-btn wa-mini" id="drawerWaHead" title="Invia le schedine su WhatsApp" aria-label="Invia le schedine su WhatsApp">${WA_SVG}<span class="hide-m">WhatsApp</span></button>
     <button class="close" id="close" aria-label="Chiudi">${IC_X}</button>`;
-  $("dhIntro").hidden = !b.description; $("dhIntro").innerHTML = b.description ? `<p>${esc(b.description)}</p>` : "";
+  const bio = AGENT_BIO[b.id] || b.description;
+  $("dhIntro").hidden = !bio; $("dhIntro").innerHTML = bio ? `<p>${esc(bio)}</p>` : "";
   $("close").onclick = closeDrawer;
   if ($("drawerFollow")) $("drawerFollow").onclick = () => toggleFollow(b.id);
   if ($("drawerLogout")) $("drawerLogout").onclick = doLogout;
   $("drawerWaHead").onclick = () => openWhatsApp(formatPlayerSlipsWhatsApp(d, rows));
   const streak = d.streak && d.streak.n ? `${d.streak.n} ${d.streak.kind === "won" ? (d.streak.n > 1 ? "vinte" : "vinta") : (d.streak.n > 1 ? "perse" : "persa")} di fila` : "—";
   const kp = [["Saldo", eur(b.equity)], ["Profitto", `<span class="${b.profit > 0 ? "pos" : b.profit < 0 ? "neg" : ""}">${eur(b.profit)}</span>`],
-              ["ROI", pct(b.roi)], ["CLV medio", b.clv != null ? `<span class="${sgn(b.clv)}">${pct(b.clv)}</span>` : "—"],
-              ["Schedine vinte", `${done ? Math.round(100 * b.won / done) : 0}%`], ["Schedine", b.n],
-              ["In gioco", eur(b.at_risk)], ["Quota media", d.avg_odds ? d.avg_odds.toLocaleString("it-IT") : "—"],
-              ["Vincita più alta", eur(b.best)], ["Serie", streak]];
+              ["Schedine giocate", b.n], ["Vinte", done ? `${b.won} su ${done}` : "—"],
+              ["In gioco ora", eur(b.at_risk)], ["Vincita più alta", eur(b.best)], ["Serie", streak]];
   const days = d.daily.slice(0, 30);
   const maxAbs = Math.max(1, ...days.map(r => Math.abs(r.profit)));
   const bars = days.length ? days.map(r => {
@@ -1637,17 +1716,16 @@ function renderDrawer(d) {
       <div class="track"><div class="fill" style="left:${pos ? 50 : 50 - w}%; width:${Math.max(w, .6)}%; background:${pos ? "var(--won)" : "var(--lost)"}"></div></div>
       <b class="${pos ? "pos" : "neg"}" style="text-align:right">${eur(r.profit)}</b></div>`;
   }).join("") : `<div class="empty" style="padding:12px 0">Nessuna giornata chiusa ancora: le prime schedine si chiudono a fine partita.</div>`;
-  const mk = d.markets.length ? `<table class="tbl"><tr><th>Mercato</th><th class="r">Selezioni</th><th class="r">Prese</th><th class="r">Quota media</th></tr>
+  const mk = d.markets.length ? `<table class="tbl"><tr><th>Tipo di giocata</th><th class="r">Giocate</th><th class="r">Indovinate</th><th class="r">Quota media</th></tr>
       ${d.markets.map(r => `<tr><td>${esc(r.label)}</td><td class="r">${r.n}</td><td class="r">${r.hit}%</td><td class="r">${r.avg_odds}</td></tr>`).join("")}</table>`
       : `<div class="empty">Nessuna selezione refertata ancora.</div>`;
   const lr = d.learning;
-  const learnCard = lr ? `<div class="card learn" style="padding:16px">
-      <div class="learn-head"><h3 style="margin:0; font-size:15px">Apprendimento dai dati</h3>
-        <span class="rpill ${lr.active ? "pos" : ""}">${lr.active ? "Attivo" : "In raccolta dati"}${lr.stake_mult && lr.stake_mult !== 1 ? ` · puntate ${Math.round(lr.stake_mult * 100)}%` : ""}</span></div>
-      <div style="font-size:13px; color:var(--ink2)">${esc(lr.note)}</div>
-      ${(lr.favored?.length || lr.avoided?.length) ? `<div class="learn-tags">${(lr.favored || []).map(t => `<span class="rpill pos">▲ ${esc(t)}</span>`).join("")}${(lr.avoided || []).map(t => `<span class="rpill neg">▼ ${esc(t)}</span>`).join("")}</div>` : ""}
+  const learnCard = lr ? `<div class="card learn" style="padding:14px 16px">
+      <div style="font-size:14px; color:var(--ink2)">${lr.active
+        ? `Impara dai risultati: ${lr.stake_mult && lr.stake_mult < 1 ? "dopo qualche errore ora punta un po' meno" : lr.stake_mult && lr.stake_mult > 1 ? "le cose vanno bene e ora punta un po' di più" : "sta adattando le sue scelte a quello che funziona"}.`
+        : "Sta ancora raccogliendo risultati: tra un po' inizierà ad adattare le sue scelte."}</div>
     </div>` : "";
-  const dc = d.decision_cal;
+  const dc = null && d.decision_cal;
   const decCard = dc ? `<div class="card learn" style="padding:16px">
       <div class="learn-head"><h3 style="margin:0; font-size:15px">Quanto è calibrato Davide</h3>
         <span class="rpill ${dc.samples > 0 && dc.brier_decision <= dc.brier_market ? "pos" : ""}">${dc.samples} refertate / ${dc.evaluated_total} valutate · blend ${Math.round((dc.blend_weight || 0.32) * 100)}%</span></div>
@@ -1672,7 +1750,7 @@ function renderDrawer(d) {
       <div class="chart-box" id="dChartBox"><svg id="dChart" viewBox="0 0 1000 240" preserveAspectRatio="none" style="width:100%;height:200px;display:block"></svg><div class="chart-tip" id="dChartTip" hidden></div></div></div>
     <div class="card" style="padding:16px"><h3 style="margin:0 0 10px; font-size:15px">Giorno per giorno</h3><div class="bars">${bars}</div></div>
     <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap">
-      <div class="tabs"><button data-t="slips" class="${drawerTab === "slips" ? "on" : ""}">Schedine (${d.slips.length})</button><button data-t="markets" class="${drawerTab === "markets" ? "on" : ""}">Per mercato</button></div>
+      <div class="tabs"><button data-t="slips" class="${drawerTab === "slips" ? "on" : ""}">Schedine (${d.slips.length})</button><button data-t="markets" class="${drawerTab === "markets" ? "on" : ""}">Per tipo di giocata</button></div>
       ${drawerTab === "slips" ? `<div class="filters" style="margin:0">${[["", "Tutte"], ["pending", "In corso"], ["won", "Vinte"], ["lost", "Perse"], ["void", "Rimborsate"]]
         .map(([v, l]) => `<button class="seg ${drawerFilter === v ? "on" : ""}" data-f="${v}">${l}</button>`).join("")}</div>
         <button type="button" class="wa-btn" id="drawerWaBtn" style="margin-left:auto">${WA_SVG}<span>Invia su WhatsApp (${rows.length})</span></button>` : ""}

@@ -100,6 +100,8 @@ def slips(engine, bot="", status="", limit=40):
             it = json.loads(l.pop("intel") or "null")
             dos = json.loads(l.pop("dossier", None) or "null") or {}
             l["news"] = it.get("sintesi") if it and it.get("sintesi") else None
+            l["notizie"] = (it or {}).get("notizie_chiave") or []
+            l["titoli"] = (it or {}).get("titoli") or []
             l["home_form"] = (dos.get("home_stats") or {}).get("form5") or ex.get("home_form") or ""
             l["away_form"] = (dos.get("away_stats") or {}).get("form5") or ex.get("away_form") or ""
             l["home_rank"] = (dos.get("rank_home") or {}).get("rank")
@@ -229,6 +231,7 @@ def intel_feed(engine, limit=40):
             "sintesi": d.get("sintesi", ""), "notizie_chiave": d.get("notizie_chiave") or [],
             "assenze_casa": d.get("assenze_casa") or dos.get("injuries_home") or [],
             "assenze_ospite": d.get("assenze_ospite") or dos.get("injuries_away") or [],
+            "titoli": d.get("titoli") or [],
             "sconsigliato_su": d.get("sconsigliato_su") or [],
             "consiglio_mercato": d.get("consiglio_mercato") or "",
             "home_form": hs.get("form5") or ex.get("home_form") or "",
