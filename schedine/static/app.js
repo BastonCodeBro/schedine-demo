@@ -571,8 +571,7 @@ function renderPodcast() {
   const speeds = [1, 1.25, 1.5];
   let spIdx = 0;
   playBtn.onclick = () => {
-    stopSofiaChatAudio();
-    if (activeVoiceAudio && !activeVoiceAudio.paused) { activeVoiceAudio.pause(); }
+    stopAllAudio(aud);
     if (aud.paused) { aud.play().catch(() => {}); playBtn.textContent = "❚❚"; }
     else { aud.pause(); playBtn.textContent = "▶"; }
   };
@@ -593,15 +592,33 @@ function renderPodcast() {
     aud.currentTime = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) * aud.duration;
   };
 }
-function stopSofiaChatAudio() {
-  if (sofiaChatAudio) {
+function stopAllAudio(exceptEl = null) {
+  const podAud = $("podAudio");
+  if (podAud && podAud !== exceptEl && !podAud.paused) {
+    podAud.pause();
+    if ($("podPlayBtn")) $("podPlayBtn").textContent = "▶";
+  }
+  if (activeVoiceAudio && activeVoiceAudio !== exceptEl && !activeVoiceAudio.paused) {
+    activeVoiceAudio.pause();
+    if (activeVoiceBtn) {
+      activeVoiceBtn.classList.remove("on");
+      activeVoiceBtn.textContent = activeVoiceBtn.dataset?.voiceLabel || "▶ Vocale";
+    }
+  }
+  if (sofiaChatAudio && sofiaChatAudio !== exceptEl && !sofiaChatAudio.paused) {
     sofiaChatAudio.pause();
     if (sofiaChatBtn) sofiaChatBtn.textContent = "🔊 Ascolta Sofia";
     sofiaChatBtn = null;
   }
+  document.querySelectorAll("audio.ap-aud").forEach(a => {
+    if (a !== exceptEl && !a.paused) a.pause();
+    if (a !== exceptEl && a._playBtn) a._playBtn.textContent = "▶";
+  });
+}
+function stopSofiaChatAudio() {
+  stopAllAudio();
 }
 function playVoiceUrl(url, btn) {
-  stopSofiaChatAudio();
   const baseLabel = btn?.dataset?.voiceLabel || "▶ Vocale";
   if (activeVoiceAudio && activeVoiceBtn === btn && !activeVoiceAudio.paused) {
     activeVoiceAudio.pause();
@@ -609,15 +626,7 @@ function playVoiceUrl(url, btn) {
     btn.textContent = baseLabel;
     return;
   }
-  if (activeVoiceAudio) {
-    activeVoiceAudio.pause();
-    if (activeVoiceBtn) {
-      activeVoiceBtn.classList.remove("on");
-      activeVoiceBtn.textContent = activeVoiceBtn.dataset?.voiceLabel || "▶ Vocale";
-    }
-  }
-  const podAud = $("podAudio");
-  if (podAud && !podAud.paused) { podAud.pause(); if ($("podPlayBtn")) $("podPlayBtn").textContent = "▶"; }
+  stopAllAudio();
   const aud = new Audio(url);
   activeVoiceAudio = aud; activeVoiceBtn = btn;
   btn.classList.add("on"); btn.textContent = "❚❚ Pausa vocale";
@@ -1080,8 +1089,14 @@ function renderAgents(s) {
 }
 function renderFeedTabs() {
   const nf = FOLLOW.size;
-  $("feedTabs").innerHTML = [["all", "Per te"], ["follow", nf ? `Agenti seguiti (${nf})` : "Agenti seguiti"], ["pending", "In corso"], ["done", "Concluse"]]
-    .map(([v, l]) => `<button type="button" role="tab" aria-selected="${feedTab === v}" class="${feedTab === v ? "on" : ""}" data-ft="${v}">${l}</button>`).join("");
+  const na = (PODCAST?.daily_posts || []).length;
+  $("feedTabs").innerHTML = [
+    ["all", "Per te"],
+    ["audio", na ? `🎙️ Audio (${na})` : "🎙️ Audio"],
+    ["follow", nf ? `Agenti seguiti (${nf})` : "Agenti seguiti"],
+    ["pending", "In corso"],
+    ["done", "Concluse"],
+  ].map(([v, l]) => `<button type="button" role="tab" aria-selected="${feedTab === v}" class="${feedTab === v ? "on" : ""}" data-ft="${v}">${l}</button>`).join("");
   $("feedTabs").querySelectorAll("[data-ft]").forEach(b => b.onclick = () => { feedTab = b.dataset.ft; renderFeedTabs(); loadFeed(); });
 }
 
@@ -2467,25 +2482,149 @@ function wireDossierButtons(root) {
     openPlayer(btn.dataset.kind || "bot", btn.dataset.openBot);
   });
 }
+const AUDIO_POST_MAP = new Map();
+function audioPostHTML(p, evMap) {
+  const c = col(p.bot_id);
+  const nick = p.nick || S?.bots?.find(b => b.id === p.bot_id)?.nick || "";
+  AUDIO_POST_MAP.set(p.id, p);
+  const picks = (p.picks || []);
+  const copyable = picks.filter(pk => evMap.get(pk.event_id)?.odds?.[pk.market]?.[pk.selection]);
+  const legsHtml = picks.map(pk => {
+    const ev = evMap.get(pk.event_id);
+    const liveOdds = ev?.odds?.[pk.market]?.[pk.selection]?.o || pk.odds;
+    const dosBtn = `<button type="button" class="icon-btn" data-open-match="${esc(pk.event_id)}" title="Analisi partita">${IC_DOC}</button>`;
+    return `<div class="pleg">
+      <i class="dot pending"></i>
+      <div class="pleg-m">
+        <div class="pleg-match">${esc(pk.home)} – ${esc(pk.away)}</div>
+        <div class="pleg-meta"><b title="${esc(pk.market_label || "")}">${esc(pk.pick_label || pickText(pk))}</b></div>
+        <div class="pleg-meta" style="margin-top:0">${esc(pk.league)} · ${esc(when(pk.kickoff))}</div>
+      </div>
+      <span class="pleg-odd">${odd(liveOdds)}</span>
+      ${dosBtn}
+    </div>`;
+  }).join("");
+  const shareKey = `audio:${p.id}`;
+  const rMap = REACTIONS[shareKey] || {};
+  const reactHtml = `<div class="reactions">${[["fire", "🔥"], ["clap", "👏"], ["clown", "🤡"]].map(([em, ic]) => {
+    const cnt = rMap[em] || 0, on = MY_REACTIONS.has(`${shareKey}|${em}`);
+    return `<button type="button" class="react-btn ${on ? "on" : ""}" data-react-key="${esc(shareKey)}" data-emoji="${em}">${ic}${cnt ? ` <span>${cnt}</span>` : ""}</button>`;
+  }).join("")}</div>`;
+  return `<article class="post post-audio" style="--c:${c}">
+    <div class="post-hd">
+      ${avatarHTML(p.bot_id, p.bot_name, c, { tag: "button", attrs: `type="button" data-open-bot="${esc(p.bot_id)}" data-kind="bot" aria-label="Profilo di ${esc(p.bot_name)}"` })}
+      <div class="post-who">
+        <div class="post-name"><button type="button" class="name-link" data-open-bot="${esc(p.bot_id)}" data-kind="bot">${esc(p.bot_name)}</button> <span class="nick">${esc(nick)}</span></div>
+        <div class="post-meta"><span title="${esc(when(p.created_at))}">${esc(ago(p.created_at))}</span><span>·</span><span>Consiglio vocale di oggi</span></div>
+      </div>
+      <span class="ap-badge">🎙️ Audio</span>
+    </div>
+    ${p.title ? `<div class="ap-title">${esc(p.title)}</div>` : ""}
+    <div class="ap-player" data-ap="${esc(p.id)}">
+      <button type="button" class="ap-play" aria-label="Riproduci vocale di ${esc(p.bot_name)}">▶</button>
+      <div class="ap-bar-wrap">
+        <div class="ap-bar"><div class="ap-fill"></div></div>
+        <div class="ap-time"><span class="ap-cur">0:00</span><span class="ap-dur">—</span></div>
+      </div>
+      <button type="button" class="ap-spd">1x</button>
+      <audio class="ap-aud" preload="none" src="${esc(p.audio_url)}"></audio>
+    </div>
+    ${p.transcript ? `<details class="more-news ap-tr"><summary>📝 Leggi trascrizione</summary><p>${esc(p.transcript)}</p></details>` : ""}
+    ${legsHtml ? `<div class="post-legs">${legsHtml}</div>` : ""}
+    <div class="post-ft">
+      ${reactHtml}
+      <div class="post-actions">
+        ${copyable.length ? `<button type="button" class="btn primary" data-copy-audio="${esc(p.id)}">${IC_COPY}Copia consigli (${copyable.length})</button>` : ""}
+      </div>
+    </div>
+  </article>`;
+}
+function wireAudioPosts(root) {
+  const fmtT = s => (!isFinite(s) ? "0:00" : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`);
+  root.querySelectorAll(".ap-player").forEach(box => {
+    const aud = box.querySelector("audio.ap-aud");
+    const playBtn = box.querySelector(".ap-play");
+    const bar = box.querySelector(".ap-bar");
+    const fill = box.querySelector(".ap-fill");
+    const cur = box.querySelector(".ap-cur");
+    const dur = box.querySelector(".ap-dur");
+    const spd = box.querySelector(".ap-spd");
+    if (!aud || !playBtn) return;
+    aud._playBtn = playBtn;
+    const speeds = [1, 1.25, 1.5];
+    let spIdx = 0;
+    playBtn.onclick = () => {
+      stopAllAudio(aud);
+      if (aud.paused) { aud.play().catch(() => {}); playBtn.textContent = "❚❚"; }
+      else { aud.pause(); playBtn.textContent = "▶"; }
+    };
+    if (spd) spd.onclick = () => {
+      spIdx = (spIdx + 1) % speeds.length;
+      aud.playbackRate = speeds[spIdx];
+      spd.textContent = speeds[spIdx] + "x";
+    };
+    aud.addEventListener("loadedmetadata", () => { if (dur) dur.textContent = fmtT(aud.duration); });
+    aud.addEventListener("timeupdate", () => {
+      if (cur) cur.textContent = fmtT(aud.currentTime);
+      if (fill && aud.duration) fill.style.width = `${(100 * aud.currentTime / aud.duration).toFixed(1)}%`;
+    });
+    aud.addEventListener("ended", () => { playBtn.textContent = "▶"; if (fill) fill.style.width = "0%"; });
+    if (bar) bar.onclick = e => {
+      if (!aud.duration) return;
+      const rect = bar.getBoundingClientRect();
+      aud.currentTime = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) * aud.duration;
+    };
+  });
+  root.querySelectorAll("[data-copy-audio]").forEach(btn => btn.onclick = e => {
+    e.stopPropagation();
+    const p = AUDIO_POST_MAP.get(btn.dataset.copyAudio);
+    if (p?.picks?.length) addPicksToCart(p.picks, p.bot_name || "l'agente");
+  });
+}
 let feedSeq = 0;
 async function loadFeed() {
   const seq = ++feedSeq;
   let rows = ALLSLIPS || [];
   if (!STATIC && STATIC !== null) { try { rows = await api("api/slips?limit=120"); } catch (e) {} }
   if (seq !== feedSeq || !Array.isArray(rows)) return;
+  const evMap = playableEvents();
+  const daily = (PODCAST?.daily_posts || []).filter(p => p && p.audio_url);
+  if (feedTab === "audio") {
+    $("feed").innerHTML = daily.length
+      ? daily.map(p => audioPostHTML(p, evMap)).join("")
+      : `<div class="card empty">Nessun post audio pubblicato oggi: arriva al prossimo giro!</div>`;
+    wireDossierButtons($("feed"));
+    wireAudioPosts($("feed"));
+    return;
+  }
   const filtered = rows.filter(s => {
     if (feedTab === "follow") return FOLLOW.has(s.bot_id);
     if (feedTab === "pending") return s.status === "pending";
     if (feedTab === "done") return s.status !== "pending";
     return true;
   }).slice(0, 40);
-  const evMap = playableEvents();
+  const audioPool = (feedTab === "all" || feedTab === "follow")
+    ? daily.filter(p => feedTab !== "follow" || FOLLOW.has(p.bot_id))
+    : [];
   let empty = "Nessuna schedina qui per ora.";
   if (feedTab === "follow" && !FOLLOW.size) empty = "Non segui ancora nessun agente. Apri il profilo di un agente e premi <b>Segui</b>: qui vedrai solo le sue schedine.";
   else if (feedTab === "follow") empty = "Gli agenti che segui non hanno ancora giocato schedine.";
   else if (feedTab === "pending") empty = "Nessuna schedina in corso in questo momento.";
-  $("feed").innerHTML = filtered.length ? filtered.map(s => slipHTML(s, false, evMap)).join("") : `<div class="card empty">${empty}</div>`;
+  const items = [];
+  let ai = 0;
+  if (audioPool.length) {
+    items.push(audioPostHTML(audioPool[ai++], evMap));
+  }
+  filtered.forEach((s, i) => {
+    items.push(slipHTML(s, false, evMap));
+    if (ai < audioPool.length && (i + 1) % 2 === 0) {
+      items.push(audioPostHTML(audioPool[ai++], evMap));
+    }
+  });
+  while (ai < audioPool.length) items.push(audioPostHTML(audioPool[ai++], evMap));
+  $("feed").innerHTML = items.length ? items.join("") : `<div class="card empty">${empty}</div>`;
   wireDossierButtons($("feed"));
+  wireAudioPosts($("feed"));
 }
 function renderMarkets(rows) {
   $("markets").innerHTML = `<tr><th>Tipo di giocata</th><th class="r">Giocate</th><th class="r">Indovinate</th><th class="r">Rendimento</th></tr>` +
@@ -2834,7 +2973,7 @@ function localSofiaReply(msg) {
     picks,
   };
 }
-function loadSofiaPicks(picks) {
+function addPicksToCart(picks, fromWho = "Sofia") {
   if (!Array.isArray(picks) || !picks.length) return;
   const evMap = playableEvents();
   let added = 0;
@@ -2855,29 +2994,23 @@ function loadSofiaPicks(picks) {
   }
   if (!added) return;
   saveCart();
-  slipMsg = { err: false, text: `Caricate ${added === 1 ? "1 selezione" : `${added} selezioni`} consigliate da Sofia alle quote attuali. Scegli l'importo e gioca!` };
+  slipMsg = { err: false, text: `Caricate ${added === 1 ? "1 selezione" : `${added} selezioni`} consigliate da ${fromWho} alle quote attuali. Scegli l'importo e gioca!` };
   renderEvents();
   renderSlipBox();
-  closeSofiaModal();
   goToSlip();
+}
+function loadSofiaPicks(picks) {
+  addPicksToCart(picks, "Sofia");
+  closeSofiaModal();
 }
 async function speakSofiaChat(idx, btn) {
   const txt = SOFIA_CHAT[idx]?.text || "";
   if (!txt) return;
   if (sofiaChatAudio && sofiaChatBtn === btn && !sofiaChatAudio.paused) {
-    stopSofiaChatAudio();
+    stopAllAudio();
     return;
   }
-  stopSofiaChatAudio();
-  if (activeVoiceAudio && !activeVoiceAudio.paused) {
-    activeVoiceAudio.pause();
-    if (activeVoiceBtn) {
-      activeVoiceBtn.classList.remove("on");
-      activeVoiceBtn.textContent = activeVoiceBtn.dataset?.voiceLabel || "▶ Vocale";
-    }
-  }
-  const podAud = $("podAudio");
-  if (podAud && !podAud.paused) { podAud.pause(); if ($("podPlayBtn")) $("podPlayBtn").textContent = "▶"; }
+  stopAllAudio();
 
   try {
     let url = SOFIA_TTS_CACHE.get(txt);
@@ -3032,6 +3165,7 @@ async function refresh(full) {
       if (dos && typeof dos === "object") DOSSIERS = dos;
       PODCAST = (pod && typeof pod === "object") ? pod : {};
       renderPodcast();
+      renderFeedTabs();
       renderState(st); renderChart(h); renderRadar(); renderEvents(); renderSlipBox();
       renderMarkets(m); renderLeagues(l);
       if (STATIC) ALLSLIPS = await api("api/slips");
