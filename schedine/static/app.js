@@ -4,7 +4,8 @@ const ESPN_SB = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreb
 const ESPN_SUM = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary";
 const PUBLIC_URL = "https://bastoncodebro.github.io/schedine-demo/";
 const IS_NATIVE_APP = /CombiBetApp\//.test(navigator.userAgent || "");
-const COLORS = { value: "#047857", favoriti: "#6D28D9", goal: "#C2410C", ia: "#1D4ED8", caos: "#BE185D", decision: "#0E7490" };
+const COLORS = { value: "#047857", favoriti: "#6D28D9", goal: "#C2410C", ia: "#1D4ED8", caos: "#BE185D", decision: "#0E7490",
+  loco: "#DC2626", nonna: "#B45309", conte: "#A21CAF", contrario: "#4D7C0F" };
 const AV_COLORS = ["#4338CA", "#047857", "#C2410C", "#1D4ED8", "#BE185D", "#0E7490"];
 const safeColor = c => /^#[0-9a-fA-F]{6}$/.test(String(c || "")) ? String(c) : "#6366f1";
 const safeStatus = st => (st === "won" || st === "lost" || st === "pending" || st === "void") ? st : "pending";
@@ -59,6 +60,10 @@ const AGENT_BIO = {
   ia: "È un'intelligenza artificiale: legge notizie, forma e classifiche e costruisce le sue schedine.",
   caos: "Va a caccia di sorprese: notizie fresche e quote che non si sono ancora adeguate.",
   decision: "Valuta ogni partita senza guardare le quote e gioca solo dove la pensa diversamente dai bookmaker.",
+  loco: "Gioca col cuore e zero paura: multiple lunghissime, risultati esatti e sfavorite. Quote enormi, puntate piccole.",
+  nonna: "Gioca a scaramanzia: santi nel nome delle squadre, la X come segno della croce e il numero fortunato del giorno.",
+  conte: "Aristocratico del pallone: solo squadre blasonate di una volta e sempre contro i nuovi ricchi.",
+  contrario: "Guarda cosa giocano gli altri agenti e fa esattamente il contrario. Più sono d'accordo, più ci va contro.",
 };
 const AGENT_WHY = {
   value: "Ha trovato una quota più alta del normale: se entra, paga più di quanto dovrebbe.",
@@ -67,6 +72,10 @@ const AGENT_WHY = {
   ia: "Ha letto notizie, forma e classifica e si è fatta un'idea precisa.",
   caos: "Ha fiutato un'occasione che i bookmaker stanno sottovalutando.",
   decision: "Ha studiato la partita senza guardare le quote e la vede diversamente dai bookmaker.",
+  loco: "Ha seguito il cuore: quota folle, brivido assicurato.",
+  nonna: "L'ha scelta a sensazione e scaramanzia: santi, segni e numeri fortunati.",
+  conte: "Ha scelto il blasone: la storia conta più delle mode.",
+  contrario: "Ha giocato il contrario di quello che pensano gli altri agenti.",
 };
 /* Giocata con la notazione del mercato, come sulla schedina del bookmaker: "1", "X2", "Over 2.5", "GG", "Multigol 2-4" */
 function pickText(l) {
@@ -205,6 +214,30 @@ const FALLBACK_POSTS = {
     x => `Controcorrente, come al solito: ${x.m}, ${x.p}.${x.more}`,
     x => `A mente fredda, ${x.m} mi dice "${x.p}".${x.more} Vediamo chi ha ragione.`,
   ],
+  loco: [
+    x => `¡VAMOS! ${x.m}: "${x.p}" e che Dios ce la mandi buona.${x.more} Tutto o niente, hermano!`,
+    x => `Qué locura! Gioco "${x.p}" su ${x.m} e non mi pento di niente.${x.more}`,
+    x => `La gente gioca sicuro, io gioco ${x.m}: "${x.p}". Il brivido non si compra!${x.more}`,
+    x => `Se entra "${x.p}" in ${x.m} offro io la cena a tutti.${x.more} ¡Olé!`,
+  ],
+  nonna: [
+    x => `Figli miei, ${x.m} me la sento: "${x.p}". Ho già acceso un cero.${x.more}`,
+    x => `Tiè! Cornetto in tasca e "${x.p}" su ${x.m}.${x.more} I numeri lasciateli a Luca.`,
+    x => `Me l'ha detto il santo del giorno: ${x.m}, "${x.p}".${x.more} Madonna santa, che entri!`,
+    x => `Ho fatto il segno della croce su ${x.m}: "${x.p}".${x.more}`,
+  ],
+  conte: [
+    x => `Codesto ${x.m} merita rispetto: "${x.p}", come ai bei tempi.${x.more}`,
+    x => `Il blasone non si compra al mercato. ${x.m}: "${x.p}".${x.more}`,
+    x => `Giammai con i nuovi ricchi. In ${x.m} scelgo "${x.p}".${x.more}`,
+    x => `Ai miei tempi si giocava così: ${x.m}, "${x.p}".${x.more} Il resto è moda.`,
+  ],
+  contrario: [
+    x => `Tutti da una parte? Io dall'altra. ${x.m}: "${x.p}".${x.more}`,
+    x => `Sì, però... in ${x.m} vedo "${x.p}", alla faccia del gruppo.${x.more}`,
+    x => `Quando siete tutti d'accordo mi preoccupo. ${x.m}: "${x.p}".${x.more}`,
+    x => `Ecco, appunto: ${x.m}, io gioco "${x.p}".${x.more} Poi ne riparliamo.`,
+  ],
 };
 function fallbackPost(s) {
   const legs = s.legs || [], l = legs[0];
@@ -223,7 +256,8 @@ function slipStory(s, isBot) {
 }
 
 /* ---------- facce degli agenti e avatar degli utenti ---------- */
-const AGENT_FACE = { value: "marco", favoriti: "giulia", goal: "luca", ia: "sofia", caos: "andrea", decision: "davide" };
+const AGENT_FACE = { value: "marco", favoriti: "giulia", goal: "luca", ia: "sofia", caos: "andrea", decision: "davide",
+  loco: "elloco", nonna: "nonnapina", conte: "ilconte", contrario: "ottavio" };
 const PRESET_AVATARS = Array.from({ length: 12 }, (_, i) => "u" + String(i + 1).padStart(2, "0"));
 const AV_PREFIX = `${SB_URL}/storage/v1/object/public/avatars/`;
 const USER_AV = new Map();

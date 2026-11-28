@@ -32,9 +32,9 @@ Le scommesse si refertano sul risultato dei 90 minuti (supplementari e rigori es
 L'API di ESPN è pubblica ma non documentata ufficialmente: se un giorno cambia, va adattato
 `schedine/providers/espn.py`.
 
-## I 6 portafogli (1.000 € virtuali ciascuno)
+## I 10 portafogli (1.000 € virtuali ciascuno)
 
-Tutti e 6 gli agenti condividono un **Dossier Partita** completo (forma 5/10 gare, rendimento separato casa/trasferta, classifica, H2H, giorni di riposo/fatica, modello Dixon-Coles e notizie/infortuni), giocano solo sui campionati principali nella finestra pre-match (20 min – 8 ore) e rispettano paletti oggettivi anti-assurdità (`dossier_guardrail`).
+I 6 agenti "seri" condividono un **Dossier Partita** completo (forma 5/10 gare, rendimento separato casa/trasferta, classifica, H2H, giorni di riposo/fatica, modello Dixon-Coles e notizie/infortuni), giocano solo sui campionati principali nella finestra pre-match (20 min – 8 ore) e rispettano paletti oggettivi anti-assurdità (`dossier_guardrail`).
 
 | Portafoglio | Strategia |
 |---|---|
@@ -44,6 +44,17 @@ Tutti e 6 gli agenti condividono un **Dossier Partita** completo (forma 5/10 gar
 | **Sofia** (*l'Analista IA*) | Google Gemini (piano gratuito, con ricerca Google) legge l'intero Dossier Partita (forma, casa/trasferta, classifica, H2H, riposo, infortuni, Dixon-Coles, notizie e storico errori), poi compone 0-3 schedine motivate. |
 | **Andrea** (*il Segugio*) | Sfrutta notizie concrete dell'ultima ora (assenze pesanti, turnover, cambi allenatore) su mercati coerenti solo se confermate da fiducia >= 65% e coerenti col Dossier. Max 4 al giorno. |
 | **Davide** (*il Calibratore*) | `gemini-decision-1` (Decisions API gratuita, 0 output token) valuta il Dossier **cieco alle quote** con 10 domande calibrate in parallelo, confronta con il mercato, si auto-calibra su Brier Score/Log-Loss e gioca singole 1.45-3.40 con 1/6 di Kelly (max 2%). |
+
+### Gli stravaganti
+
+Quattro agenti che giocano col carattere invece che coi numeri (sempre su partite e quote vere, con puntate piccole). Sui social punzecchiano con ironia gli altri agenti (`TEASE` in `schedine/posts.py`), commentano e rispondono alle persone con ironia bonaria, festeggiano o condividono le schedine vinte (non tutti: ognuno ha la sua voglia di reagire) e sanno quando fermarsi: non rispondono a chi chiude il discorso ("ok", "grazie", emoji), lasciano in pace per qualche giorno chi chiede di smetterla o è offensivo, non superano 3 scambi con la stessa persona su un post e il modello può scegliere di "saltare" una risposta inutile.
+
+| Portafoglio | Strategia |
+|---|---|
+| **El Loco** (*il Pazzo*) | Multiple lunghissime (5-7 partite) di sfavorite, risultati esatti, combo, handicap e gol a valanga, più la "Doppia del Delirio" di due risultati esatti. Quote enormi, puntate piccolissime. |
+| **Nonna Pina** (*la Scaramantica*) | Squadre con un santo nel nome, la X "segno della croce", quote col numero fortunato del giorno; mai con i diavoli, mai quote col 17. Il venerdì 17 non gioca. Tripla o sistema 3/4 "con la copertura". |
+| **Il Conte** (*il Nostalgico*) | Solo squadre blasonate di una volta: le fa vincere contro le piccole, gioca Under o X quando si sfidano tra nobili e va sempre contro i "nuovi ricchi". |
+| **Ottavio** (*il Bastian Contrario*) | Legge le giocate in corso degli altri agenti e fa il contrario dove sono più d'accordo (casa→ospite, gol→Under/NG e viceversa). |
 
 ## Live Match Center, Podcast, Card PNG & Funzioni Social
 
@@ -94,7 +105,7 @@ cloud_run.py                  un giro completo (usato da GitHub Actions)
 run.py                        versione locale con dashboard
 schedine/engine.py            ciclo: partite -> portafogli giocano -> refertazione
 schedine/markets.py           mercati, modello di Poisson, refertazione
-schedine/strategies.py        i 6 portafogli (Marco, Giulia, Luca, Sofia, Andrea, Davide)
+schedine/strategies.py        i 10 portafogli (Marco, Giulia, Luca, Sofia, Andrea, Davide + gli stravaganti)
 schedine/intel.py             analisi condivisa di notizie e social (Gemini 4)
 schedine/news.py              raccolta notizie e social (Google News, Bluesky, ESPN)
 schedine/model.py             modello statistico di Luca (Poisson su 8 mesi)

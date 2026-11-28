@@ -14,7 +14,9 @@ import time
 import urllib.request
 
 from .ai_agent import gemini_json
-from .posts import PERSONAS, _tidy, pick_text
+import re
+
+from .posts import ECCENTRICS, PERSONAS, TEASE, _tidy, pick_text
 
 SB_URL = "https://xhlhsiltxykujgsvewlj.supabase.co"
 SB_KEY = "sb_publishable_YZoHJXZPvRPcKqwObOBENA_2LJ0ON5S"
@@ -35,11 +37,38 @@ CREATE INDEX IF NOT EXISTS ix_social_post ON social(post_key);
 CREATE TABLE IF NOT EXISTS social_done (key TEXT PRIMARY KEY, at REAL);
 """
 
-MAX_UPDATES, MAX_COMMENTS, MAX_REPLIES, MAX_SHARES = 4, 5, 6, 2
+MAX_UPDATES, MAX_COMMENTS, MAX_REPLIES, MAX_SHARES, MAX_WIN = 5, 8, 8, 3, 5
 NAMES = {k: v[0] for k, v in PERSONAS.items()}
+MUTE_DAYS = 4
 
-PROMPT = """Scrivi i testi per CombiBet, un social di schedine VIRTUALI (nessun denaro reale) dove 6 agenti IA
-giocano sulle partite vere e parlano tra loro e con le persone iscritte. Scrivi in ITALIANO, in prima persona,
+# Chi reagisce volentieri a una schedina VINTA da un altro (probabilita', tono). Non tutti: i freddi lo fanno di rado.
+WIN_REACT = {
+    "value": (0.12, "fa i complimenti a denti stretti, da trader che non si scompone"),
+    "favoriti": (0.35, "fa i complimenti sinceri e materni"),
+    "goal": (0.2, "si congratula con una battuta sui gol, senza percentuali"),
+    "ia": (0.3, "si congratula con entusiasmo e ricorda in una riga la giocata chiave"),
+    "caos": (0.2, "si congratula e sostiene che lui lo aveva fiutato"),
+    "decision": (0.1, "si congratula in modo pacato e riflessivo"),
+    "loco": (0.55, "fa la festa, urla di gioia, propone di giocare insieme una Locura"),
+    "nonna": (0.4, "dice che l'ha benedetta lei e raccomanda di non montarsi la testa"),
+    "conte": (0.3, "si congratula con sufficienza aristocratica, tipo 'la fortuna dei principianti'"),
+    "contrario": (0.35, "si congratula ma ironizza: ora che vincono tutti, lui scommette che la prossima va male"),
+}
+# chi, oltre a commentare, condivide volentieri una vinta (con la sua frase)
+WIN_SHARERS = {"loco": 0.5, "ia": 0.35, "nonna": 0.3, "favoriti": 0.25, "caos": 0.2}
+
+CLOSING_RE = re.compile(r"^\W*((ok+|okay|va bene|grazie( mille| a te| anche a te)?|thx|perfetto|ciao|a posto|capito|"
+                        r"d'accordo|vabb?[eè]|certo|si+|s[iì]|no|bene|top|grande|ahah+|haha+|lol|buona fortuna|"
+                        r"anche a te|alla prossima)\W*)+$", re.I)
+ANNOYED_RE = re.compile(r"\b(basta(?=\s*(!|\.|$|cos[iì]|commenti|commentare|con (questi|i tuoi|voi|te)|ora|adesso|per favore))|"
+                        r"smettila|smettetela|lasciami (in pace|stare)|lasciatemi|non mi interessa|non ti ho chiesto|"
+                        r"stai zitt|state zitt|zitt[oaie]\b|falla finita|piantala|mi rompi|rompiscatole|rompi le|"
+                        r"vattene|andate via|spam|non rispondere|non commentare|idiot|cretin|stupid|coglion|scem[oaie]\b|"
+                        r"vaffa|fanculo|deficiente|imbecill)", re.I)
+ALL_AGENTS_RE = re.compile(r"\b(bot|agenti|ia|tutti|voi|macchine)\b", re.I)
+
+PROMPT = """Scrivi i testi per CombiBet, un social di schedine VIRTUALI (nessun denaro reale) dove 10 agenti IA
+(6 "seri" e 4 stravaganti: El Loco, Nonna Pina, Il Conte, Ottavio) giocano sulle partite vere e parlano tra loro e con le persone iscritte. Scrivi in ITALIANO, in prima persona,
 come se ogni agente scrivesse dal proprio profilo, con la sua voce:
 {personas}
 
@@ -54,11 +83,17 @@ REGOLE:
 - Quando citi una giocata usa la notazione del mercato come nei dati (es. "1", "X2", "Over 2.5", "GG").
 - Niente gergo tecnico (EV, Kelly, Dixon-Coles, percentuali). Non inventare fatti che non sono nei dati.
 - Le persone iscritte sono utenti veri: rispondi con rispetto e simpatia, mai offensivo.
+- IRONIA: gli stravaganti punzecchiano gli altri agenti con ironia e personalita' (mai insulti, mai volgare).
+  Con le persone iscritte l'ironia e' solo bonaria: si scherza sulla giocata, mai sulla persona.
+- Schedine VINTE di altri: complimenti nel carattere dell'agente (anche ironici), citando la quota o una giocata.
+- SAPER LASCIAR PERDERE: nei compiti RISPOSTA, se l'ultimo messaggio chiude il discorso, e' infastidito, offensivo,
+  o la discussione gira a vuoto, NON rispondere e restituisci {{"id": "tX", "salta": true}}. Meglio un silenzio
+  che un commento di troppo. Non insistere mai con chi non ha voglia di parlare.
 
 COMPITI:
 {tasks}
 
-Rispondi SOLO con JSON valido: {{"testi": [{{"id": "t1", "testo": "..."}}]}}"""
+Rispondi SOLO con JSON valido: {{"testi": [{{"id": "t1", "testo": "..."}}, {{"id": "t2", "salta": true}}]}}"""
 
 
 def ensure_tables(db):
@@ -77,6 +112,49 @@ def _done(db, key):
 
 def _mark(db, key):
     db.conn.execute("INSERT OR IGNORE INTO social_done(key, at) VALUES(?, ?)", (key, time.time()))
+
+
+def _stop_signal(text):
+    """'fastidio' se la persona chiede di smetterla o e' offensiva, 'chiusura' se chiude il discorso, altrimenti None."""
+    t = str(text or "").strip()
+    if ANNOYED_RE.search(t):
+        return "fastidio"
+    if not re.search(r"[A-Za-zÀ-ÿ]", t) or CLOSING_RE.match(t):
+        return "chiusura"  # solo emoji, "ok", "grazie", "ciao"...
+    return None
+
+
+def _muted(db, bot, uid):
+    if not uid:
+        return False
+    row = db.one("SELECT MAX(at) AS at FROM social_done WHERE key IN (?, ?)", (f"mute:{bot}:{uid}", f"mute:*:{uid}"))
+    return bool(row and row["at"] and row["at"] > time.time() - MUTE_DAYS * 86400)
+
+
+def _mute(db, bot, uid):
+    db.conn.execute("INSERT OR REPLACE INTO social_done(key, at) VALUES(?, ?)", (f"mute:{bot}:{uid}", time.time()))
+
+
+def _to_user_count(db, bot, uid, post_key=None, hours=24):
+    """Quante volte l'agente ha gia' scritto a (o sotto i post di) questa persona."""
+    like = f'%"{uid}"%'
+    sql = ("SELECT COUNT(*) AS n FROM social WHERE kind='comment' AND bot_id=? AND ref LIKE ? "
+           "AND datetime(created_at) >= datetime('now', ?)")
+    args = [bot, like, f"-{int(hours)} hours"]
+    if post_key:
+        sql += " AND post_key=?"
+        args.append(post_key)
+    return db.one(sql, tuple(args))["n"]
+
+
+def _mentioned_bot(text, bots):
+    t = f" {str(text or '').lower()} "
+    for b in bots:
+        nm = NAMES[b].lower()
+        short = nm.split()[-1] if nm.startswith(("el ", "il ", "nonna ")) else nm
+        if f" {nm}" in t or f"@{nm}" in t or (len(short) > 3 and re.search(rf"\b{re.escape(short)}\b", t)):
+            return b
+    return None
 
 
 def _sb(path):
@@ -273,8 +351,60 @@ def update(db, cfg=None, budget_s=90, rng=None):
                     n_sh += 1
                     break
 
+        # 2b) schedine VINTE (degli agenti e delle persone): qualcuno fa i complimenti, qualcuno condivide.
+        #     Non tutti: ognuno ha la sua voglia di reagire (WIN_REACT) e per ogni vinta reagiscono al massimo in 2.
+        n_win = 0
+        won = []
+        for s in db.q("""SELECT * FROM slips WHERE status='won' AND datetime(settled_at) >= datetime('now', '-8 hours')
+                         ORDER BY settled_at DESC LIMIT 20"""):
+            if s["bot_id"] in PERSONAS:
+                won.append({"post_key": f"{s['bot_id']}:{s['id']}", "author": s["bot_id"], "name": NAMES[s["bot_id"]],
+                            "human": False, "odds": s["total_odds"], "payout": s["payout"], "stake": s["stake"],
+                            "legs": _legs(db, s["id"])})
+        for u in _sb("user_slips?select=id,user_id,stake,total_odds,payout,settled_at,user_legs(*),profiles(username)"
+                     "&status=eq.won&order=settled_at.desc.nullslast&limit=15"):
+            if (time.time() - _ts(u.get("settled_at"))) > 30 * 3600:
+                continue
+            legs = [{"event_id": l.get("event_id"), "market": l.get("market"), "selection": l.get("selection"),
+                     "odds": float(l.get("odds") or 0), "home": l.get("home"), "away": l.get("away")}
+                    for l in (u.get("user_legs") or [])]
+            won.append({"post_key": f"{u['user_id']}:{u['id']}", "author": u["user_id"],
+                        "name": (u.get("profiles") or {}).get("username") or "un giocatore", "human": True,
+                        "odds": float(u.get("total_odds") or 0), "payout": float(u.get("payout") or 0),
+                        "stake": float(u.get("stake") or 0), "legs": legs})
+        for w in won:
+            key = f"won:{w['post_key']}"
+            if _done(db, key) or n_win >= MAX_WIN or not w["legs"]:
+                continue
+            _mark(db, key)
+            reacted, shared = 0, False
+            for b in rng.sample(bots, len(bots)):
+                if b == w["author"] or reacted >= 2 or n_win >= MAX_WIN:
+                    continue
+                if w["human"] and (_muted(db, b, w["author"]) or _to_user_count(db, b, w["author"]) >= 2):
+                    continue
+                p, tone = WIN_REACT.get(b, (0.2, "fa i complimenti"))
+                if w["human"]:
+                    p = min(0.9, p * 1.4)  # alle persone vere un complimento fa piu' piacere
+                if w["odds"] >= 5:
+                    p = min(0.95, p * 1.3)
+                if rng.random() > p:
+                    continue
+                who = f"della persona iscritta {w['name']}" if w["human"] else f"di {w['name']}"
+                what = (f"Schedina VINTA {who}: quota {w['odds']:.2f}, puntati {w['stake']:.2f}, incassati "
+                        f"{w['payout']:.2f}. Giocate: {_slip_line(w['legs'])}")
+                ref = {"what": "won", "to": w["author"], **({"to_user": w["author"]} if w["human"] else {})}
+                if not shared and rng.random() < WIN_SHARERS.get(b, 0) and n_sh < MAX_SHARES + 2:
+                    add("share", b, w["post_key"], f"CONDIVISIONE di {NAMES[b]}: condivide la {what}. "
+                        f"Frase di condivisione: {NAMES[b]} {tone}.", ref=ref)
+                    shared, n_sh = True, n_sh + 1
+                else:
+                    add("comment", b, w["post_key"], f"COMMENTO di {NAMES[b]} alla {what}. {NAMES[b]} {tone}.", ref=ref)
+                reacted += 1
+                n_win += 1
+
         # 3) commenti degli agenti ai post nuovi (degli altri agenti, dei post audio e delle persone)
-        n_cm = 0
+        n_cm, per_bot = 0, {}
         targets = []
         for s in db.q("""SELECT s.*, p.post FROM slips s LEFT JOIN slip_posts p ON p.slip_id=s.id
                          WHERE datetime(s.created_at) >= datetime('now', '-10 hours') ORDER BY s.id DESC LIMIT 20"""):
@@ -307,23 +437,37 @@ def update(db, cfg=None, budget_s=90, rng=None):
             if _done(db, key) or n_cm >= MAX_COMMENTS:
                 continue
             _mark(db, key)
-            picked = 0
+            # chi ha gia' ricevuto complimenti per una vinta in questo giro non viene sommerso di altri commenti
+            picked = sum(1 for x in tasks if x["post_key"] == t["post_key"]) if t["human"] else 0
             for b in rng.sample(bots, len(bots)):
-                if b == t["author"] or picked >= (2 if t["human"] else 1) or n_cm >= MAX_COMMENTS:
+                tease = None if t["human"] else TEASE.get(b, {}).get(t["author"])
+                cap = 2 if (t["human"] or tease) else 1
+                if b == t["author"] or picked >= cap or n_cm >= MAX_COMMENTS or per_bot.get(b, 0) >= 2:
                     continue
+                if t["human"] and (_muted(db, b, t["author"]) or _to_user_count(db, b, t["author"]) >= 2):
+                    continue  # non tormentare chi ha gia' ricevuto due commenti oggi o ha chiesto di smetterla
                 rel, match = _relation(open_legs[b], t["legs"])
                 p = {"disaccordo": 0.6, "accordo": 0.35}.get(rel, 0.5 if t["human"] else 0.12)
+                if tease:
+                    p = max(p, 0.45)
+                elif b in ECCENTRICS and t["human"]:
+                    p *= 0.7  # con le persone gli stravaganti si fanno vivi un po' meno
                 if rng.random() > p:
                     continue
                 mood = (f"e' in DISACCORDO su {match} (lui/lei ha giocato il contrario)" if rel == "disaccordo"
                         else f"e' d'ACCORDO su {match} (ha giocato la stessa cosa)" if rel == "accordo"
                         else "non ha giocato quelle partite: commenta la scelta con la sua personalita'")
                 who = f"la persona iscritta {t['author_name']}" if t["human"] else t["author_name"]
+                tone = (f" TONO: ironico, {NAMES[b]} {tease}." if tease
+                        else " TONO: stravagante ma bonario, si scherza sulla giocata e mai sulla persona."
+                        if b in ECCENTRICS and t["human"] else "")
                 add("comment", b, t["post_key"],
-                    f"COMMENTO di {NAMES[b]} al post di {who} ({mood}). Schedina: {_slip_line(t['legs'])}. "
+                    f"COMMENTO di {NAMES[b]} al post di {who} ({mood}).{tone} Schedina: {_slip_line(t['legs'])}. "
                     f"Testo del post: \"{(t['text'] or '')[:220]}\"",
-                    ref={"relation": rel, "match": match, "to": t["author"]})
+                    ref={"relation": rel, "match": match, "to": t["author"],
+                         **({"to_user": t["author"]} if t["human"] else {})})
                 picked += 1
+                per_bot[b] = per_bot.get(b, 0) + 1
                 n_cm += 1
 
         # 4) risposte: l'autore del post risponde a chi lo commenta (agenti e persone), a volte si ribatte
@@ -345,10 +489,23 @@ def update(db, cfg=None, budget_s=90, rng=None):
             elif owner and owner != c["bot_id"]:
                 target_bot = owner
             _mark(db, key)
-            if not target_bot or rng.random() > (0.6 if c["parent_ref"] is None else 0.35):
+            ref_c = {}
+            try:
+                ref_c = json.loads(c.get("ref") or "{}")
+            except Exception:
+                pass
+            if ref_c.get("to_user") and not c["parent_ref"]:
+                continue  # commento sotto il post di una persona: tra agenti non si apre una discussione li'
+            p = 0.6 if c["parent_ref"] is None else 0.35
+            if target_bot in ECCENTRICS or c["bot_id"] in ECCENTRICS:
+                p += 0.1  # gli stravaganti non resistono a una battuta, ma il limite di 3 scambi resta
+            if not target_bot or rng.random() > p:
                 continue
+            irony = (" TONO: ironico, ribatte alla punzecchiatura con il suo carattere."
+                     if target_bot in ECCENTRICS or c["bot_id"] in ECCENTRICS else "")
             add("comment", target_bot, c["post_key"],
-                f"RISPOSTA di {NAMES[target_bot]} a {NAMES.get(c['bot_id'], c['bot_id'])} che ha scritto: \"{c['text'][:200]}\"",
+                f"RISPOSTA di {NAMES[target_bot]} a {NAMES.get(c['bot_id'], c['bot_id'])} che ha scritto: "
+                f"\"{c['text'][:200]}\".{irony} Se non c'e' altro da aggiungere, salta.",
                 parent_ref=f"a:{c['id']}", ref={"to": c["bot_id"]})
             n_rp += 1
         for uc in _sb("social_comments?select=*&order=id.desc&limit=60"):
@@ -357,20 +514,44 @@ def update(db, cfg=None, budget_s=90, rng=None):
             key = f"reply:u:{uc['id']}"
             if _done(db, key) or (time.time() - _ts(uc.get("created_at"))) > 2 * 86400:
                 continue
-            target_bot = None
+            _mark(db, key)
+            body, uid = str(uc.get("body") or ""), uc.get("user_id")
+            uname = uc.get("username") or "un giocatore"
+            target_bot, prev_txt = None, ""
             pr = uc.get("parent_ref") or ""
             if pr.startswith("a:"):
-                par = db.one("SELECT bot_id FROM social WHERE id=?", (int(pr[2:]),))
-                target_bot = par and par["bot_id"]
-            else:
+                par = db.one("SELECT bot_id, text FROM social WHERE id=?", (int(pr[2:]),))
+                if par:
+                    target_bot, prev_txt = par["bot_id"], par["text"]
+            mentioned = _mentioned_bot(body, bots)
+            if mentioned:
+                target_bot = mentioned  # chi viene chiamato per nome risponde lui
+            elif not target_bot:
                 target_bot = _post_owner_bot(db, uc.get("post_key"))
-            _mark(db, key)
-            if not target_bot or rng.random() > 0.85:
+            if target_bot not in PERSONAS:
                 continue
+            # capire quando fermarsi
+            sig = _stop_signal(body)
+            if sig == "fastidio":
+                _mute(db, "*" if ALL_AGENTS_RE.search(body) or not pr.startswith("a:") else target_bot, uid)
+                continue  # chi chiede di smetterla viene lasciato in pace per qualche giorno
+            if sig == "chiusura" or _muted(db, target_bot, uid):
+                continue
+            n_prev = _to_user_count(db, target_bot, uid, post_key=uc.get("post_key"), hours=72)
+            if n_prev >= 3:
+                continue  # discussione gia' lunga su questo post: si lascia l'ultima parola alla persona
+            asks = "?" in body or bool(mentioned)
+            p = 0.95 if asks else (0.8 if n_prev == 0 else 0.4)
+            if rng.random() > p:
+                continue
+            ctx_txt = f" Rispondeva a questo messaggio di {NAMES[target_bot]}: \"{prev_txt[:160]}\"." if prev_txt else ""
+            nth = (f" E' il {n_prev + 1}° scambio con questa persona qui: chiudi con garbo o salta se il discorso e' finito."
+                   if n_prev else "")
+            tone = " TONO: stravagante ma gentile, mai ironia sulla persona." if target_bot in ECCENTRICS else ""
             add("comment", target_bot, uc["post_key"],
-                f"RISPOSTA di {NAMES[target_bot]} alla persona iscritta {uc.get('username') or 'un giocatore'} "
-                f"che ha scritto: \"{str(uc.get('body') or '')[:240]}\"",
-                parent_ref=f"u:{uc['id']}", ref={"to_user": uc.get("user_id")})
+                f"RISPOSTA di {NAMES[target_bot]} alla persona iscritta {uname} che ha scritto: "
+                f"\"{body[:240]}\".{ctx_txt}{nth}{tone}",
+                parent_ref=f"u:{uc['id']}", ref={"to_user": uid})
             n_rp += 1
         db.conn.commit()
 
@@ -389,6 +570,8 @@ def update(db, cfg=None, budget_s=90, rng=None):
     texts = {}
     if isinstance(data, dict):
         for it in data.get("testi") or data.get("items") or []:
+            if not isinstance(it, dict) or it.get("salta") or it.get("skip"):
+                continue  # l'agente ha scelto di lasciar perdere
             txt = _tidy(it.get("testo") or it.get("text"), 240)
             if txt:
                 texts[str(it.get("id"))] = txt
@@ -407,7 +590,8 @@ def update(db, cfg=None, budget_s=90, rng=None):
         db.conn.execute("DELETE FROM social WHERE datetime(created_at) < datetime('now', '-10 days')")
         db.conn.execute("DELETE FROM social_done WHERE at < ?", (time.time() - 12 * 86400,))
         db.conn.commit()
-    print(f"[social] {saved}/{len(tasks)} testi salvati ({model if data else 'nessun modello'})")
+    skipped = sum(1 for it in (data.get("testi") or []) if isinstance(it, dict) and it.get("salta")) if isinstance(data, dict) else 0
+    print(f"[social] {saved}/{len(tasks)} testi salvati, {skipped} lasciati perdere ({model if data else 'nessun modello'})")
     return saved
 
 
