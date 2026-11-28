@@ -1,0 +1,19 @@
+name = "combibet-sveglia"
+main = "src/index.js"
+compatibility_date = "2026-09-01"
+
+# Nessun indirizzo web pubblico: il Worker parte solo con l'orario.
+workers_dev = false
+preview_urls = false
+
+[triggers]
+# Ogni ora al minuto 17 (ora UTC), come il giro orario di GitHub.
+crons = ["17 * * * *"]
+
+[vars]
+GH_REPO = "BastonCodeBro/schedine-demo"
+GH_WORKFLOW = "schedine.yml"
+GH_REF = "main"
+
+[observability]
+enabled = true

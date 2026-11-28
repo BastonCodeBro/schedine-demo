@@ -1,0 +1,12 @@
+{
+  "name": "combibet-sveglia",
+  "private": true,
+  "description": "Sveglia oraria su Cloudflare che avvia il giro di CombiBet su GitHub Actions",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "log": "wrangler tail"
+  },
+  "devDependencies": {
+    "wrangler": "4.169.0"
+  }
+}
