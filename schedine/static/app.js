@@ -25,6 +25,20 @@ const parseTS = k => {
   if (!k) return NaN;
   return new Date(/(Z|[+-]\d{2}:?\d{2})$/.test(k) ? k : k + "Z").getTime();
 };
+/* App Android: il "trascina giu' per aggiornare" ricarica la pagina quando la pagina sotto e' in cima.
+   Con una finestra aperta (profilo, partita, notifiche...) si scorre dentro la finestra: va bloccato. */
+(function guardPullToRefresh() {
+  let nudged = false;
+  const apply = () => {
+    const locked = document.body && document.body.classList.contains("lock");
+    try { if (window.CombiBetNative && window.CombiBetNative.setPullRefresh) window.CombiBetNative.setPullRefresh(!locked); } catch (e) {}
+    // app gia' installate (senza il nuovo comando): la pagina sotto non deve risultare "in cima"
+    if (locked && (window.scrollY || 0) < 2) { window.scrollTo(0, 2); nudged = true; }
+    else if (!locked && nudged) { if ((window.scrollY || 0) <= 2) window.scrollTo(0, 0); nudged = false; }
+  };
+  const start = () => { apply(); new MutationObserver(apply).observe(document.body, { attributes: true, attributeFilter: ["class"] }); };
+  if (document.body) start(); else document.addEventListener("DOMContentLoaded", start);
+})();
 const ts0 = k => { const v = parseTS(k); return isFinite(v) ? v : 0; };
 const when = k => {
   if (!k) return "";
@@ -161,14 +175,6 @@ function newsList(n, home, away, skip = "", withAbsent = true) {
   if (n.assA.length) rows.push(`<li><b>Assenti ${esc(away)}:</b> ${esc(n.assA.join(", "))}</li>`);
   const press = n.titoli.map(t => `<li>${esc(t)}</li>`);
   return { rows, press, count: rows.length + press.length };
-}
-function chanceText(totalOdds, nLegs) {
-  const o = Number(totalOdds) || 0;
-  if (o <= 1) return "";
-  const p = 1 / o, tutte = nLegs > 1 ? " che entrino tutte" : "";
-  if (p >= 0.9) return "Per i bookmaker è quasi sicura.";
-  const n10 = Math.round(p * 10);
-  return n10 >= 1 ? `Per i bookmaker ci sono circa ${n10} possibilità su 10${tutte}.` : `Per i bookmaker c'è circa 1 possibilità su ${Math.round(o)}${tutte}.`;
 }
 /* Testi di riserva (se Gemini non ha ancora scritto il post): tanti modelli diversi per agente,
    scelti in base alla schedina e riempiti con squadre e giocata vere, cosi' non sono mai tutti uguali. */
@@ -2677,7 +2683,7 @@ function slipHTML(s, compact, evMap) {
   if (stKey === "won") sum = `<span>Vinta: <b class="pos">${eur(s.payout)}</b></span><span>giocati ${eur(s.stake)} a quota ${odd(s.total_odds)}</span>`;
   else if (stKey === "lost") sum = `<span>Persa: <b class="neg">${eur(-s.stake)}</b></span><span>quota ${odd(s.total_odds)}</span>`;
   else if (stKey === "void") sum = `<span>Rimborsata: <b>${eur(s.payout)}</b></span><span>quota ${odd(s.total_odds)}</span>`;
-  else sum = `<span>Quota <b>${odd(s.total_odds)}</b></span><span>${eur(s.stake)} diventano <b class="pos">${eur(s.stake * s.total_odds)}</b></span>${isBot ? `<span class="chance">${esc(chanceText(s.total_odds, s.legs.length))}</span>` : ""}`;
+  else sum = `<span>Quota <b>${odd(s.total_odds)}</b></span><span>${eur(s.stake)} diventano <b class="pos">${eur(s.stake * s.total_odds)}</b></span>`;
   const nCopy = copyableLegs(s, evMap).length, canCopy = nCopy > 0;
   const copyLbl = nCopy === s.legs.length ? "Copia schedina" : `Copia ${nCopy} di ${s.legs.length}`;
   const vMeta = isBot && stKey === "pending"

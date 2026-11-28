@@ -10,6 +10,7 @@ import android.os.Bundle;
 import android.os.Message;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -34,6 +35,7 @@ public class MainActivity extends Activity {
 
     private WebView webView;
     private SwipeRefreshLayout swipeRefresh;
+    private volatile boolean pullRefreshAllowed = true;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -104,7 +106,15 @@ public class MainActivity extends Activity {
         });
 
         swipeRefresh.setOnRefreshListener(() -> webView.reload());
-        swipeRefresh.setOnChildScrollUpCallback((parent, child) -> webView.getScrollY() > 0);
+        // il sito avvisa quando c'e' una finestra aperta: li' il trascinamento scorre la finestra, non ricarica
+        webView.addJavascriptInterface(new Object() {
+            @JavascriptInterface
+            public void setPullRefresh(boolean allowed) {
+                pullRefreshAllowed = allowed;
+                runOnUiThread(() -> swipeRefresh.setEnabled(allowed));
+            }
+        }, "CombiBetNative");
+        swipeRefresh.setOnChildScrollUpCallback((parent, child) -> !pullRefreshAllowed || webView.getScrollY() > 0);
         swipeRefresh.addView(webView);
         setContentView(swipeRefresh);
 
