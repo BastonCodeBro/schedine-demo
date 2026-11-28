@@ -15,6 +15,8 @@ from .ai_agent import gemini_json
 
 MAX_POSTS = 18        # schedine nuove per chiamata
 MAX_REACTIONS = 10    # commenti a schedine chiuse per chiamata
+MAX_UPGRADES = 8      # post di riserva da riscrivere con Gemini 4 Hydrogen quando torna disponibile
+PREFERRED = "gemini-4-hydrogen"
 RETRY_AFTER = 50 * 60  # se Gemini non risponde, riprova al giro dopo
 
 PERSONAS = {
@@ -186,13 +188,26 @@ def update(db, cfg=None, budget_s=150):
              AND COALESCE(p.tries, 0) < 3
              AND s.settled_at >= datetime('now', '-2 days')
            ORDER BY s.settled_at DESC LIMIT ?""", (MAX_REACTIONS,))
+    # Se Hydrogen ha di nuovo quota, riscrive i post delle schedine in corso scritti dal modello di riserva
+    blocked = db.get_meta("ai_blocked") or {}
+    upgrade_ids = set()
+    if blocked.get(PREFERRED, 0) <= now and len(new_rows) < MAX_POSTS:
+        have = {r["id"] for r in new_rows}
+        ups = [r for r in db.q(
+            """SELECT s.* FROM slips s JOIN slip_posts p ON p.slip_id=s.id
+               WHERE s.status='pending' AND p.post IS NOT NULL AND p.post!=''
+                 AND COALESCE(p.model, '') NOT LIKE ? AND s.created_at >= datetime('now', '-3 days')
+               ORDER BY s.id DESC LIMIT ?""", (PREFERRED + "%", MAX_UPGRADES)) if r["id"] not in have]
+        ups = ups[: MAX_POSTS - len(new_rows)]
+        upgrade_ids = {r["id"] for r in ups}
+        new_rows = new_rows + ups
     if not new_rows and not settled:
         return 0
 
     bots = sorted({r["bot_id"] for r in new_rows + settled})
     personas = "\n".join(f"- {PERSONAS[b][0]} ({PERSONAS[b][1]}): {PERSONAS[b][2]}" for b in bots if b in PERSONAS)
-    recent = db.q("""SELECT s.bot_id, p.post FROM slip_posts p JOIN slips s ON s.id=p.slip_id
-                     WHERE p.post IS NOT NULL AND p.post!='' ORDER BY p.slip_id DESC LIMIT 12""")
+    recent = [r for r in db.q("""SELECT s.id, s.bot_id, p.post FROM slip_posts p JOIN slips s ON s.id=p.slip_id
+                     WHERE p.post IS NOT NULL AND p.post!='' ORDER BY p.slip_id DESC LIMIT 20""") if r["id"] not in upgrade_ids][:12]
     if recent:
         personas += "\n\nPost recenti gia' pubblicati (NON ripeterne attacchi o frasi):\n" + \
             "\n".join(f"- {PERSONAS.get(r['bot_id'], (r['bot_id'],))[0]}: {r['post'][:140]}" for r in recent)
@@ -226,13 +241,18 @@ def update(db, cfg=None, budget_s=150):
             if sid in set_ids and txt:
                 reacts[sid] = txt
     mdl = str(model or "")[:60] if data else None
+    if upgrade_ids and not (mdl or "").startswith(PREFERRED):
+        # il modello di riserva non sostituisce un post gia' scritto: si aspetta Hydrogen
+        for sid in upgrade_ids:
+            posts.pop(sid, None)
+        new_ids -= upgrade_ids
     with db.lock:
         for sid in new_ids | set_ids:
             db.conn.execute("INSERT OR IGNORE INTO slip_posts(slip_id, at, tries) VALUES(?, 0, 0)", (sid,))
             if sid in posts:
                 db.conn.execute("UPDATE slip_posts SET post=?, model=?, at=? WHERE slip_id=?", (posts[sid], mdl, now, sid))
                 saved += 1
-            elif sid in new_ids:
+            elif sid in new_ids and sid not in upgrade_ids:
                 db.conn.execute("UPDATE slip_posts SET at=? WHERE slip_id=?", (now, sid))
             if sid in reacts:
                 db.conn.execute("UPDATE slip_posts SET reaction=?, model=COALESCE(model, ?) WHERE slip_id=?", (reacts[sid], mdl, sid))
