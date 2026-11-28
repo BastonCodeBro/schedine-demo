@@ -282,16 +282,27 @@ h2 small { font-size: 13px; color: var(--muted); font-weight: 500; }
 .overlay.on { opacity: 1; pointer-events: auto; }
 .drawer { position: fixed; top: 12px; right: 12px; bottom: 12px; width: min(760px, calc(100vw - 24px)); background: var(--bg);
           border-radius: var(--r-xl); box-shadow: var(--shadow-lg); z-index: 50; transform: translateX(110%);
-          transition: transform .28s cubic-bezier(.2,.8,.2,1); display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--line); }
+          transition: transform .28s cubic-bezier(.2,.8,.2,1); display: block; overflow-y: auto; -webkit-overflow-scrolling: touch; border: 1px solid var(--line); }
 .drawer.on { transform: none; }
 .drawer:not(.on) { visibility: hidden; transition: transform .28s cubic-bezier(.2,.8,.2,1), visibility 0s .28s; }
-.drawer .dh { padding: 22px 22px 18px; position: relative; background: linear-gradient(135deg, color-mix(in srgb, var(--c) 22%, var(--card)), var(--card)); }
-.drawer .dh .avatar { width: 60px; height: 60px; font-size: 26px; border-radius: 20px; }
-.drawer .dh h3 { margin: 0; font-size: 24px; letter-spacing: -.02em; }
-.drawer .dh p { margin: 10px 0 0; color: var(--ink2); font-size: 13.5px; max-width: 620px; }
-.close { position: absolute; top: 16px; right: 16px; width: 38px; height: 38px; border-radius: 50%; border: 1px solid var(--line);
-         background: var(--card); cursor: pointer; font-size: 16px; display: grid; place-items: center; }
-.drawer .db { overflow: auto; padding: 18px 22px 28px; display: grid; gap: 16px; align-content: start; }
+.drawer-bar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 10px; padding: 12px 18px;
+              backdrop-filter: saturate(160%) blur(14px); -webkit-backdrop-filter: saturate(160%) blur(14px);
+              background: color-mix(in srgb, var(--card) 88%, transparent); border-bottom: 1px solid var(--line); }
+.drawer-bar .avatar { width: 34px; height: 34px; font-size: 15px; border-radius: 11px; box-shadow: none; }
+.drawer-bar h3 { margin: 0; font-size: 17px; font-weight: 800; letter-spacing: -.01em; line-height: 1.15; }
+.drawer-bar .nick { color: var(--muted); font-size: 12px; font-weight: 600; }
+.drawer-intro { padding: 14px 22px 16px; border-bottom: 1px solid var(--line);
+                background: linear-gradient(135deg, color-mix(in srgb, var(--c) 20%, var(--card)), var(--card)); }
+.drawer-intro p { margin: 0; color: var(--ink2); font-size: 13.5px; line-height: 1.45; max-width: 640px; }
+.close { position: static; margin-left: auto; width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--line);
+         background: var(--card); cursor: pointer; font-size: 15px; display: grid; place-items: center; flex: none; }
+.modal .close { position: absolute; top: 16px; right: 16px; margin-left: 0; }
+.drawer .db { padding: 18px 22px 28px; display: grid; gap: 16px; align-content: start; }
+.play-search-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.day-sep { font-size: 11.5px; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; color: var(--muted);
+           margin: 14px 0 8px; padding: 0 4px; display: flex; align-items: center; gap: 8px; }
+.day-sep:first-child { margin-top: 2px; }
+.day-sep::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .dkpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; }
 .dkpis .kpi { padding: 12px 14px; border-radius: var(--r-md); }
 .dkpis .kpi .v { font-size: 19px; }
@@ -310,7 +321,9 @@ footer { color: var(--muted); font-size: 12.5px; text-align: center; padding: 40
   .live { display: none; }
   .player .eq { font-size: 26px; }
   .drawer { top: auto; left: 0; right: 0; bottom: 0; width: 100%; height: 92vh; border-radius: var(--r-xl) var(--r-xl) 0 0; transform: translateY(105%); }
-  .drawer .dh { padding: 20px 18px 16px; } .drawer .db { padding: 16px 16px 28px; }
+  .drawer-bar { padding: 10px 14px; } .drawer-intro { padding: 12px 16px 14px; } .drawer .db { padding: 14px 16px 28px; }
+  .play-search-row { grid-template-columns: 1fr; }
+  .play-search-row select { max-width: none !important; }
   .bar { grid-template-columns: 52px 1fr 80px; }
   .slip-hd, .slip-ft, .slip-note { padding-left: 12px; padding-right: 12px; }
   .slip-legs { padding: 2px 12px; }
@@ -394,7 +407,11 @@ footer { color: var(--muted); font-size: 12.5px; text-align: center; padding: 40
   <div class="play-grid">
     <section>
       <div class="play-tools">
-        <input class="inp" id="evSearch" type="search" placeholder="Cerca squadra o campionato…">
+        <div class="play-search-row">
+          <input class="inp" id="evSearch" type="search" placeholder="Cerca squadra o campionato…">
+          <select class="inp" id="evLeagueSelect" aria-label="Filtra per competizione" style="max-width:260px"></select>
+        </div>
+        <div class="filters" id="evDays" style="margin:0"></div>
         <div class="filters" id="evLeagues" style="margin:0"></div>
       </div>
       <div id="eventsList"></div>
@@ -500,7 +517,7 @@ function phaseBadge(kickoff, status) {
 }
 let S = null, H = {}, INTEL = [], CATALOG = { labels: {}, events: [] }, USERS = [], STATIC = null, ALLSLIPS = [];
 let feedBot = "", feedFilter = "", radarAll = false, chartFocus = null, lbFilter = "";
-let evSearch = "", evLeague = "", evLimit = 20, expandedEvents = new Set();
+let evSearch = "", evLeague = "", evDay = "", evLimit = 25, expandedEvents = new Set();
 let CART = [], stakeVal = "10", noteVal = "", slipMsg = null;
 try { CART = JSON.parse(sessionStorage.getItem("schedine_cart") || "[]") || []; } catch (e) { CART = []; }
 let AUTH = null, ME = null, authMode = "login", authColor = AV_COLORS[0];
@@ -857,8 +874,26 @@ function renderLeaderboard() {
 }
 
 /* ---------- palinsesto e schedina utente ---------- */
-const PLAY_LEAGUES = [["", "Tutti"], ["730", "Serie A"], ["700", "Premier"], ["740", "LaLiga"], ["720", "Bundesliga"], ["710", "Ligue 1"], ["775", "Champions"], ["other", "Altri"]];
-const TOP_SET = new Set(["730", "700", "740", "720", "710", "775"]);
+const PLAY_LEAGUES = [["", "Tutti"], ["730", "Serie A"], ["3931", "Serie B"], ["700", "Premier"], ["740", "LaLiga"],
+                      ["720", "Bundesliga"], ["710", "Ligue 1"], ["775", "Champions"], ["776", "Europa L."],
+                      ["725", "Eredivisie"], ["715", "Portogallo"], ["630", "Brasile"]];
+const TOP_SET = new Set(["730", "3931", "700", "740", "720", "710", "775", "776", "725", "715", "630",
+                         "3914", "3921", "3927", "3918", "3954", "3901", "3955"]);
+function localDayKey(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function dayOffset(k) {
+  const t = parseTS(k);
+  if (isNaN(t)) return 99;
+  const now = new Date(), d = new Date(t);
+  return Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - new Date(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000);
+}
+function dayTitle(k) {
+  const off = dayOffset(k), d = new Date(parseTS(k));
+  const full = d.toLocaleDateString("it-IT", { weekday: "long", day: "numeric", month: "long" });
+  return off === 0 ? `Oggi · ${full}` : off === 1 ? `Domani · ${full}` : full;
+}
 function saveCart() { try { sessionStorage.setItem("schedine_cart", JSON.stringify(CART)); } catch (e) {} }
 function togglePick(ev, market, sel, pick) {
   slipMsg = null;
@@ -878,13 +913,43 @@ function togglePick(ev, market, sel, pick) {
 }
 function renderEvents() {
   const all = (CATALOG?.events || []).filter(ev => Date.parse(ev.kickoff) > Date.now() + 60_000);
-  $("eventsSub").textContent = all.length ? `${all.length} partite disponibili` : "palinsesto in aggiornamento";
+  const lMap = new Map(), dCounts = { "": all.length, "0": 0, "1": 0, "2": 0, "3+": 0 };
+  for (const ev of all) {
+    const lk = ev.league_key || ev.league;
+    const cur = lMap.get(lk) || { key: lk, name: ev.league, country: ev.country, n: 0, top: TOP_SET.has(ev.league_key) };
+    cur.n += 1;
+    lMap.set(lk, cur);
+    const off = dayOffset(ev.kickoff);
+    if (off === 0) dCounts["0"] += 1;
+    else if (off === 1) dCounts["1"] += 1;
+    else if (off === 2) dCounts["2"] += 1;
+    else if (off >= 3) dCounts["3+"] += 1;
+  }
+  $("eventsSub").textContent = all.length
+    ? `${all.length} partite in ${lMap.size} competizioni (prossimi 7 giorni)`
+    : "palinsesto in aggiornamento";
+  $("evDays").innerHTML = [["", "Tutti (7 gg)"], ["0", "Oggi"], ["1", "Domani"], ["2", "Dopodomani"], ["3+", "+3–7 giorni"]]
+    .map(([v, l]) => `<button class="seg ${evDay === v ? "on" : ""}" data-d="${v}">${l} (${dCounts[v] || 0})</button>`).join("");
+  $("evDays").querySelectorAll(".seg").forEach(b => b.onclick = () => { evDay = b.dataset.d; evLimit = 25; renderEvents(); });
+
+  const sortedLeagues = Array.from(lMap.values()).sort((a, b) => (b.top - a.top) || (b.n - a.n) || a.name.localeCompare(b.name));
+  const selEl = $("evLeagueSelect");
+  selEl.innerHTML = `<option value="">Tutte le competizioni (${all.length})</option>` +
+    sortedLeagues.map(l => `<option value="${esc(l.key)}">${esc(l.country ? `${l.country} · ${l.name}` : l.name)} (${l.n})</option>`).join("");
+  selEl.value = lMap.has(evLeague) ? evLeague : "";
+  selEl.onchange = e => { evLeague = e.target.value; evLimit = 25; renderEvents(); };
+
   $("evLeagues").innerHTML = PLAY_LEAGUES.map(([v, l]) => `<button class="seg ${evLeague === v ? "on" : ""}" data-l="${v}">${l}</button>`).join("");
-  $("evLeagues").querySelectorAll(".seg").forEach(b => b.onclick = () => { evLeague = b.dataset.l; evLimit = 20; renderEvents(); });
+  $("evLeagues").querySelectorAll(".seg").forEach(b => b.onclick = () => { evLeague = b.dataset.l; evLimit = 25; renderEvents(); });
+
   const q = evSearch.trim().toLowerCase();
   const filtered = all.filter(ev => {
-    if (evLeague === "other" && TOP_SET.has(ev.league_key)) return false;
-    if (evLeague && evLeague !== "other" && ev.league_key !== evLeague) return false;
+    const off = dayOffset(ev.kickoff);
+    if (evDay === "0" && off !== 0) return false;
+    if (evDay === "1" && off !== 1) return false;
+    if (evDay === "2" && off !== 2) return false;
+    if (evDay === "3+" && off < 3) return false;
+    if (evLeague && (ev.league_key || ev.league) !== evLeague) return false;
     if (q && !(`${ev.home} ${ev.away} ${ev.league} ${ev.country}`).toLowerCase().includes(q)) return false;
     return true;
   });
@@ -895,14 +960,20 @@ function renderEvents() {
     return;
   }
   const labels = CATALOG.labels || {};
-  $("eventsList").innerHTML = list.map(ev => {
-    const p = picked.get(ev.id), m1 = ev.odds["1X2"] || {}, open = expandedEvents.has(ev.id);
+  let lastDay = null, html = "";
+  for (const ev of list) {
+    const dk = localDayKey(parseTS(ev.kickoff));
+    if (dk !== lastDay) {
+      lastDay = dk;
+      html += `<div class="day-sep">${esc(dayTitle(ev.kickoff))}</div>`;
+    }
+    const p = picked.get(ev.id), open = expandedEvents.has(ev.id);
     const qbtn = (mkt, sel, lbl) => {
       const pk = ev.odds?.[mkt]?.[sel];
       if (!pk) return `<div class="qbtn" style="opacity:.4;cursor:default"><span>${lbl}</span><b>—</b></div>`;
       const on = p && p.market === mkt && p.selection === sel;
       return `<button type="button" class="qbtn ${on ? "on" : ""}" data-ev="${esc(ev.id)}" data-m="${esc(mkt)}" data-s="${esc(sel)}">
-        <span>${esc(lbl)}</span><b>${odd(pk.o)}</b></button>`;
+        <span>${esc(lbl)}${pk.e ? " · stima" : ""}</span><b>${odd(pk.o)}</b></button>`;
     };
     const extraMkts = open ? Object.entries(ev.odds).filter(([m]) => m !== "1X2").map(([mkt, sels]) =>
       `<div class="mkt-grp"><div class="mkt-lbl">${esc(labels[mkt] || mkt)}</div><div class="mkt-pills">${Object.entries(sels).map(([sel, pk]) => {
@@ -911,7 +982,7 @@ function renderEvents() {
           <span>${esc(sel)}${pk.e ? " · stima" : ""}</span><b>${odd(pk.o)}</b></button>`;
       }).join("")}</div></div>`
     ).join("") : "";
-    return `<article class="match-card">
+    html += `<article class="match-card">
       <div class="match-top">
         <div style="min-width:0">
           <div class="match-meta">${esc(ev.country)} · ${esc(ev.league)} · ${esc(when(ev.kickoff))}${ev.has_intel ? " · 📰" : ""}</div>
@@ -924,7 +995,11 @@ function renderEvents() {
       </div>
       ${open ? `<div class="more-mkts">${extraMkts || `<div class="help">Solo 1X2 disponibile.</div>`}</div>` : ""}
     </article>`;
-  }).join("") + (filtered.length > evLimit ? `<button class="btn" id="evMoreBtn" style="width:100%;margin-top:4px">Mostra altre (${filtered.length - evLimit} rimaste)</button>` : "");
+  }
+  if (filtered.length > evLimit) {
+    html += `<button class="btn" id="evMoreBtn" style="width:100%;margin-top:4px">Mostra altre (${filtered.length - evLimit} rimaste)</button>`;
+  }
+  $("eventsList").innerHTML = html;
   const byId = new Map(list.map(e => [e.id, e]));
   $("eventsList").querySelectorAll(".qbtn[data-ev]").forEach(b => b.onclick = () => {
     const ev = byId.get(b.dataset.ev), pk = ev?.odds?.[b.dataset.m]?.[b.dataset.s];
@@ -933,7 +1008,7 @@ function renderEvents() {
   $("eventsList").querySelectorAll("[data-more]").forEach(b => b.onclick = () => {
     const id = b.dataset.more; expandedEvents.has(id) ? expandedEvents.delete(id) : expandedEvents.add(id); renderEvents();
   });
-  if ($("evMoreBtn")) $("evMoreBtn").onclick = () => { evLimit += 20; renderEvents(); };
+  if ($("evMoreBtn")) $("evMoreBtn").onclick = () => { evLimit += 25; renderEvents(); };
 }
 function renderSlipBox() {
   const totOdds = CART.reduce((a, x) => a * x.odds, 1);
@@ -1006,7 +1081,7 @@ async function submitUserSlip() {
     renderSlipBox();
   }
 }
-$("evSearch").oninput = e => { evSearch = e.target.value; evLimit = 20; renderEvents(); };
+$("evSearch").oninput = e => { evSearch = e.target.value; evLimit = 25; renderEvents(); };
 
 function slipHTML(s, compact) {
   const noteTxt = s.note || "";
@@ -1144,11 +1219,14 @@ function closeDrawer() {
 function renderDrawer(d) {
   D = d; const b = d.bot, c = col(b.id);
   $("drawer").style.setProperty("--c", c);
+  $("drawer").scrollTop = 0;
   const done = b.won + b.lost;
-  $("dh").innerHTML = `<button class="close" id="close" aria-label="Chiudi">✕</button>
-    <div style="display:flex; gap:14px; align-items:center"><div class="avatar" style="--c:${c}">${esc(b.name[0])}</div>
-      <div><h3>${esc(b.name)}</h3><div style="color:var(--muted); font-weight:600">${esc(b.nick || "")}</div></div></div>
-    <p>${esc(b.description)}</p>`;
+  $("dh").innerHTML = `<div class="drawer-bar">
+      <div class="avatar" style="--c:${c}">${esc(b.name[0])}</div>
+      <div style="min-width:0"><h3>${esc(b.name)}</h3><div class="nick">${esc(b.nick || "")}</div></div>
+      <button class="close" id="close" aria-label="Chiudi">✕</button>
+    </div>
+    ${b.description ? `<div class="drawer-intro"><p>${esc(b.description)}</p></div>` : ""}`;
   $("close").onclick = closeDrawer;
   const streak = d.streak && d.streak.n ? `${d.streak.n} ${d.streak.kind === "won" ? (d.streak.n > 1 ? "vinte" : "vinta") : (d.streak.n > 1 ? "perse" : "persa")} di fila` : "—";
   const kp = [["Saldo", eur(b.equity)], ["Profitto", `<span class="${b.profit > 0 ? "pos" : b.profit < 0 ? "neg" : ""}">${eur(b.profit)}</span>`],

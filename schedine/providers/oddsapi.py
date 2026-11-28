@@ -12,7 +12,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 
 BASE = "https://api.the-odds-api.com/v4"
 
@@ -24,6 +24,9 @@ LEAGUE_MAP = {
     "720": "soccer_germany_bundesliga",
     "710": "soccer_france_ligue_one",
     "775": "soccer_uefa_champs_league",
+    "776": "soccer_uefa_europa_league",
+    "20296": "soccer_uefa_europa_conference_league",
+    "3931": "soccer_italy_serie_b",
 }
 
 EXCHANGES = {"betfair_ex_eu", "betfair_ex_uk", "betfair_ex_au", "matchbook", "smarkets"}
@@ -102,9 +105,11 @@ def fetch_daily(db, key, espn_events, log=print):
         cache.get("date") == today and slot == "pm" and cache.get("slot") != "pm")
     if need and key:
         matched = {}
+        cutoff_48 = (now_dt + timedelta(hours=48)).strftime("%Y-%m-%dT%H:%M")
         by_league = {}
         for ev in espn_events:
-            by_league.setdefault(ev["league_key"], []).append(ev)
+            if (ev.get("kickoff") or "")[:16] <= cutoff_48:
+                by_league.setdefault(ev["league_key"], []).append(ev)
         for lid, sport in LEAGUE_MAP.items():
             if lid not in by_league:
                 continue

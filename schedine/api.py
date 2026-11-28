@@ -203,7 +203,7 @@ def intel_feed(engine, limit=40):
 
 PLAY_MARKETS = ("1X2", "DC", "DNB", "OU1.5", "OU2.5", "OU3.5", "GGNG", "MG", "HT1X2")
 TOP_LEAGUES = {"700", "740", "730", "720", "710", "775", "776", "20296", "715", "725", "3907", "3911",
-               "770", "760", "630"}
+               "770", "760", "630", "3931", "3914", "3921", "3927", "3918", "3954", "3901", "3955"}
 
 
 def events_catalog(engine):
@@ -213,7 +213,7 @@ def events_catalog(engine):
     intel_ids = {r["event_id"] for r in db.q("SELECT event_id FROM intel")} if _has(db, "intel") else set()
     cutoff = (datetime.utcnow() + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M")
     events = [ev for ev in db.open_events() if (ev.get("kickoff") or "")[:16] > cutoff and "1X2" in (ev.get("odds") or {})]
-    events.sort(key=lambda ev: (0 if ev.get("league_key") in TOP_LEAGUES else 1, ev.get("kickoff") or ""))
+    events.sort(key=lambda ev: ((ev.get("kickoff") or "")[:10], 0 if ev.get("league_key") in TOP_LEAGUES else 1, ev.get("kickoff") or ""))
     out = []
     for ev in events:
         mkts = {}

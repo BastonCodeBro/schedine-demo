@@ -32,6 +32,10 @@ COUNTRY = {
     "caf": "Africa", "afc": "Asia", "ind": "India", "irl": "Irlanda", "wal": "Galles",
     "cyp": "Cipro", "isr": "Israele", "egy": "Egitto", "mar": "Marocco", "nga": "Nigeria",
     "crc": "Costa Rica", "hon": "Honduras", "gua": "Guatemala", "slv": "El Salvador", "can": "Canada",
+    "pol": "Polonia", "cze": "Rep. Ceca", "rou": "Romania", "hrv": "Croazia", "srb": "Serbia",
+    "ukr": "Ucraina", "hun": "Ungheria", "svk": "Slovacchia", "bul": "Bulgaria", "fin": "Finlandia",
+    "isl": "Islanda", "uae": "Emirati Arabi", "qat": "Qatar", "tha": "Thailandia", "idn": "Indonesia",
+    "nzl": "Nuova Zelanda",
 }
 FINAL = {"STATUS_FULL_TIME", "STATUS_FINAL"}
 EXTRA = {"STATUS_FINAL_AET", "STATUS_FINAL_PEN", "STATUS_END_OF_EXTRATIME"}
@@ -202,6 +206,7 @@ class EspnProvider:
         self.db = db
         self.cfg = cfg
         self.horizon_h = cfg.get("horizon_hours", 24)
+        self.catalog_h = cfg.get("catalog_hours", 168)
         self.odds_key = (cfg.get("odds_api") or {}).get("key", "")
         self.last_error = None
 
@@ -236,7 +241,7 @@ class EspnProvider:
         now = self.now()
         seen = []
         ok = False
-        for d in range(0, 3):
+        for d in range(0, 8):
             events = self._scoreboard(now + timedelta(days=d))
             if events is None:
                 continue
@@ -259,11 +264,9 @@ class EspnProvider:
         if e["status"]["type"].get("state") != "pre":
             return None
         kick = datetime.strptime(e["date"][:16], "%Y-%m-%dT%H:%M")
-        if kick <= now or kick > now + timedelta(hours=self.horizon_h + 12):
+        if kick <= now or kick > now + timedelta(hours=self.catalog_h):
             return None
         odds = parse_odds(comp)
-        if "1X2" not in odds:
-            return None
         lid = e["uid"].split("~")[1].replace("l:", "") if "~" in e["uid"] else ""
         lg = leagues.get(lid, {})
         slug = lg.get("slug", "")
@@ -286,24 +289,33 @@ class EspnProvider:
     def _store(self, seen):
         self.last_error = None
         extra_odds = oddsapi.fetch_daily(self.db, self.odds_key, seen) if self.odds_key else {}
+        ratings, stored = None, 0
         for ev in seen:
             for mkt, sels in extra_odds.get(ev["id"], {}).items():
                 for sel, books in sels.items():
                     ev["odds"].setdefault(mkt, {}).setdefault(sel, {}).update(books)
             fair = consensus_probabilities(ev["odds"])
             f1 = fair.get("1X2", {})
-            if len(f1) != 3:
-                continue
-            ou_key = "OU2.5" if "OU2.5" in fair else next((k for k in fair if k.startswith("OU")), None)
-            p_over = fair[ou_key].get("Over") if ou_key else None
-            lh, la = fit_lambdas(f1["1"], f1["X"], f1["2"],
-                                 float(ou_key[2:]) if p_over else None, p_over)
+            if len(f1) == 3:
+                ou_key = "OU2.5" if "OU2.5" in fair else next((k for k in fair if k.startswith("OU")), None)
+                p_over = fair[ou_key].get("Over") if ou_key else None
+                lh, la = fit_lambdas(f1["1"], f1["X"], f1["2"],
+                                     float(ou_key[2:]) if p_over else None, p_over)
+            else:
+                if ratings is None:
+                    from ..model import Ratings
+                    ratings = Ratings(self.db)
+                lam = ratings.predict(ev)
+                if not lam:
+                    continue
+                lh, la = lam
             ev["extra"].update({"lh": round(lh, 3), "la": round(la, 3)})
             add_estimated_markets(ev["odds"], lh, la)
             self.db.upsert_event(ev, commit=False)
+            stored += 1
         self.db.commit()
         self.db.set_meta("espn_last", time.time())
-        print(f"[espn] partite in programma con quote: {len(seen)}")
+        print(f"[espn] partite in programma con quote: {stored} (su {len(seen)} trovate)")
         return True
 
     def bettable(self, events):
