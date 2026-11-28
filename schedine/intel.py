@@ -142,14 +142,14 @@ def _needs_core_refresh(db, events):
     )
 
 
-def update(db, events, cfg=None, priority_ids=None, dossiers=None):
+def update(db, events, cfg=None, priority_ids=None, dossiers=None, af_data=None):
     """Aggiorna l'analisi per le partite imminenti (priorita' alle Core Leagues). Restituisce (intel_map, summaries, af_data)."""
     force = os.environ.get("AI_FORCE", "").lower() == "true"
     key = os.environ.get("GEMINI_API_KEY") or (cfg or {}).get("gemini_api_key", "")
     last_at = db.get_meta("intel_last", 0)
     need_core = _needs_core_refresh(db, events)
     if not key or (time.time() - last_at < EVERY and not force and not need_core):
-        return load(db), {}, {}
+        return load(db), {}, af_data or {}
 
     now = datetime.utcnow()
     fresh = {r["event_id"] for r in db.q("SELECT event_id FROM intel WHERE at > ?", (time.time() - 4 * 3600,))}
@@ -166,7 +166,7 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None):
     chosen = [p[4] for p in pool[:MAX_MATCHES]]
     if not chosen:
         db.set_meta("intel_last", time.time())
-        return load(db), {}, {}
+        return load(db), {}, af_data or {}
 
     print(f"[intel] raccolgo dossier/notizie per {len(chosen)} partite")
     infos = {}
@@ -180,13 +180,14 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None):
                 print(f"[intel] notizie non disponibili per {ev['home']}-{ev['away']}: {e}")
                 infos[ev["id"]] = {}
 
-    af_key = os.environ.get("API_FOOTBALL_KEY") or ((cfg or {}).get("api_football") or {}).get("key", "")
-    af_data = {}
-    if af_key:
-        try:
-            af_data = apifootball.fetch_daily(db, af_key, chosen, priority_ids=prio)
-        except Exception as e:
-            print(f"[api-football] non disponibile: {type(e).__name__}: {e}")
+    if af_data is None:
+        af_key = os.environ.get("API_FOOTBALL_KEY") or ((cfg or {}).get("api_football") or {}).get("key", "")
+        af_data = {}
+        if af_key:
+            try:
+                af_data = apifootball.fetch_daily(db, af_key, chosen, priority_ids=prio)
+            except Exception as e:
+                print(f"[api-football] non disponibile: {type(e).__name__}: {e}")
 
     from .learning import intel_calibration
     cal_note = intel_calibration(db).get("prompt_note", "")

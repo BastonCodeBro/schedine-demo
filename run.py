@@ -1,4 +1,4 @@
-"""Avvia Schedine Demo sul tuo PC.
+"""Avvia CombiBet sul tuo PC.
 
     python run.py          partite reali (ESPN) + dashboard su http://127.0.0.1:8000
     python run.py --sim    mondo simulato (veloce, offline)
@@ -58,7 +58,7 @@ def main():
     engine.start()
     httpd = serve(engine, cfg["port"])
     url = f"http://127.0.0.1:{cfg['port']}"
-    print(f"Schedine Demo ({engine.provider.label}) in esecuzione su {url}")
+    print(f"CombiBet ({engine.provider.label}) in esecuzione su {url}")
     print("Solo demo: nessun denaro reale. Premi Ctrl+C per fermare.")
     if "--no-browser" not in sys.argv:
         webbrowser.open(url)

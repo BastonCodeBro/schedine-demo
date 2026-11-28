@@ -175,9 +175,17 @@ class Engine:
         except Exception as e:
             print(f"[modello] non disponibile: {type(e).__name__}: {e}")
         open_evs = self.db.open_events()
+        af_data = {}
+        af_key = os.environ.get("API_FOOTBALL_KEY") or ((self.cfg or {}).get("api_football") or {}).get("key", "")
+        if af_key:
+            try:
+                from .providers import apifootball
+                af_data = apifootball.fetch_daily(self.db, af_key, open_evs)
+            except Exception as e:
+                print(f"[api-football] non disponibile: {type(e).__name__}: {e}")
         try:
             from . import dossier
-            ctx["dossiers"] = dossier.build_dossiers(self.db, open_evs, ratings=ctx["ratings"], cfg=self.cfg)
+            ctx["dossiers"] = dossier.build_dossiers(self.db, open_evs, ratings=ctx["ratings"], cfg=self.cfg, af_data=af_data)
             print(f"[dossier] partite profilate: {len(ctx['dossiers'])}")
         except Exception as e:
             traceback.print_exc()
@@ -206,13 +214,13 @@ class Engine:
                         priority_ids.add(eid)
         try:
             from . import intel
-            res = intel.update(self.db, open_evs, self.cfg, priority_ids=priority_ids, dossiers=ctx["dossiers"])
-            ctx["intel"], summaries, af_data = res
-            if summaries or af_data:
+            res = intel.update(self.db, open_evs, self.cfg, priority_ids=priority_ids, dossiers=ctx["dossiers"], af_data=af_data)
+            ctx["intel"], summaries, af_data_upd = res
+            if summaries or af_data_upd:
                 from . import dossier
                 ctx["dossiers"] = dossier.build_dossiers(
                     self.db, open_evs, ratings=ctx["ratings"], cfg=self.cfg,
-                    summaries=summaries, af_data=af_data,
+                    summaries=summaries, af_data=af_data_upd or af_data,
                 )
         except Exception as e:
             traceback.print_exc()

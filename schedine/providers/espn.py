@@ -43,7 +43,7 @@ DEAD = {"STATUS_POSTPONED", "STATUS_CANCELED", "STATUS_ABANDONED", "STATUS_FORFE
 
 
 def _fetch(url):
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 schedine-demo/2.0",
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 CombiBet/2.0",
                                                "Accept-Encoding": "gzip"})
     for attempt in range(3):
         try:

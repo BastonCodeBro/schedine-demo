@@ -43,7 +43,10 @@ def main():
         engine.db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         engine.db.conn.execute("VACUUM")
     api.export_static(engine, os.path.join(args.site, "data"))
-    shutil.copy(os.path.join(ROOT, "schedine", "static", "index.html"), os.path.join(args.site, "index.html"))
+    for asset in ("index.html", "logo.svg", "logo-full.svg"):
+        src = os.path.join(ROOT, "schedine", "static", asset)
+        if os.path.exists(src):
+            shutil.copy(src, os.path.join(args.site, asset))
     s = api.state(engine)
     print("Portafogli:", ", ".join(f"{b['name']} {b['equity']:.2f}" for b in s["bots"]))
     print("Partite aperte:", s["open_events"], "- schedine totali:", s["slips"])

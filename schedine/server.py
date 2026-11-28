@@ -30,6 +30,9 @@ def make_handler(engine):
                 if u.path in ("/", "/index.html"):
                     with open(os.path.join(STATIC, "index.html"), "rb") as f:
                         return self._send(200, f.read(), "text/html; charset=utf-8")
+                if u.path in ("/logo.svg", "/logo-full.svg"):
+                    with open(os.path.join(STATIC, u.path.lstrip("/")), "rb") as f:
+                        return self._send(200, f.read(), "image/svg+xml; charset=utf-8")
                 routes = {"/api/state": api.state, "/api/history": api.history,
                           "/api/markets": api.markets, "/api/leagues": api.leagues,
                           "/api/intel": api.intel_feed, "/api/events": api.events_catalog,

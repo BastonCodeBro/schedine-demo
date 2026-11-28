@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="cb-bg" x1="8" y1="6" x2="120" y2="122" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4f46e5"/>
+      <stop offset="52%" stop-color="#7c3aed"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <linearGradient id="cb-bolt" x1="58" y1="30" x2="96" y2="82" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6ee7b7"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#cb-bg)"/>
+  <rect x="6" y="6" width="116" height="116" rx="26" stroke="#ffffff" stroke-opacity="0.24" stroke-width="2"/>
+  <!-- Biglietto / C stilizzata -->
+  <path d="M84 36.5A33 33 0 1 0 84 91.5" stroke="#ffffff" stroke-width="14" stroke-linecap="round"/>
+  <!-- Tacca schedina a sinistra -->
+  <circle cx="24" cy="64" r="5" fill="#4f46e5"/>
+  <!-- Esagono pallone al centro -->
+  <polygon points="62,48 75,55.5 75,70.5 62,78 49,70.5 49,55.5" fill="#ffffff" fill-opacity="0.95"/>
+  <!-- Freccia / saetta value verso l'alto -->
+  <path d="M77 56L93 34L89 51L101 51L82 76L86 58L77 56Z" fill="url(#cb-bolt)" stroke="#0f172a" stroke-opacity="0.22" stroke-width="1.5" stroke-linejoin="round"/>
+</svg>

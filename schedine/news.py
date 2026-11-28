@@ -17,7 +17,7 @@ import urllib.parse
 import urllib.request
 from email.utils import parsedate_to_datetime
 
-UA = "Mozilla/5.0 (compatible; schedine-demo/2.0; hobby project)"
+UA = "Mozilla/5.0 (compatible; CombiBet/2.0; hobby project)"
 
 NEWS_LOCALE = {
     "Italia": ("it", "IT", "IT:it"),

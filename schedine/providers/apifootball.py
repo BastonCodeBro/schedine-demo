@@ -1,7 +1,7 @@
 """Connettore facoltativo API-Football (https://www.api-football.com, piano gratuito 100 req/giorno).
 
 Se API_FOOTBALL_KEY non e' configurata, restituisce {} senza errori.
-Quando attiva, recupera con pochissime chiamate giornaliere (cache 8-12 ore):
+Quando attiva, recupera con pochissime chiamate giornaliere (cache 8 ore):
   - fixtures del giorno (1 chiamata per data)
   - infortuni e squalifiche ufficiali del giorno (1 chiamata per data)
   - predizioni / formazioni dettagliate per le partite prioritarie (fino al limite di quota)
@@ -50,11 +50,20 @@ def _get(path, key, **params):
     q = f"?{urllib.parse.urlencode(params)}" if params else ""
     req = urllib.request.Request(
         f"{BASE}{path}{q}",
-        headers={"x-apisports-key": key, "User-Agent": "schedine-demo/2.0"},
+        headers={"x-apisports-key": key, "User-Agent": "CombiBet/2.0"},
     )
     with urllib.request.urlopen(req, timeout=25) as r:
         rem = r.headers.get("x-ratelimit-requests-remaining")
         return json.loads(r.read().decode("utf-8")), (int(rem) if rem and rem.isdigit() else None)
+
+
+def _has_errors(res):
+    err = (res or {}).get("errors")
+    if isinstance(err, dict):
+        return bool(err)
+    if isinstance(err, list):
+        return bool(err)
+    return bool(err)
 
 
 def _match_fixture(fx, by_league):
@@ -93,8 +102,7 @@ def fetch_daily(db, key, espn_events, priority_ids=None, log=print):
     cache = db.get_meta("af_cache") or {}
     now_dt = datetime.utcnow()
     days = [now_dt.strftime("%Y-%m-%d"), (now_dt + timedelta(days=1)).strftime("%Y-%m-%d")]
-    # Cache valida 8 ore per il giorno corrente
-    if cache.get("v") == 1 and now_ts - cache.get("t", 0) < 8 * 3600 and cache.get("days") == days:
+    if cache.get("v") == 2 and now_ts - cache.get("t", 0) < 8 * 3600 and cache.get("days") == days:
         return cache.get("data", {})
 
     rem = db.get_meta("af_remaining")
@@ -110,14 +118,20 @@ def fetch_daily(db, key, espn_events, priority_ids=None, log=print):
 
     fx_to_ev = {}
     out = {}
+    had_error = False
     for day in days:
         try:
             res, rem_hdr = _get("/fixtures", key, date=day)
             if rem_hdr is not None:
                 rem = rem_hdr
                 db.set_meta("af_remaining", rem)
+            if _has_errors(res):
+                log(f"[api-football] API error su /fixtures {day}: {res.get('errors')}")
+                had_error = True
+                continue
         except Exception as e:
             log(f"[api-football] fixtures {day}: {type(e).__name__}: {e}")
+            had_error = True
             continue
         for fx in res.get("response") or []:
             ev = _match_fixture(fx, by_league)
@@ -141,8 +155,13 @@ def fetch_daily(db, key, espn_events, priority_ids=None, log=print):
             if rem_hdr is not None:
                 rem = rem_hdr
                 db.set_meta("af_remaining", rem)
+            if _has_errors(inj):
+                log(f"[api-football] API error su /injuries {day}: {inj.get('errors')}")
+                had_error = True
+                inj = {}
         except Exception as e:
             log(f"[api-football] injuries {day}: {type(e).__name__}: {e}")
+            had_error = True
             inj = {}
         for item in inj.get("response") or []:
             fid = (item.get("fixture") or {}).get("id")
@@ -157,7 +176,6 @@ def fetch_daily(db, key, espn_events, priority_ids=None, log=print):
             if txt not in bucket and len(bucket) < 8:
                 bucket.append(txt)
 
-    # Opzionale: predictions per le partite prioritarie se rimane ampio margine di quota giornaliera
     prio = set(priority_ids or ())
     if prio and (rem is None or rem >= 30):
         asked = 0
@@ -170,6 +188,9 @@ def fetch_daily(db, key, espn_events, priority_ids=None, log=print):
                 if rem_hdr is not None:
                     rem = rem_hdr
                     db.set_meta("af_remaining", rem)
+                if _has_errors(pr):
+                    log(f"[api-football] API error su /predictions {fid}: {pr.get('errors')}")
+                    break
                 resp = (pr.get("response") or [{}])[0]
                 preds = resp.get("predictions") or {}
                 advice = preds.get("advice") or ""
@@ -180,6 +201,8 @@ def fetch_daily(db, key, espn_events, priority_ids=None, log=print):
             except Exception:
                 break
 
-    db.set_meta("af_cache", {"v": 1, "t": now_ts, "days": days, "data": out})
-    log(f"[api-football] abbinate {len(out)} partite (rimaste ~{rem} req)")
+    tot_inj = sum(len(v["injuries_home"]) + len(v["injuries_away"]) for v in out.values())
+    if out or not had_error:
+        db.set_meta("af_cache", {"v": 2, "t": now_ts, "days": days, "data": out})
+    log(f"[api-football] abbinate {len(out)} partite, {tot_inj} infortuni/assenze (rimaste ~{rem} req)")
     return out

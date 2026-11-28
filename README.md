@@ -1,4 +1,6 @@
-# Schedine Demo ⚽
+<p align="center"><img src="schedine/static/logo-full.svg" alt="CombiBet" width="320"></p>
+
+# CombiBet ⚽
 
 Cinque portafogli virtuali che giocano **da soli** schedine di calcio sulle **partite reali**
 di tutto il mondo, su tutti i mercati. Gira **nel cloud ogni ora, anche a PC spento**, e mostra

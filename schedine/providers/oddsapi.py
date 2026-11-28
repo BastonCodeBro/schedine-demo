@@ -53,7 +53,7 @@ def _sim(a, b):
 def _get(path, key, **params):
     params["apiKey"] = key
     url = f"{BASE}{path}?{urllib.parse.urlencode(params)}"
-    req = urllib.request.Request(url, headers={"User-Agent": "schedine-demo/2.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "CombiBet/2.0"})
     with urllib.request.urlopen(req, timeout=30) as r:
         return json.loads(r.read().decode("utf-8")), r.headers.get("x-requests-remaining")
 

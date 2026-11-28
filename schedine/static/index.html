@@ -3,7 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Schedine Demo · Live & Dossier IA</title>
+<meta name="application-name" content="CombiBet">
+<title>CombiBet · Live, Pronostici & Dossier IA</title>
+<link rel="icon" type="image/svg+xml" href="logo.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -34,9 +36,9 @@ button, select { font: inherit; color: inherit; }
 .top { position: sticky; top: 0; z-index: 25; backdrop-filter: saturate(160%) blur(14px); -webkit-backdrop-filter: saturate(160%) blur(14px);
        background: color-mix(in srgb, var(--bg) 78%, transparent); border-bottom: 1px solid color-mix(in srgb, var(--line) 75%, transparent); }
 .top .wrap { display: flex; align-items: center; gap: 10px; min-height: 62px; flex-wrap: wrap; padding-top: 6px; padding-bottom: 6px; }
-.brand { display: flex; align-items: center; gap: 9px; font-weight: 800; letter-spacing: -.02em; font-size: 18px; }
-.logo { width: 34px; height: 34px; border-radius: 11px; display: grid; place-items: center; color: #fff; font-size: 17px;
-        background: linear-gradient(135deg, var(--accent), var(--accent2)); box-shadow: 0 6px 16px color-mix(in srgb, var(--accent) 40%, transparent); }
+.brand { display: flex; align-items: center; gap: 9px; font-weight: 800; letter-spacing: -.03em; font-size: 19px; }
+.brand-accent { background: linear-gradient(135deg, var(--accent), var(--won)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.logo { width: 34px; height: 34px; border-radius: 11px; display: block; flex: none; box-shadow: 0 6px 16px color-mix(in srgb, var(--accent) 35%, transparent); }
 .nav-tabs { display: inline-flex; padding: 4px; border-radius: 999px; background: var(--card); border: 1px solid var(--line); gap: 3px; }
 .nav-tab { border: 0; background: transparent; padding: 6px 13px; border-radius: 999px; cursor: pointer; font-weight: 700; font-size: 13px;
            color: var(--muted); display: inline-flex; align-items: center; gap: 6px; transition: background .15s, color .15s; white-space: nowrap; }
@@ -452,7 +454,17 @@ footer { color: var(--muted); font-size: 12.5px; text-align: center; padding: 40
 <body>
 <div class="top">
   <div class="wrap">
-    <div class="brand"><div class="logo">⚽</div>Schedine</div>
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 128 128" fill="none" aria-hidden="true">
+        <defs><linearGradient id="cbl" x1="8" y1="6" x2="120" y2="122" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#4f46e5"/><stop offset="52%" stop-color="#7c3aed"/><stop offset="100%" stop-color="#10b981"/></linearGradient></defs>
+        <rect x="2" y="2" width="124" height="124" rx="28" fill="url(#cbl)"/>
+        <path d="M84 36.5A33 33 0 1 0 84 91.5" stroke="#fff" stroke-width="14" stroke-linecap="round"/>
+        <circle cx="24" cy="64" r="5" fill="#4f46e5"/>
+        <polygon points="62,48 75,55.5 75,70.5 62,78 49,70.5 49,55.5" fill="#fff" fill-opacity=".95"/>
+        <path d="M77 56L93 34L89 51L101 51L82 76L86 58L77 56Z" fill="#6ee7b7"/>
+      </svg>
+      <span>Combi<span class="brand-accent">Bet</span></span>
+    </div>
     <nav class="nav-tabs" id="mainNav" aria-label="Sezioni">
       <button type="button" class="nav-tab on" data-view="dash">📊 Dashboard</button>
       <button type="button" class="nav-tab" data-view="live"><span class="live-dot"></span>Live <span class="nav-badge" id="liveBadge" hidden>0</span></button>
@@ -579,7 +591,7 @@ footer { color: var(--muted); font-size: 12.5px; text-align: center; padding: 40
     <section class="radar" id="radar"></section>
   </div>
 
-  <footer>Gioco dimostrativo: nessun denaro reale, nessun collegamento a siti di scommesse. Risultati live da ESPN; quote con <span class="est">stima</span> calcolate dal modello Dixon-Coles.</footer>
+  <footer>CombiBet — gioco dimostrativo: nessun denaro reale, nessun collegamento a siti di scommesse. Risultati live da ESPN; quote con <span class="est">stima</span> calcolate dal modello Dixon-Coles.</footer>
 </main>
 
 <div class="overlay" id="overlay"></div>
