@@ -219,6 +219,16 @@ button.avatar { cursor: pointer; }
 .pleg-meta b { color: var(--ink); }
 .pleg-meta .phase, .pleg-meta .est, .pleg-meta .clv { margin-left: 4px; vertical-align: 1px; }
 .pleg-odd { font-weight: 800; font-size: 16px; font-variant-numeric: tabular-nums; }
+.pleg-bet { display: flex; align-items: center; gap: 10px; }
+.pleg-pick { display: inline-block; min-width: 34px; max-width: 128px; padding: 5px 9px; border: 1.5px solid var(--ink); border-radius: 9px;
+  font-size: 14px; font-weight: 800; line-height: 1.2; text-align: center; color: var(--ink); overflow-wrap: anywhere; }
+@media (max-width: 560px) {
+  .pleg { gap: 4px 8px; padding: 10px 10px; }
+  .pleg-bet { flex-direction: column; align-items: flex-end; gap: 3px; }
+  .pleg-pick { max-width: 96px; font-size: 13.5px; padding: 4px 8px; }
+  .pleg-odd { font-size: 15px; }
+  .pleg .icon-btn { width: 36px; height: 36px; }
+}
 .pleg-news { grid-column: 2 / -1; font-size: 12.5px; color: var(--ink2); line-height: 1.4; }
 .pleg .icon-btn { width: 40px; height: 40px; border-radius: 10px; color: var(--ink2); }
 .more-news summary { cursor: pointer; font-weight: 700; color: var(--ink); font-size: 13px; padding: 4px 0; list-style: none; display: inline-flex; align-items: center; gap: 6px; }

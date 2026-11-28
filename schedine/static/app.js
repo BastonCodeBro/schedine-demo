@@ -2238,10 +2238,9 @@ function slipHTML(s, compact, evMap) {
       <span class="dot ${dotCls}" title="${esc(ST[dotCls] || "")}"></span>
       <div class="pleg-info">
         <div class="pleg-match">${teamCrest(l.home_logo)} ${esc(l.home)} – ${teamCrest(l.away_logo)} ${esc(l.away)} ${sc}</div>
-        <div class="pleg-meta"><b title="${esc(pickLong(l))}">${esc(pickText(l))}</b></div>
-        <div class="pleg-meta" style="margin-top:0">${esc(l.league)} · ${esc(when(l.kickoff))}${phaseBadge(l.kickoff, l.status, l.event_id)}${est}${injBadge}</div>
+        <div class="pleg-meta">${esc(l.league)} · ${esc(when(l.kickoff))}${phaseBadge(l.kickoff, l.status, l.event_id)}${est}${injBadge}</div>
       </div>
-      <span class="pleg-odd">${odd(l.odds)}</span>
+      <div class="pleg-bet"><b class="pleg-pick" title="${esc(pickLong(l))}">${esc(pickText(l))}</b><span class="pleg-odd">${odd(l.odds)}</span></div>
       ${dosBtn}
       ${more ? `<div class="pleg-news">${more}</div>` : ""}
     </div>`;
