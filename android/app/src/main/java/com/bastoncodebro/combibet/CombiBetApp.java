@@ -12,11 +12,11 @@ import com.google.firebase.FirebaseOptions;
 public class CombiBetApp extends Application {
     static final String CHANNEL_ID = "avvisi";
 
-    // Valori pubblici dell'app Android registrata nel progetto Firebase combibet-44af1
-    // (gli stessi che starebbero in google-services.json: non sono segreti).
+    // Valori dell'app Android registrata nel progetto Firebase combibet-44af1. La chiave API non sta nel codice:
+    // la inserisce la build (secret FIREBASE_ANDROID_API_KEY di GitHub Actions) ed e' limitata a questa app firmata.
     private static final String FB_PROJECT_ID = "combibet-44af1";
     private static final String FB_APP_ID = "1:566750775884:android:39bb4d16588d9f911782e9";
-    private static final String FB_API_KEY = "AIzaSyB2h886qLxnaJHILgsu_oXK7f8-sLDEnQo";
+    private static final String FB_API_KEY = BuildConfig.FIREBASE_API_KEY;
     private static final String FB_SENDER_ID = "566750775884";
 
     @Override

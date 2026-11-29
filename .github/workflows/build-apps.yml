@@ -49,7 +49,12 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          FIREBASE_ANDROID_API_KEY: ${{ secrets.FIREBASE_ANDROID_API_KEY }}
         run: |
+          if [ -z "$FIREBASE_ANDROID_API_KEY" ]; then
+            echo "::error::Manca il secret FIREBASE_ANDROID_API_KEY: senza, le notifiche dell'app non funzionano"
+            exit 1
+          fi
           gradle -p android assembleRelease --no-daemon
           mkdir -p out
           cp android/app/build/outputs/apk/release/app-release.apk out/CombiBet.apk

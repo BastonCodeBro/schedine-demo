@@ -10,8 +10,14 @@ android {
         applicationId "com.bastoncodebro.combibet"
         minSdk 24
         targetSdk 35
-        versionCode 8
-        versionName "1.5.0"
+        versionCode 9
+        versionName "1.5.1"
+        // chiave Firebase dal secret di GitHub Actions (mai nel codice)
+        buildConfigField "String", "FIREBASE_API_KEY", "\"${System.getenv('FIREBASE_ANDROID_API_KEY') ?: ''}\""
+    }
+
+    buildFeatures {
+        buildConfig true
     }
 
     signingConfigs {
