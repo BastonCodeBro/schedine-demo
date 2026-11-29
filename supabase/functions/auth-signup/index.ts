@@ -171,7 +171,8 @@ Deno.serve(async (req: Request) => {
     if (profErr) {
       await admin.auth.admin.deleteUser(userId);
       if (profErr.code === "23505") {
-        return json(req, { error: "Questo nickname è già in uso, scegline un altro" }, 409);
+        const reserved = (profErr.message || "").startsWith("Questo nickname");
+        return json(req, { error: reserved ? profErr.message : "Questo nickname è già in uso, scegline un altro" }, 409);
       }
       console.error("auth-signup profile error:", profErr.message);
       return json(req, { error: "Errore nel salvataggio profilo" }, 400);

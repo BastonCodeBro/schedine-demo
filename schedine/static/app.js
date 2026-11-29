@@ -1003,6 +1003,7 @@ function openAuthModal(mode = "login", { edit = false } = {}) {
   $("fAvatarWrap").hidden = !(signup || profile);
   if ($("fBioWrap")) $("fBioWrap").hidden = !profile;
   $("authTabs").querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.tab === mode));
+  if ($("fUserHint")) $("fUserHint").hidden = true;
   $("fUserWrap").hidden = !(signup || profile); $("fColorWrap").hidden = !(signup || profile); $("fUser").required = signup || profile;
   $("fEmailWrap").hidden = profile; $("fPassWrap").hidden = profile;
   $("fEmail").required = !profile; $("fPass").required = !profile;
@@ -1061,7 +1062,29 @@ $("fAvFile").onchange = async e => {
   } catch (err) { $("authErr").textContent = err.message; $("authErr").hidden = false; }
 };
 $("fAvNone").onclick = () => { authAvatar = ""; authAvatarBlob = null; renderAvatarPicker(); };
-$("fUser").addEventListener("input", () => { if (!$("fAvatarWrap").hidden) renderAvatarPicker(); });
+$("fUser").addEventListener("input", () => { if (!$("fAvatarWrap").hidden) renderAvatarPicker(); checkNickSoon(); });
+/* Nickname unico: si vede subito se e' libero (cosi' i tag @ puntano sempre alla persona giusta) */
+let nickTimer = 0, nickSeq = 0;
+const NICK_MSG = { ok: ["Nickname libero", "var(--won)"], preso: ["Nickname già usato da un'altra persona", "var(--lost)"],
+  agente: ["È il nome di un agente IA: scegline un altro", "var(--lost)"], non_valido: ["Da 2 a 24 caratteri: lettere, numeri, spazio, _ . -", "var(--muted)"] };
+function checkNickSoon() {
+  clearTimeout(nickTimer);
+  const hint = $("fUserHint"), v = $("fUser").value.trim().replace(/\s+/g, " ");
+  if (!hint) return;
+  if (!v || (authMode === "profile" && ME && v.toLowerCase() === String(ME.username || "").toLowerCase())) { hint.hidden = true; return; }
+  nickTimer = setTimeout(async () => {
+    const seq = ++nickSeq;
+    try {
+      const r = await fetch(`${SB_URL}/rest/v1/rpc/username_status`, {
+        method: "POST", headers: { ...sbHeaders(AUTH?.access_token), "Content-Type": "application/json" },
+        body: JSON.stringify({ p_name: v }),
+      });
+      const st = r.ok ? await r.json() : null;
+      if (seq !== nickSeq || !NICK_MSG[st]) return;
+      hint.textContent = NICK_MSG[st][0]; hint.style.color = NICK_MSG[st][1]; hint.hidden = false;
+    } catch (e) {}
+  }, 350);
+}
 async function saveAvatarChoice(token) {
   const uid = AUTH?.user?.id;
   if (!uid || !token) return;
