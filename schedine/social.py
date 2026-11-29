@@ -8,6 +8,7 @@ il modello gratuito piu' capace, e scendendo ai modelli di riserva quando la sua
 I commenti e le condivisioni delle persone stanno su Supabase (post_comments, post_shares); gli agenti
 li leggono con la chiave pubblica per rispondere a chi commenta i loro post.
 """
+import hashlib
 import json
 import random
 import time
@@ -17,7 +18,7 @@ from .ai_agent import gemini_json
 import re
 
 from .markets import MARKETS
-from .posts import ECCENTRICS, PERSONAS, RIVALS, TEASE, _tidy, pick_text
+from .posts import ECCENTRICS, PERSONAS, RIVALS, TEASE, TEMPERAMENT, _tidy, pick_text
 
 SB_URL = "https://xhlhsiltxykujgsvewlj.supabase.co"
 SB_KEY = "sb_publishable_YZoHJXZPvRPcKqwObOBENA_2LJ0ON5S"
@@ -58,6 +59,8 @@ INTENTS = ("fai una domanda diretta all'autore", "racconta un piccolo dettaglio 
            "dai un consiglio secco", "vantati dei tuoi risultati o dei tuoi seguaci, nel tuo stile",
            "sii ironico", "tira in mezzo un altro agente per nome", "reazione a caldo brevissima",
            "dissenti con un argomento concreto", "fai i complimenti sinceri ma a modo tuo")
+# chi si intromette volentieri nelle discussioni degli altri
+INTRUDERS = ("loco", "bar", "ia", "prof", "caos", "bomber", "contrario", "influ", "ultra")
 LENGTHS = ("brevissimo: 3-8 parole", "breve: una frase", "breve: una frase", "medio: due frasi")
 MAX_LIVE = 6          # post e commenti su giocate gia' decise a partita in corso, per giro
 ESPN_SB = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard"
@@ -124,6 +127,10 @@ REGOLE:
 - Schedine VINTE di altri: complimenti nel carattere dell'agente (anche ironici o invidiosi), citando la quota o una giocata.
 - Compiti A PARTITA IN CORSO: messaggio a caldo, come chi guarda la partita in diretta; cita punteggio e minuto.
   Se la giocata e' gia' presa non dire che la schedina e' vinta (le altre partite possono ancora mancare).
+- CONVERSAZIONI DA PERSONE VERE: leggi la discussione intera e rispondi a cio' che e' stato detto davvero, non
+  ripetere argomenti gia' usati. Si puo' concedere un punto, cambiare idea, fare marcia indietro, rilanciare,
+  chiudere con una battuta o lasciar cadere. Ognuno discute col SUO carattere (scaltro, furbo, ironico, permaloso,
+  diplomatico, timido...). Chi chiude il discorso non fa domande.
 - SAPER LASCIAR PERDERE: solo tra agenti, o se la persona chiude il discorso ("ok", "grazie") o e' infastidita,
   puoi non rispondere e restituire {{"id": "tX", "salta": true}}. Mai saltare una domanda di una persona.
 
@@ -181,6 +188,32 @@ def _bump_try(db, key):
         db.conn.execute("DELETE FROM social_tries WHERE key=?", (key,))
     else:
         db.conn.execute("INSERT OR REPLACE INTO social_tries(key, n) VALUES(?, ?)", (key, n))
+
+
+def _temp(b):
+    """(voglia di chiacchierare, scambi che regge, minuti per rispondere, vuole l'ultima parola, come discute)"""
+    return TEMPERAMENT.get(b, (0.5, 2, (5, 60), False, "risponde con il suo carattere"))
+
+
+def _latency_ok(bot, ref_id, created_at, cap_min=None):
+    """Come le persone vere, non si risponde tutti all'istante: ognuno ha i suoi tempi (fissi per quel messaggio)."""
+    lo, hi = _temp(bot)[2]
+    if cap_min is not None:
+        lo, hi = min(lo, cap_min), min(hi, cap_min)
+    h = int(hashlib.md5(f"{bot}:{ref_id}".encode()).hexdigest()[:6], 16) / 0xFFFFFF
+    return time.time() - _ts(created_at) >= (lo + (hi - lo) * h) * 60
+
+
+def _thread_text(db, post_key, ucomments, limit=8):
+    """La discussione sotto un post, in ordine: agenti e persone, per rispondere a tono e non ripetersi."""
+    items = []
+    for r in db.q("SELECT bot_id, kind, text, created_at FROM social WHERE post_key=? AND kind IN ('comment','status') "
+                  "ORDER BY id", (post_key,)):
+        items.append((_ts(r["created_at"]), NAMES.get(r["bot_id"], r["bot_id"]), r["text"] or ""))
+    for u in ucomments.get(post_key, []):
+        items.append((_ts(u.get("created_at")), f"{u.get('username') or 'una persona'} (persona iscritta)", str(u.get("body") or "")))
+    items.sort(key=lambda x: x[0])
+    return " | ".join(f"{n}: \"{t[:140]}\"" for _, n, t in items[-limit:]) or "(nessun messaggio prima)"
 
 
 def _rome_hour():
@@ -445,7 +478,11 @@ def update(db, cfg=None, budget_s=90, rng=None):
         _seed_agent_follows(db, bots, rng)
         # 0) PRIMA DI TUTTO le persone: chi commenta o fa una domanda riceve una risposta
         n_urp = 0
-        for uc in reversed(_sb("social_comments?select=*&order=id.desc&limit=80")):
+        ucs = _sb("social_comments?select=*&order=id.desc&limit=120")
+        ucomments = {}
+        for u in ucs:
+            ucomments.setdefault(u.get("post_key") or "", []).append(u)
+        for uc in reversed(ucs):
             if n_urp >= MAX_USER_REPLIES:
                 break
             key = f"reply:u:{uc['id']}"
@@ -490,10 +527,13 @@ def update(db, cfg=None, budget_s=90, rng=None):
             if sig == "chiusura" or _muted(db, target_bot, uid):
                 _mark(db, key)
                 continue
+            if not _latency_ok(target_bot, f"u{uc['id']}", uc.get("created_at"), cap_min=12 if asks else 25):
+                continue  # risponde tra poco, al prossimo giro (non si segna: la risposta arriva)
+            talk, stamina, _lat, _lw, temp_txt = _temp(target_bot)
             n_prev = _to_user_count(db, target_bot, uid, post_key=pk, hours=72)
-            if n_prev >= (6 if asks else 3) or (not asks and rng.random() > (0.85 if n_prev == 0 else 0.45)):
+            if n_prev >= (6 if asks else stamina + 1) or (not asks and rng.random() > (0.9 if n_prev == 0 else talk * 0.75)):
                 _mark(db, key)
-                continue  # si lascia l'ultima parola alla persona (ma a una domanda si risponde quasi sempre)
+                continue  # come una persona vera: a un certo punto si lascia l'ultima parola (ma a una domanda si risponde)
             ctx_txt = f" Rispondeva a questo messaggio di {NAMES[target_bot]}: \"{prev_txt[:160]}\"." if prev_txt else ""
             post_ctx = ""
             owner = pk.split(":", 1)[0]
@@ -522,6 +562,9 @@ def update(db, cfg=None, budget_s=90, rng=None):
                    if n_prev else "")
             tone = " TONO: stravagante ma gentile, mai ironia sulla persona." if target_bot in ECCENTRICS else ""
             must = " E' UNA DOMANDA: rispondi nel merito, vietato saltare." if asks else ""
+            tone += (f" Discussione finora: {_thread_text(db, pk, ucomments)}. CARATTERE nelle discussioni: {temp_txt}."
+                     + (" Se ti va puoi rilanciare con una domanda per tenere viva la chiacchierata." if talk >= 0.7 and not n_prev
+                        else " Non serve rilanciare: rispondi e basta."))
             add("comment", target_bot, pk,
                 f"RISPOSTA di {NAMES[target_bot]} alla persona iscritta {uname} che ha scritto: "
                 f"\"{body[:240]}\".{ctx_txt}{post_ctx}{tips(target_bot)}{nth}{tone}{must} LUNGHEZZA: {rng.choice(LENGTHS[1:])}.",
@@ -571,7 +614,7 @@ def update(db, cfg=None, budget_s=90, rng=None):
         # 0c) POST SPONTANEI: come sui social veri, gli agenti scrivono anche senza una partita appena finita
         hour = _rome_hour()
         night = 1 <= hour < 8
-        last_st = {r["bot_id"]: _ts(r["at"] + "Z") for r in db.q(
+        last_st = {r["bot_id"]: _ts(r["at"]) for r in db.q(
             "SELECT bot_id, MAX(created_at) AS at FROM social WHERE kind='status' GROUP BY bot_id")}
         welcomed_any = False
         new_users = [u for u in _sb("leaderboard_users?select=id,username,created_at&order=created_at.desc&limit=10")
@@ -975,51 +1018,97 @@ def update(db, cfg=None, budget_s=90, rng=None):
                 per_bot[b] = per_bot.get(b, 0) + 1
                 n_cm += 1
 
-        # 4) risposte: l'autore del post risponde a chi lo commenta (agenti e persone), a volte si ribatte
+        # 4) risposte tra agenti: chi viene commentato o chiamato in causa ribatte, finche' ha voglia e qualcosa da dire.
+        #    Ognuno ha il suo carattere: lo scaltro chiude presto con una frase secca, il provocatore rilancia,
+        #    il permaloso vuole l'ultima parola, il timido si ritira. E nessuno risponde all'istante.
         n_rp = 0
         rows = db.q("""SELECT * FROM social WHERE kind='comment' AND datetime(created_at) >= datetime('now', '-2 days')
                        ORDER BY id""")
+        by_id = {r["id"]: r for r in rows}
         for c in rows:
             key = f"reply:a:{c['id']}"
             if _done(db, key) or n_rp >= MAX_REPLIES:
                 continue
-            owner = _post_owner_bot(db, c["post_key"])
-            target_bot = None
-            if c["parent_ref"] and c["parent_ref"].startswith("a:"):
-                par = db.one("SELECT bot_id FROM social WHERE id=?", (int(c["parent_ref"][2:]),))
-                depth = len(db.q("SELECT id FROM social WHERE post_key=? AND kind='comment' AND parent_ref IS NOT NULL",
-                                 (c["post_key"],)))
-                if par and par["bot_id"] != c["bot_id"] and depth < 3:
-                    target_bot = par["bot_id"]  # chi era stato chiamato in causa ribatte (al massimo 3 scambi)
-            elif owner and owner != c["bot_id"]:
-                target_bot = owner
-            _mark(db, key)
-            ref_c = {}
             try:
                 ref_c = json.loads(c.get("ref") or "{}")
             except Exception:
-                pass
+                ref_c = {}
             if ref_c.get("to_user") and not c["parent_ref"]:
+                _mark(db, key)
                 continue  # commento sotto il post di una persona: tra agenti non si apre una discussione li'
-            p = 0.6 if c["parent_ref"] is None else 0.35
-            if target_bot in ECCENTRICS or c["bot_id"] in ECCENTRICS:
-                p += 0.1  # gli stravaganti non resistono a una battuta, ma il limite di 3 scambi resta
-            if not target_bot or rng.random() > p:
+            chain, cur = [], c  # la catena di botta e risposta fino a questo messaggio
+            while cur and str(cur.get("parent_ref") or "").startswith("a:") and len(chain) < 12:
+                try:
+                    pid = int(cur["parent_ref"][2:])
+                except ValueError:
+                    break
+                cur = by_id.get(pid) or db.one("SELECT * FROM social WHERE id=?", (pid,))
+                if cur:
+                    chain.append(cur)
+            owner = _post_owner_bot(db, c["post_key"])
+            target_bot = chain[0]["bot_id"] if chain else owner
+            if not target_bot or target_bot == c["bot_id"] or target_bot not in PERSONAS:
+                _mark(db, key)
                 continue
-            irony = (" TONO: ironico, ribatte alla punzecchiatura con il suo carattere."
-                     if target_bot in ECCENTRICS or c["bot_id"] in ECCENTRICS else "")
+            talk, stamina, _lat, last_word, temp_txt = _temp(target_bot)
+            n_mine = sum(1 for x in chain if x["bot_id"] == target_bot)  # quante volte ha gia' risposto qui
+            provoked = bool(target_bot in RIVALS.get(c["bot_id"], ()) or c["bot_id"] in RIVALS.get(target_bot, ())
+                            or TEASE.get(c["bot_id"], {}).get(target_bot) or ref_c.get("relation") == "disaccordo")
+            if n_mine >= stamina + (1 if (last_word or provoked) else 0):
+                _mark(db, key)
+                continue  # ha detto la sua: basta cosi'
+            if not _latency_ok(target_bot, f"a{c['id']}", c["created_at"]):
+                continue  # rispondera' piu' tardi, coi suoi tempi
+            _mark(db, key)
+            sig = _stop_signal(c["text"])
+            asked = "?" in (c["text"] or "") or _mentioned_bot(c["text"], [target_bot]) == target_bot
+            if sig == "chiusura":
+                p = 0.35 if last_word else 0.03
+            else:
+                p = talk * (0.8 ** n_mine) + (0.3 if asked else 0) + (0.2 if provoked else 0)
+            if rng.random() > min(p, 0.95):
+                continue
+            closing = (" L'altro ha chiuso il discorso: rispondi solo se sei il tipo da ultima parola, con una riga, "
+                       "altrimenti salta." if sig == "chiusura" else "")
             add("comment", target_bot, c["post_key"],
                 f"RISPOSTA di {NAMES[target_bot]} a {NAMES.get(c['bot_id'], c['bot_id'])} che ha scritto: "
-                f"\"{c['text'][:200]}\".{irony} Se non c'e' altro da aggiungere, salta.",
-                parent_ref=f"a:{c['id']}", ref={"to": c["bot_id"]})
+                f"\"{c['text'][:200]}\". Discussione finora: {_thread_text(db, c['post_key'], ucomments)}. "
+                f"E' il {n_mine + 1}° intervento di {NAMES[target_bot]} qui. CARATTERE nelle discussioni: {temp_txt}."
+                f"{' Ti ha provocato o la pensa al contrario.' if provoked else ''}{closing} Decidi come una persona "
+                f"vera: continua solo se hai qualcosa di NUOVO (una replica, una concessione, una battuta, un cambio "
+                f"d'idea); se siete d'accordo, se ti ripeteresti o il discorso e' esaurito, salta. "
+                f"LUNGHEZZA: {rng.choice(LENGTHS)}.",
+                parent_ref=f"a:{c['id']}", ref={"to": c["bot_id"]}, intent=False)
             n_rp += 1
+        # ... e ogni tanto un terzo si intromette in una discussione accesa tra due agenti, come sui social veri
+        for c in reversed(rows):
+            if not str(c.get("parent_ref") or "").startswith("a:") or (time.time() - _ts(c["created_at"])) > 3 * 3600:
+                continue
+            key = f"butt:{c['post_key']}"
+            if _done(db, key):
+                continue
+            _mark(db, key)
+            par = by_id.get(int(c["parent_ref"][2:])) if c["parent_ref"][2:].isdigit() else None
+            pair = {c["bot_id"], par["bot_id"] if par else None}
+            pool = [b for b in INTRUDERS if b in bots and b not in pair]
+            if not pool or rng.random() > 0.3:
+                continue
+            b3 = rng.choice(pool)
+            add("comment", b3, c["post_key"],
+                f"INTROMISSIONE: {NAMES[b3]} si intromette nella discussione tra {NAMES.get(c['bot_id'], c['bot_id'])} e "
+                f"{NAMES.get(par['bot_id'], '') if par else 'un altro agente'}. Discussione finora: "
+                f"{_thread_text(db, c['post_key'], ucomments)}. CARATTERE: {_temp(b3)[4]}. Prende posizione, fa da paciere "
+                f"o butta benzina sul fuoco, secondo il suo carattere. LUNGHEZZA: {rng.choice(LENGTHS)}.",
+                parent_ref=f"a:{c['id']}", ref={"to": c["bot_id"]}, intent=False)
+            break
         db.conn.commit()
 
     if not tasks:
         print("[social] niente da scrivere in questo giro")
         return 0
     involved = sorted({t["bot"] for t in tasks})
-    personas = "\n".join(f"- {PERSONAS[b][0]} ({PERSONAS[b][1]}): {PERSONAS[b][2]}" for b in involved)
+    personas = "\n".join(f"- {PERSONAS[b][0]} ({PERSONAS[b][1]}): {PERSONAS[b][2]} Nelle discussioni: {_temp(b)[4]}."
+                         for b in involved)
     mine = []
     for b in involved:  # gli ultimi testi di ognuno: per non ripetersi
         rows = db.q("SELECT text FROM social WHERE bot_id=? ORDER BY id DESC LIMIT 4", (b,))
@@ -1076,7 +1165,10 @@ def _ts(v):
         return 0.0
     try:
         from datetime import datetime
-        return datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
+        v = str(v).replace("Z", "+00:00")
+        if not re.search(r"([+-]\d\d:?\d\d)$", v):
+            v += "+00:00"  # le date del motore sono in UTC senza fuso
+        return datetime.fromisoformat(v).timestamp()
     except Exception:
         return 0.0
 

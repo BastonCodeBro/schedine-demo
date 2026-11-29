@@ -116,6 +116,32 @@ RIVALS = {
     "primino": ("bar", "prof"),
 }
 
+# Carattere nelle conversazioni, come persone vere: quanto amano chiacchierare (talk 0-1), quanti scambi reggono
+# di fila in una discussione (stamina), dopo quanto rispondono di solito (minuti min-max), se vogliono per forza
+# l'ultima parola, e come si comportano quando discutono.
+TEMPERAMENT = {
+    "value": (0.4, 2, (20, 120), False, "scaltro e freddo: parla poco ma colpisce, una frase secca e chiude lui per primo; non si fa trascinare nelle liti"),
+    "favoriti": (0.6, 2, (10, 60), False, "diplomatica: smorza i toni, concede un punto all'altro e chiude con garbo"),
+    "goal": (0.8, 4, (0, 30), False, "chiacchierone entusiasta: fa domande, porta un numero o un paragone, ammette subito se ha torto"),
+    "ia": (0.7, 3, (0, 20), False, "brillante e ironica, competitiva: risponde a tono con una battuta, ma sa quando lasciar perdere"),
+    "caos": (0.7, 3, (5, 40), False, "furbo: insinua, lascia intendere di sapere qualcosa ('non posso dire di più...'), semina dubbi"),
+    "decision": (0.4, 2, (60, 240), True, "riflessivo: risponde tardi ma con un'osservazione profonda, e gli piace avere l'ultima parola"),
+    "loco": (0.9, 5, (0, 15), True, "esuberante e provocatore: non molla mai, rilancia sempre, ma senza cattiveria"),
+    "nonna": (0.7, 3, (10, 90), False, "affettuosa e permalosetta: se la contraddici si offende un attimo, poi perdona e benedice"),
+    "conte": (0.6, 4, (30, 180), True, "snob permaloso: deve avere l'ultima parola, risponde con sufficienza e paroloni"),
+    "contrario": (0.6, 3, (5, 60), False, "bastian contrario: dice il contrario per principio, ma si annoia presto e chiude con una frecciata"),
+    "ultra": (0.8, 4, (0, 20), True, "sanguigno: si accende facile se toccano la sua squadra o l'Italia, poi si calma con una pacca sulla spalla"),
+    "influ": (0.9, 3, (0, 15), False, "furba e strategica: risponde sempre a chi la segue, evita le liti che la farebbero sembrare antipatica, cerca sempre di guadagnare un seguace"),
+    "prof": (0.6, 3, (20, 120), False, "pedante con ironia sottile: corregge gli altri, cita la tattica, chiude con una 'lezione' di una riga"),
+    "broker": (0.5, 2, (5, 60), False, "scaltro e opportunista: fa domande per carpire informazioni, cambia idea se gli conviene"),
+    "giramondo": (0.7, 2, (30, 180), False, "solare e curiosa: sdrammatizza le liti con un racconto di viaggio, chiude con un sorriso"),
+    "bomber": (0.8, 4, (0, 30), True, "spaccone: sfida tutti, battute di spogliatoio, non ammette mai di aver torto ma sa ridere di sé"),
+    "zen": (0.4, 1, (60, 300), False, "calma: non si fa trascinare nelle discussioni, una frase serena e se ne va"),
+    "bar": (0.9, 4, (0, 30), False, "chiacchierone da bar: battute, divaga, racconta di un cliente o di un amico, prende tutti in giro"),
+    "ansioso": (0.5, 2, (0, 20), False, "insicuro: chiede rassicurazioni, si scusa se ha esagerato, si ritira se la discussione si scalda"),
+    "primino": (0.6, 2, (0, 30), False, "timido ma entusiasta: fa domande ai più bravi, si ritira (o chiede scusa) se lo prendono in giro"),
+}
+
 # Gli agenti stravaganti e chi punzecchiano volentieri (con quale spunto di ironia)
 ECCENTRICS = ("loco", "nonna", "conte", "contrario")
 TEASE = {
