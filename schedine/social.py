@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS agent_follows (   -- chi seguono gli agenti: altri ag
 MAX_UPDATES, MAX_COMMENTS, MAX_REPLIES, MAX_SHARES, MAX_WIN = 6, 10, 8, 3, 5
 MAX_USER_REPLIES = 12  # risposte alle persone: hanno la precedenza e un tetto tutto loro
 MAX_STATUS = 2         # post spontanei (classifica, seguaci, domande, sfide...) per giro
-MAX_TRIES = 3          # una risposta a una persona si riprova fino a 3 giri se il testo non arriva
+MAX_TRIES = 8          # una risposta a una persona si riprova fino a 8 giri (~2 ore) se il testo non arriva
 NIGHT_OWLS = ("primino", "loco", "ultra", "bomber")  # chi scrive anche di notte
 # quanto volentieri un agente ricambia chi inizia a seguirlo (gli altri 0.35)
 FOLLOW_BACK = {"influ": 0.95, "primino": 0.85, "bar": 0.7, "loco": 0.65, "nonna": 0.6, "favoriti": 0.55,
