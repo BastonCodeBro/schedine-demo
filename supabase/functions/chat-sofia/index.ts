@@ -454,6 +454,10 @@ Deno.serve(async (req: Request) => {
       Deno.env.get("SUPABASE_URL") ?? "",
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "",
     );
+    // La chat (e la voce di Sofia) e' solo per gli iscritti: serve il token di una sessione valida
+    const userTok = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
+    const who = userTok && !userTok.startsWith("sb_") ? (await admin.auth.getUser(userTok)).data?.user : null;
+    if (!who) return json(req, { error: "Registrati o accedi per chattare con Sofia." }, 401);
     const ip = (req.headers.get("x-forwarded-for") || "anon").split(",")[0].trim().slice(0, 48);
     const body = await req.json().catch(() => ({}));
     const gemKey = (Deno.env.get("GEMINI_API_KEY") || "").trim().replace(/^["']|["']$/g, "");
