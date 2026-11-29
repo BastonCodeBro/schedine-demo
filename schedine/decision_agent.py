@@ -27,6 +27,7 @@ Limiti del piano gratuito (AI Studio): 200 richieste/minuto, 50.000 token/minuto
 (azzerate a mezzanotte, ora del Pacifico).
 """
 import calendar
+import hashlib
 import json
 import math
 import os
@@ -62,7 +63,7 @@ BIN_MARKETS = {
 }
 BIN_QUESTIONS = {  # domanda -> mercato
     "over_15": "OU1.5", "over_25": "OU2.5", "over_35": "OU3.5", "btts": "GGNG",
-    "home_scores": "HOU0.5", "away_scores": "AOU0.5", "ht_goal": "HTOU0.5",
+    "home_scores": "HOU0.5", "away_scores": "AOU0.5",
 }
 
 
@@ -386,8 +387,8 @@ def _build_news_input(ev, dos, intel_item):
     inj_h, inj_a = _injuries(dos, intel_item)
     news = _news(intel_item)
     lineups = _lineups(dos)
-    if not (news or lineups or inj_h or inj_a):
-        return None
+    if not (news or lineups or len(inj_h) + len(inj_a) >= 2):
+        return None  # una sola assenza non basta a giustificare una lettura (e i suoi token)
     parts = _header(ev) + [
         _signals(dos, stats=False),
         _fmt_team("HOME", ev["home"], dos.get("home_stats") or {}, dos.get("rank_home") or {}, None, inj_h, stats=False),
@@ -410,83 +411,58 @@ def _noul(text, yes, no):
     return {"type": "noul", "instructions": text, "criteria": {"true_description": yes, "false_description": no}}
 
 
-def _build_questions(home, away):
-    risk = [
-        "No significant risk: healthy, rested, and stable form.",
-        "Minor manageable concerns or slight dip.",
-        "Notable issues: poor recent form, fatigue, or important absences.",
-        "Severe crisis or heavy squad depletion.",
-    ]
-    return {
+QUESTIONS_VERSION = "q2"  # cambia se cambiano le domande: le risposte salvate non si riusano piu'
+
+
+def _build_questions(home, away, rubric=True):
+    """Domande della lettura. Le valutazioni a punteggio (vantaggio, ritmo, rischi, trappola, chiarezza) solo
+    nella lettura completa: le letture parziali servono solo alle probabilita' e costano meno token."""
+    qs = {
         "result_1x2": {
             "type": "choice",
-            "instructions": f"Based only on the information provided, what is the 90-minute match result between {home} (home) and {away} (away)?",
-            "criteria": {
-                "away_win": f"{away} wins in 90 minutes.",
-                "draw": "The match ends in a draw after 90 minutes.",
-                "home_win": f"{home} wins in 90 minutes.",
-            },
+            "instructions": f"90-minute result of {home} (home) vs {away} (away)?",
+            "criteria": {"away_win": f"{away} wins.", "draw": "Draw.", "home_win": f"{home} wins."},
         },
-        "over_15": _noul(f"Will {home} vs {away} have 2 or more total goals in 90 minutes (Over 1.5 goals)?",
-                         "Total goals in 90 minutes is 2 or more (Over 1.5).", "Total goals in 90 minutes is 0 or 1 (Under 1.5)."),
-        "over_25": _noul(f"Will {home} vs {away} have 3 or more total goals in 90 minutes (Over 2.5 goals)?",
-                         "Total goals in 90 minutes is 3 or more (Over 2.5).", "Total goals in 90 minutes is 2 or fewer (Under 2.5)."),
-        "over_35": _noul(f"Will {home} vs {away} have 4 or more total goals in 90 minutes (Over 3.5 goals)?",
-                         "Total goals in 90 minutes is 4 or more (Over 3.5).", "Total goals in 90 minutes is 3 or fewer (Under 3.5)."),
-        "btts": _noul(f"Will both {home} and {away} score at least one goal in 90 minutes (Both Teams To Score - Yes)?",
-                      "Both teams score at least one goal in 90 minutes (BTTS Yes).", "At least one team fails to score in 90 minutes (BTTS No)."),
-        "home_scores": _noul(f"Will {home} (home) score at least one goal in 90 minutes?",
-                             f"{home} scores 1 or more goals.", f"{home} fails to score."),
-        "away_scores": _noul(f"Will {away} (away) score at least one goal in 90 minutes?",
-                             f"{away} scores 1 or more goals.", f"{away} fails to score."),
-        "ht_goal": _noul(f"Will at least one goal be scored in the first half of {home} vs {away}?",
-                         "At least one goal before half-time.", "The first half ends 0-0."),
+        "over_15": _noul("2+ total goals in 90 minutes?", "2 or more goals.", "0 or 1 goal."),
+        "over_25": _noul("3+ total goals in 90 minutes?", "3 or more goals.", "2 or fewer goals."),
+        "over_35": _noul("4+ total goals in 90 minutes?", "4 or more goals.", "3 or fewer goals."),
+        "btts": _noul("Do both teams score in 90 minutes?", "Both teams score.", "At least one team fails to score."),
+        "home_scores": _noul(f"Does {home} score in 90 minutes?", f"{home} scores.", f"{home} fails to score."),
+        "away_scores": _noul(f"Does {away} score in 90 minutes?", f"{away} scores.", f"{away} fails to score."),
+    }
+    if not rubric:
+        return qs
+    risk = ["No real risk.", "Minor concerns.", "Notable issues (poor form, fatigue, key absences).",
+            "Severe crisis or depleted squad."]
+    qs.update({
         "home_edge": {
             "type": "score",
-            "instructions": f"Rate the overall footballing edge between {home} (home) and {away} (away) based on the information provided.",
-            "criteria": [
-                f"Clear advantage for {away} (away).",
-                f"Slight edge for {away} (away).",
-                "Balanced / even matchup.",
-                f"Slight edge for {home} (home).",
-                f"Clear advantage for {home} (home).",
-            ],
+            "instructions": f"Overall edge between {home} (home) and {away} (away)?",
+            "criteria": [f"Clear edge {away}.", f"Slight edge {away}.", "Even.", f"Slight edge {home}.",
+                         f"Clear edge {home}."],
         },
         "goal_tempo": {
             "type": "score",
-            "instructions": f"Rate the expected goal tempo and openness of {home} vs {away}.",
-            "criteria": [
-                "Very tight, low-scoring defensive matchup.",
-                "Moderate/cautious pace with average-to-low scoring.",
-                "Open matchup with solid attacking output.",
-                "High-tempo, open game with strong multi-goal potential.",
-            ],
+            "instructions": "Expected goal tempo and openness?",
+            "criteria": ["Very tight, low scoring.", "Cautious, below average.", "Open, solid attacking output.",
+                         "High tempo, many goals likely."],
         },
-        "home_risk": {
-            "type": "score",
-            "instructions": f"How severe are negative risk factors for {home} (form crisis, losing streak, key absences, fatigue, or red flags)?",
-            "criteria": risk,
-        },
-        "away_risk": {
-            "type": "score",
-            "instructions": f"How severe are negative risk factors for {away} (form crisis, losing streak, key absences, fatigue, or red flags)?",
-            "criteria": risk,
-        },
-        "trap_match": _noul(
-            f"Is {home} vs {away} a high-variance trap match where signals conflict strongly or lineups/motivation create high unpredictability?",
-            "High-variance trap match with contradictory signals, heavy rotation uncertainty, or coin-flip unpredictability.",
-            "Clear, readable matchup where the available signals align coherently."),
+        "home_risk": {"type": "score", "instructions": f"Severity of negative factors for {home}?", "criteria": risk},
+        "away_risk": {"type": "score", "instructions": f"Severity of negative factors for {away}?", "criteria": risk},
+        "trap_match": _noul("Is this a trap match where signals conflict or uncertainty is high?",
+                            "Conflicting signals, coin-flip unpredictability.", "Signals align, readable match."),
         "data_clarity": {
             "type": "score",
-            "instructions": f"How complete and convergent are the pre-match signals provided for {home} vs {away}?",
-            "criteria": [
-                "Sparse or missing evidence.",
-                "Mixed or weak directional evidence.",
-                "Solid, coherent evidence.",
-                "Strong, clear convergence across all the signals provided.",
-            ],
+            "instructions": "How complete and convergent are the signals provided?",
+            "criteria": ["Sparse or missing.", "Mixed or weak.", "Solid and coherent.", "Strong convergence."],
         },
-    }
+    })
+    return qs
+
+
+def _view_hash(input_text, questions):
+    raw = "|".join((QUESTIONS_VERSION, input_text, json.dumps(questions, sort_keys=True, ensure_ascii=False)))
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 
 # --- probabilita': lettura singola, ensemble, calibrazione ----------------------------------------
@@ -535,7 +511,7 @@ def _parse_answers(resp):
     if not probs:
         return None
     conf["1X2"] = round(float(r1.get("confidence") or max(probs["1X2"].values())), 4)
-    checks = {
+    checks = None if "home_edge" not in ans else {
         "home_edge": round(float((ans.get("home_edge") or {}).get("score") or 2.0), 3),
         "goal_tempo": round(float((ans.get("goal_tempo") or {}).get("score") or 1.5), 3),
         "home_risk": round(float((ans.get("home_risk") or {}).get("score") or 1.0), 3),
@@ -648,6 +624,9 @@ def _kick_ts(ev):
 def _record(ev, dos, views, model):
     probs = _ensemble(views)
     main = views.get("full") or views.get("stats") or next(iter(views.values()))
+    checks = next((d["checks"] for d in (views.get("full"), views.get("stats"), views.get("news")) if d and d.get("checks")),
+                  None) or {"home_edge": 2.0, "goal_tempo": 1.5, "home_risk": 1.0, "away_risk": 1.0,
+                            "trap_prob": 0.5, "data_clarity": 1.5}
     one = probs["1X2"]
     top = max(one, key=one.get)
     ko = _kick_ts(ev)
@@ -658,8 +637,10 @@ def _record(ev, dos, views, model):
         "top_1x2": top,
         "probs": probs,
         "conf": main["conf"],
-        "checks": main["checks"],
-        "views": {v: {"probs": d["probs"], "conf": d["conf"], "checks": d["checks"]} for v, d in views.items()},
+        "checks": checks,
+        "views": {v: {"probs": d["probs"], "conf": d["conf"], "checks": d["checks"], "h": d.get("h")}
+                  for v, d in views.items()},
+        "reused": sorted(v for v, d in views.items() if d.get("reused")),
         "has_lineups": has_lineups(dos),
         "eval_h": round((ko - time.time()) / 3600, 2) if ko else None,
         "market_snap": _market_snap(ev),
@@ -730,6 +711,16 @@ def _pool(db, events, dossiers, intel_map, prio):
     return [(ev, reason) for _, ev, reason in pool]
 
 
+def _prev_views(db, eid):
+    """Letture salvate l'ultima volta (probabilita' grezze, non calibrate) con l'impronta dei dati usati."""
+    rows = db.q("SELECT data FROM decisions WHERE event_id=?", (eid,))
+    r = rows[0] if rows else None
+    try:
+        return (json.loads(r["data"] or "{}").get("views") or {}) if r else {}
+    except Exception:
+        return {}
+
+
 def update(db, events, cfg=None, priority_ids=None, dossiers=None, intel_map=None):
     """Valuta con gemini-decision-1 tutte le partite con un Dossier fino a 72h (cieco alle quote, tre letture)."""
     if not decision_key(cfg):
@@ -746,7 +737,7 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, intel_map=Non
 
     model = decision_model(cfg)
     t0 = time.time()
-    saved, n_calls, tot_tokens, errors, reasons = 0, 0, 0, [], {}
+    saved, n_calls, n_reused, tot_tokens, errors, reasons = 0, 0, 0, 0, [], {}
     stop = False
     for ev, reason in pool[:MAX_MATCHES]:
         if stop or time.time() - t0 > RUN_BUDGET_S or calls_today(db) + 3 > DAILY_CAP:
@@ -754,11 +745,20 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, intel_map=Non
         eid = ev["id"]
         dos = dossiers.get(eid)
         it = intel_map.get(eid)
-        questions = _build_questions(ev["home"], ev["away"])
+        prev_views = _prev_views(db, eid)
         views = {}
         for view in VIEWS:
             input_text = _build_view(view, ev, dos, it)
             if not input_text:
+                continue
+            questions = _build_questions(ev["home"], ev["away"], rubric=(view == "full"))
+            h = _view_hash(input_text, questions)
+            pv = prev_views.get(view) or {}
+            if pv.get("h") == h and pv.get("probs"):
+                # stessi dati di prima: la risposta sarebbe la stessa, si riusa senza spendere una richiesta
+                views[view] = {"probs": pv["probs"], "conf": pv.get("conf") or {}, "checks": pv.get("checks"),
+                               "tokens": 0, "h": h, "reused": True}
+                n_reused += 1
                 continue
             resp, err = gemini_decide(input_text, questions, db, cfg=cfg, label=f"decision:{view}", cap=DAILY_CAP)
             n_calls += 1
@@ -771,6 +771,7 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, intel_map=Non
                 continue
             parsed = _parse_answers(resp)
             if parsed:
+                parsed["h"] = h
                 views[view] = parsed
                 tot_tokens += parsed["tokens"]
         if not ("full" in views or "stats" in views):
@@ -790,13 +791,14 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, intel_map=Non
         why = ", ".join(f"{n} {r}" for r, n in sorted(reasons.items(), key=lambda kv: -kv[1]))
         db.set_meta(
             "decision_status",
-            f"Davide ha valutato {saved} partite ({why}) con {model}, tre letture ciascuna: "
-            f"{n_calls} richieste, {tot_tokens:,} token input, 0 output. Oggi {today:,}/{DAILY_LIMIT:,} richieste "
+            f"Davide ha valutato {saved} partite ({why}) con {model}, fino a tre letture ciascuna: "
+            f"{n_calls} richieste ({n_reused} letture riusate perché i dati non erano cambiati), "
+            f"{tot_tokens:,} token input, 0 output. Oggi {today:,}/{DAILY_LIMIT:,} richieste "
             f"— {time.strftime('%d/%m %H:%M', time.gmtime())} UTC.",
         )
     elif errors:
         db.set_meta("decision_status", f"Decision 1 temporaneamente non riuscito: {errors[0][:220]}")
-    print(f"[decision] partite valutate: {saved} ({reasons}), richieste: {n_calls}, token input: {tot_tokens}, "
+    print(f"[decision] partite valutate: {saved} ({reasons}), richieste: {n_calls}, riusate: {n_reused}, token input: {tot_tokens}, "
           f"oggi: {today}, in coda: {max(0, len(pool) - saved)}")
     return load(db)
 

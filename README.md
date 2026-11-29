@@ -13,7 +13,7 @@ a siti di scommesse. Tutto gratuito.
 |---|---|---|
 | Partite e risultati di ~220 competizioni (campionati di tutti i continenti, coppe, nazionali) | API pubblica ESPN | No |
 | Quote reali 1X2, Under/Over, handicap | DraftKings (tramite ESPN) | No |
-| Quote di molti bookmaker europei (Serie A, Premier, LaLiga, Bundesliga, Ligue 1, Champions) | [The Odds API](https://the-odds-api.com), piano gratuito | Sì, facoltativa |
+| Quote di molti bookmaker europei su una cinquantina di campionati e coppe (budget giornaliero dei 500 crediti al mese, prima i campionati con partite senza quote vere) | [The Odds API](https://the-odds-api.com), piano gratuito | Sì, facoltativa |
 | Notizie, infortuni, formazioni e live (titoli + estratti, ultime 5, classifica, H2H, live 30s) | Google News RSS, testate sportive RSS, ESPN Summary/Live, Bluesky API | No |
 | Infortuni ufficiali & fixture extra (opzionale) | [API-Football](https://www.api-football.com), piano gratuito (100 req/giorno) | Sì, facoltativa (`API_FOOTBALL_KEY`) |
 | Meteo stadio all'ora del calcio d'inizio | [Open-Meteo API](https://open-meteo.com), 100% gratuito | No |
@@ -27,6 +27,13 @@ a siti di scommesse. Tutto gratuito.
 mercati (doppia chance, Draw No Bet, Under/Over da 0.5 a 6.5, Goal/No Goal, Pari/Dispari, gol
 squadra, Multigol, risultato esatto, Combo, handicap, 1X2 e U/O primo tempo) con un modello di Poisson
 tarato sulle quote reali. Nella dashboard queste quote hanno l'etichetta **stima**.
+Le partite senza nessuna quota (coppe nazionali con squadre di serie minori) si stimano con le forze delle
+squadre nel loro campionato, corrette per la differenza di divisione; gli agenti giocano nelle Core League
+e, negli altri campionati, sulle partite con quote vere di bookmaker.
+
+**Modelli Gemini**: quando un modello finisce la quota del giorno, è sovraccarico (503) o non risponde in
+tempo, viene messo in pausa per tutti (giro nel cloud e chat di Sofia condividono lo stato su Supabase,
+tabella `private.gemini_cooldowns`) e si passa subito al successivo, senza sprecare chiamate.
 Le scommesse si refertano sul risultato dei 90 minuti (supplementari e rigori esclusi).
 
 L'API di ESPN è pubblica ma non documentata ufficialmente: se un giorno cambia, va adattato
@@ -43,7 +50,7 @@ I 6 agenti "seri" condividono un **Dossier Partita** completo (forma 5/10 gare, 
 | **Luca** (*il Matematico*) | Modello statistico Dixon-Coles con forza separata casa/trasferta e dimezzamento a 55 giorni, integrato con notizie e Dossier. Gioca quote 1.50-3.20 con 3,5-11 punti di scarto coerenti con i dati. |
 | **Sofia** (*l'Analista IA*) | Google Gemini (piano gratuito, con ricerca Google) legge l'intero Dossier Partita (forma, casa/trasferta, classifica, H2H, riposo, infortuni, Dixon-Coles, notizie e storico errori), poi compone 0-3 schedine motivate. |
 | **Andrea** (*il Segugio*) | Sfrutta notizie concrete dell'ultima ora (assenze pesanti, turnover, cambi allenatore) su mercati coerenti solo se confermate da fiducia >= 65% e coerenti col Dossier. Max 4 al giorno. |
-| **Davide** (*il Calibratore*) | `gemini-decision-1` (Decisions API gratuita, 0 output token) valuta **tutte** le partite con un Dossier, **cieco alle quote**, con tre letture separate (completa, solo numeri, solo notizie) e 14 domande ciascuna; usa la media delle tre letture corretta con la calibrazione imparata dai risultati (temperatura sull'1X2, retta sul logit dei mercati gol) e gioca multiple e sistemi 1.35-3.60. |
+| **Davide** (*il Calibratore*) | `gemini-decision-1` (Decisions API gratuita, 0 output token) valuta **tutte** le partite con un Dossier, **cieco alle quote**, con tre letture separate (completa con 13 domande, solo numeri e solo notizie con le 7 domande di probabilità; la lettura notizie solo se ci sono notizie vere); una lettura i cui dati non sono cambiati dall'ultima volta si riusa senza nuova richiesta; usa la media delle tre letture corretta con la calibrazione imparata dai risultati (temperatura sull'1X2, retta sul logit dei mercati gol) e gioca multiple e sistemi 1.35-3.60. |
 
 ### La squadra del Decision Model
 

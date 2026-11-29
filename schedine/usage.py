@@ -177,6 +177,54 @@ def flag(key, default=False):
     return bool(v) if isinstance(v, bool) else str(v).lower() == "true"
 
 
+# ------------------------------------------------------------------ stato condiviso dei modelli Gemini
+_cool_cache = None
+
+
+def gemini_cooldowns(refresh=False):
+    """Modelli Gemini in pausa (quota finita, sovraccarico, lentezza) visti anche dalla chat di Sofia:
+    {modello: (scadenza_epoch, motivo)}. Letti una volta per giro; {} se Supabase non risponde."""
+    global _cool_cache
+    if _cool_cache is not None and not refresh:
+        return _cool_cache
+    out = {}
+    try:
+        req = urllib.request.Request(f"{SB_URL}/rest/v1/rpc/gemini_cooldowns", data=b"{}", method="POST",
+                                     headers={"apikey": SB_KEY, "Content-Type": "application/json"})
+        with _orig_urlopen(req, timeout=10) as r:
+            for m, v in (json.loads(r.read().decode("utf-8")) or {}).items():
+                out[m] = (float(v.get("until") or 0), str(v.get("reason") or ""))
+    except Exception as e:
+        print(f"[modelli] stato condiviso non letto ({type(e).__name__})")
+    _cool_cache = out
+    return out
+
+
+def report_cooldown(model, until_ts, reason):
+    """Segnala a tutti (cloud e chat) che un modello va saltato fino a until_ts (o che e' tornato: until_ts passato)."""
+    secret = (os.environ.get("SETTLE_SECRET") or "").strip()
+    if _cool_cache is not None:
+        if until_ts > time.time():
+            _cool_cache[model] = (until_ts, reason)
+        else:
+            _cool_cache.pop(model, None)
+    if not secret:
+        return False
+    from datetime import datetime, timezone
+    body = json.dumps({"p_model": model, "p_until": datetime.fromtimestamp(until_ts, timezone.utc).isoformat(),
+                       "p_reason": reason, "p_source": "cloud",
+                       "p_hash": hashlib.sha256(secret.encode()).hexdigest()}).encode()
+    req = urllib.request.Request(f"{SB_URL}/rest/v1/rpc/report_gemini_cooldown", data=body, method="POST",
+                                 headers={"apikey": SB_KEY, "Content-Type": "application/json"})
+    try:
+        with _orig_urlopen(req, timeout=10) as r:
+            r.read()
+        return True
+    except Exception as e:
+        print(f"[modelli] pausa di {model} non condivisa ({type(e).__name__})")
+        return False
+
+
 # ------------------------------------------------------------------ invio a fine giro
 def send_run(extra):
     """Manda il riepilogo del giro a Supabase. Serve SETTLE_SECRET (gia' usato per refertare le schedine)."""

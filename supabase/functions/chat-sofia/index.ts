@@ -257,15 +257,77 @@ function extractInteractionText(resp: any): string {
   return resp?.output_text ? String(resp.output_text).trim() : "";
 }
 
+// --- Stato condiviso dei modelli (stessa quota Google del giro nel cloud) --------------------------
+// Se un modello ha finito la quota del giorno, e' sovraccarico (503) o non risponde in tempo, lo si salta
+// per un po' sia qui sia nel cloud, invece di sprecare chiamate e secondi a ogni messaggio.
+let __coolClient: any = null;
+function coolClient() {
+  if (!__coolClient) {
+    __coolClient = createClient(Deno.env.get("SUPABASE_URL") ?? "", Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "");
+  }
+  return __coolClient;
+}
+const localCool = new Map<string, number>(); // memoria dell'istanza calda (ms epoch)
+
+async function loadCooldowns(): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  for (const [m, t] of localCool) if (t > Date.now()) out.set(m, t);
+  try {
+    const { data } = await coolClient().rpc("gemini_cooldowns");
+    for (const [m, v] of Object.entries((data || {}) as Record<string, any>)) {
+      const t = Number(v?.until || 0) * 1000;
+      if (t > Date.now()) out.set(m, Math.max(out.get(m) || 0, t));
+    }
+  } catch (_e) { /* se Supabase non risponde si prova comunque */ }
+  return out;
+}
+
+function msToPacificMidnight(): number {
+  const now = new Date();
+  const la = new Date(now.toLocaleString("en-US", { timeZone: "America/Los_Angeles" }));
+  const next = new Date(la);
+  next.setHours(24, 2, 0, 0);
+  return Math.max(10 * 60_000, next.getTime() - la.getTime());
+}
+
+function isDailyQuota(errTxt: string): boolean {
+  const low = errTxt.toLowerCase();
+  return ["perday", "per_day", "per day", "rpd", "limit: 0", "free_tier", "free tier"].some((m) => low.includes(m)) ||
+    /retry in \d+h/.test(low);
+}
+
+function pauseModel(model: string, ms: number, reason: string) {
+  const until = Date.now() + ms;
+  localCool.set(model, Math.max(localCool.get(model) || 0, until));
+  try {
+    const p = coolClient().rpc("report_gemini_cooldown", {
+      p_model: model, p_until: new Date(until).toISOString(), p_reason: reason, p_source: "chat-sofia",
+    }).then(() => {}, () => {});
+    (globalThis as any).EdgeRuntime?.waitUntil?.(p);
+  } catch (_e) { /* mai bloccare la risposta */ }
+}
+
+function pauseFor(model: string, status: number, errTxt: string) {
+  if (status === 429) {
+    if (isDailyQuota(errTxt)) pauseModel(model, msToPacificMidnight(), "quota del giorno");
+    else pauseModel(model, 2 * 60_000, "troppe richieste al minuto");
+  } else if (status === 500 || status === 503) {
+    pauseModel(model, 10 * 60_000, "sovraccarico");
+  } else if (status === 404) {
+    pauseModel(model, 12 * 3600_000, "non disponibile");
+  }
+}
+
 async function askInteractions(
   apiKey: string,
   model: string,
   prompt: string,
+  timeoutMs: number,
 ): Promise<{ text: string | null; skipFallback: boolean }> {
   try {
     const r = await fetch("https://generativelanguage.googleapis.com/v1/interactions", {
       method: "POST",
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(timeoutMs),
       headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
       body: JSON.stringify({
         model,
@@ -274,31 +336,43 @@ async function askInteractions(
       }),
     });
     if (!r.ok) {
-      const errTxt = (await r.text()).slice(0, 220);
-      console.error("chat-sofia gemini error (interactions):", model, r.status, errTxt);
-      return { text: null, skipFallback: r.status === 503 || r.status === 429 };
+      const errTxt = (await r.text()).slice(0, 400);
+      console.error("chat-sofia gemini error (interactions):", model, r.status, errTxt.slice(0, 220));
+      pauseFor(model, r.status, errTxt);
+      return { text: null, skipFallback: r.status === 503 || r.status === 429 || r.status === 500 };
     }
     const d = await r.json();
     const txt = extractInteractionText(d);
     return { text: txt || null, skipFallback: false };
   } catch (e) {
     console.error("chat-sofia gemini exception (interactions):", model, String(e).slice(0, 200));
-    return { text: null, skipFallback: false };
+    if (/timeout|timed out|abort/i.test(String(e))) pauseModel(model, 10 * 60_000, "troppo lento");
+    return { text: null, skipFallback: true };
   }
 }
 
 async function askGemini(apiKey: string, prompt: string): Promise<{ text: string; model: string } | null> {
+  // dal piu' capace in giu': Hydrogen finche' ha quota, poi gli altri
   const models = [
     "gemini-4-hydrogen",
     "gemini-3.8-flash",
     "gemini-3.6-flash",
+    "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
     "gemma-4-31b-it",
     "gemma-4-26b-a4b-it",
   ];
+  const cool = await loadCooldowns();
+  const started = Date.now();
+  const BUDGET = 32_000; // la risposta deve arrivare in tempo utile per chi scrive
   for (const model of models) {
+    if ((cool.get(model) || 0) > Date.now()) continue; // in pausa: lo si salta senza chiamarlo
+    const left = BUDGET - (Date.now() - started);
+    if (left < 4_000) break;
+    // i modelli che "pensano" hanno bisogno di qualche secondo in piu'; i piccoli rispondono in fretta
+    const timeoutMs = Math.min(left, /hydrogen|3\.8|3\.6|31b/.test(model) ? 16_000 : 10_000);
     if (model.startsWith("gemini-4-")) {
-      const inter = await askInteractions(apiKey, model, prompt);
+      const inter = await askInteractions(apiKey, model, prompt, timeoutMs);
       if (inter.text) return { text: inter.text, model };
       if (inter.skipFallback) continue;
     }
@@ -309,7 +383,7 @@ async function askGemini(apiKey: string, prompt: string): Promise<{ text: string
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
         {
           method: "POST",
-          signal: AbortSignal.timeout(10_000),
+          signal: AbortSignal.timeout(Math.min(timeoutMs, BUDGET - (Date.now() - started))),
           headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
           body: JSON.stringify({
             contents: [{ parts: [{ text: prompt }] }],
@@ -318,8 +392,9 @@ async function askGemini(apiKey: string, prompt: string): Promise<{ text: string
         },
       );
       if (!r.ok) {
-        const errTxt = (await r.text()).slice(0, 220);
-        console.error("chat-sofia gemini error:", model, r.status, errTxt);
+        const errTxt = (await r.text()).slice(0, 400);
+        console.error("chat-sofia gemini error:", model, r.status, errTxt.slice(0, 220));
+        pauseFor(model, r.status, errTxt);
         continue;
       }
       const d = await r.json();
@@ -328,6 +403,7 @@ async function askGemini(apiKey: string, prompt: string): Promise<{ text: string
       if (txt) return { text: txt, model };
     } catch (e) {
       console.error("chat-sofia gemini exception:", model, String(e).slice(0, 200));
+      if (/timeout|timed out|abort/i.test(String(e))) pauseModel(model, 10 * 60_000, "troppo lento");
       continue;
     }
   }

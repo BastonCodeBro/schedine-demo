@@ -160,15 +160,31 @@ def _learn(ctx, bot_id, c):
     return ok, ev_pen, mult
 
 
+def _has_real_odds(ev, ctx):
+    """True se almeno un bookmaker vero quota l'1X2 o un Under/Over della partita (non solo la stima del modello)."""
+    cache = ctx.setdefault("_real_odds", {})
+    eid = ev["id"]
+    if eid not in cache:
+        odds = ev.get("odds") or {}
+        cache[eid] = any(
+            set(books) - {EST_BOOK}
+            for mkt in ("1X2", "OU2.5", "OU1.5", "OU3.5")
+            for books in (odds.get(mkt) or {}).values()
+            if isinstance(books, dict)
+        )
+    return cache[eid]
+
+
 def _eligible_event(ev, ctx):
-    """True se la partita e' in una Core League, ha un Dossier e (se Gemini e' attivo) ha anche Intel."""
+    """True se la partita ha un Dossier e: nelle Core League anche Intel (se Gemini e' attivo); negli altri
+    campionati (copertura ampia) servono quote vere di bookmaker, perche' li' le notizie non si analizzano."""
     if ev.get("provider") == "sim":
         return True
-    if ev.get("league_key") not in CORE_LEAGUES:
-        return False
     eid = ev["id"]
     if eid not in (ctx.get("dossiers") or {}):
         return False
+    if ev.get("league_key") not in CORE_LEAGUES:
+        return _has_real_odds(ev, ctx)
     if ctx.get("has_gemini") and eid not in (ctx.get("intel") or {}):
         return False
     return True

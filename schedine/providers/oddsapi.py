@@ -1,8 +1,9 @@
 """Arricchimento facoltativo con The Odds API (https://the-odds-api.com).
 
-Aggiunge le quote di molti bookmaker europei (1X2 e Under/Over) ai campionati principali,
-cosi' le strategie "value" possono confrontare piu' bookmaker. Piano gratuito: 500 richieste
-al mese; qui si fa un aggiornamento al giorno (2 richieste per campionato).
+Aggiunge le quote di molti bookmaker europei (1X2 e Under/Over) a decine di campionati, cosi' le
+strategie "value" possono confrontare piu' bookmaker e le partite senza quote ESPN ne ricevono di vere.
+Piano gratuito: 500 crediti al mese (2 per campionato scaricato): si spendono con un budget giornaliero,
+dando la precedenza ai campionati con partite che non hanno nessuna quota vera.
 """
 import difflib
 import json
@@ -16,18 +17,55 @@ from datetime import datetime, timedelta
 
 BASE = "https://api.the-odds-api.com/v4"
 
-# id campionato ESPN -> chiave The Odds API
+# id campionato ESPN -> chiave The Odds API. Le chiavi si verificano ogni giorno con /sports (gratis, non
+# consuma crediti): quelle non attive o sbagliate si saltano da sole.
 LEAGUE_MAP = {
-    "700": "soccer_epl",
-    "740": "soccer_spain_la_liga",
-    "730": "soccer_italy_serie_a",
-    "720": "soccer_germany_bundesliga",
-    "710": "soccer_france_ligue_one",
-    "775": "soccer_uefa_champs_league",
-    "776": "soccer_uefa_europa_league",
-    "20296": "soccer_uefa_europa_conference_league",
-    "3931": "soccer_italy_serie_b",
+    # Top 5, coppe europee, Mondiale
+    "700": "soccer_epl", "740": "soccer_spain_la_liga", "730": "soccer_italy_serie_a",
+    "720": "soccer_germany_bundesliga", "710": "soccer_france_ligue_one",
+    "775": "soccer_uefa_champs_league", "776": "soccer_uefa_europa_league",
+    "20296": "soccer_uefa_europa_conference_league", "606": "soccer_fifa_world_cup",
+    # seconde e terze divisioni
+    "3931": "soccer_italy_serie_b", "3914": "soccer_efl_champ", "3921": "soccer_spain_segunda_division",
+    "3927": "soccer_germany_bundesliga2", "3926": "soccer_france_ligue_two",
+    "3915": "soccer_england_league1", "3916": "soccer_england_league2",
+    # altri campionati europei
+    "725": "soccer_netherlands_eredivisie", "715": "soccer_portugal_primeira_liga",
+    "3901": "soccer_belgium_first_div", "3946": "soccer_turkey_super_league", "735": "soccer_spl",
+    "3907": "soccer_austria_bundesliga", "3911": "soccer_switzerland_superleague",
+    "3955": "soccer_greece_super_league", "3913": "soccer_denmark_superliga",
+    "3960": "soccer_norway_eliteserien", "3945": "soccer_sweden_allsvenskan",
+    "3939": "soccer_russia_premier_league",
+    # coppe nazionali
+    "3918": "soccer_fa_cup", "3920": "soccer_england_efl_cup", "3951": "soccer_spain_copa_del_rey",
+    "3954": "soccer_germany_dfb_pokal", "3956": "soccer_italy_coppa_italia",
+    # Americhe, Asia, Oceania
+    "630": "soccer_brazil_campeonato", "745": "soccer_argentina_primera_division", "770": "soccer_usa_mls",
+    "760": "soccer_mexico_ligamx", "783": "soccer_conmebol_copa_libertadores",
+    "640": "soccer_chile_campeonato", "21231": "soccer_saudi_arabia_pro_league",
+    "750": "soccer_japan_j_league", "3906": "soccer_australia_aleague",
 }
+# Il nome del campionato (ESPN) serve quando l'id non e' nella mappa o cambia da una stagione all'altra
+NAME_HINTS = {
+    "premier league": None,  # troppo generico: solo via id
+    "copa sudamericana": "soccer_conmebol_copa_sudamericana", "k league 1": "soccer_korea_kleague1",
+    "chinese super league": "soccer_china_superleague", "ekstraklasa": "soccer_poland_ekstraklasa",
+    "league of ireland": "soccer_league_of_ireland", "veikkausliiga": "soccer_finland_veikkausliiga",
+    "brazilian serie b": "soccer_brazil_serie_b", "coupe de france": "soccer_france_coupe_de_france",
+    "carabao": "soccer_england_efl_cup", "efl cup": "soccer_england_efl_cup",
+    "copa del rey": "soccer_spain_copa_del_rey", "swiss super league": "soccer_switzerland_superleague",
+    "scottish championship": "soccer_scotland_championship", "eerste divisie": "soccer_netherlands_eerste_divisie",
+    "keuken kampioen": "soccer_netherlands_eerste_divisie", "liga portugal 2": "soccer_portugal_segunda_liga",
+    "3. liga": "soccer_germany_liga3", "superettan": "soccer_sweden_superettan",
+    "danish 1st division": "soccer_denmark_1st_division", "primera b": None,
+    "concacaf champions": "soccer_concacaf_champions_cup", "uefa nations": "soccer_uefa_nations_league",
+    "world cup qualifying - uefa": "soccer_fifa_world_cup_qualifiers_europe",
+    "world cup qualifying - conmebol": "soccer_fifa_world_cup_qualifiers_south_america",
+}
+MONTHLY_CREDITS = 500
+COST_PER_LEAGUE = 2      # mercati h2h + totals, una regione
+RESERVE = 20             # crediti mai toccati
+DAY_MAX = 70             # al massimo per giorno, per non bruciare il mese in due giorni
 
 EXCHANGES = {"betfair_ex_eu", "betfair_ex_uk", "betfair_ex_au", "matchbook", "smarkets"}
 EXCHANGE_FEE = 0.05
@@ -87,47 +125,121 @@ def _convert(ev):
     return odds
 
 
-def fetch_daily(db, key, espn_events, log=print):
-    """Scarica (una volta al giorno) le quote dei campionati principali e le abbina agli eventi ESPN.
+def _active_sports(db, key, log=print):
+    """Chiavi dei campionati attivi su The Odds API (endpoint /sports: gratis). Rilette una volta al giorno."""
+    today = datetime.utcnow().strftime("%Y-%m-%d")
+    meta = db.get_meta("oa_sports") or {}
+    if meta.get("date") == today and meta.get("keys"):
+        return set(meta["keys"])
+    try:
+        data, _rem = _get("/sports", key)
+        keys = sorted(x["key"] for x in data if str(x.get("key", "")).startswith("soccer_") and x.get("active"))
+        db.set_meta("oa_sports", {"date": today, "keys": keys})
+        return set(keys)
+    except Exception as e:
+        log(f"[odds-api] elenco campionati non letto ({type(e).__name__}): uso la mappa senza verifica")
+        return set(meta.get("keys") or LEAGUE_MAP.values())
 
-    Restituisce {id_evento_espn: odds} da unire alle quote ESPN.
+
+def _sport_for(lid, league_name, active):
+    sport = LEAGUE_MAP.get(lid)
+    if sport in active:
+        return sport
+    if sport:
+        return None
+    low = (league_name or "").lower()
+    if any(w in low for w in ("women", "femen", "u19", "u20", "u21", "u23", "ncaa", "reserve")):
+        return None
+    for hint, sp in NAME_HINTS.items():
+        if hint in low:
+            return sp if sp in active else None
+    return None
+
+
+def _real_books(odds):
+    from ..markets import EST_BOOK
+    books = set()
+    for sels in (odds or {}).values():
+        for b in sels.values():
+            books |= set(b)
+    return books - {EST_BOOK}
+
+
+def _budget(db, rem, now_dt):
+    """Crediti spendibili oggi: quelli rimasti divisi per i giorni al rinnovo (inizio mese), meno la scorta."""
+    first_next = (now_dt.replace(day=28) + timedelta(days=4)).replace(day=1)
+    days_left = max(1, (first_next.date() - now_dt.date()).days)
+    spent = db.get_meta("oa_spent") or {}
+    used_today = int(spent.get("n", 0)) if spent.get("date") == now_dt.strftime("%Y-%m-%d") else 0
+    per_day = min(DAY_MAX, max(COST_PER_LEAGUE * 4, (rem - RESERVE) // days_left))
+    return max(0, min(rem - RESERVE, per_day - used_today)), used_today
+
+
+def fetch_daily(db, key, espn_events, log=print):
+    """Scarica le quote multi-bookmaker dei campionati coperti da The Odds API e le abbina agli eventi ESPN.
+
+    Un giro al mattino (e uno al pomeriggio nel fine settimana se resta budget). I campionati si scelgono a
+    priorita': prima quelli con partite senza nessuna quota vera, poi quelli con piu' partite. Le quote gia'
+    scaricate restano valide finche' la partita non comincia. Restituisce {id_evento_espn: odds}.
     """
     now_dt = datetime.utcnow()
     today = now_dt.strftime("%Y-%m-%d")
+    now_iso = now_dt.strftime("%Y-%m-%dT%H:%M")
     cache = db.get_meta("oa_cache") or {}
+    if cache.get("v") != 4:
+        cache = {"v": 4, "odds": {}, "ko": {}, "date": None, "slot": None}
+    ko_map = cache.get("ko") or {}
+    cache["odds"] = {k: v for k, v in (cache.get("odds") or {}).items() if ko_map.get(k, "9") > now_iso}
+    cache["ko"] = {k: v for k, v in ko_map.items() if k in cache["odds"]}
     hour, wd = now_dt.hour, now_dt.weekday()
     try:
-        rem = int(db.get_meta("api_remaining") or 500)
+        rem = int(db.get_meta("api_remaining") or MONTHLY_CREDITS)
     except (TypeError, ValueError):
-        rem = 500
-    slot = "pm" if (wd in (4, 5, 6) and hour >= 15 and rem >= 120) else "am"
-    need = (cache.get("v") != 3) or (cache.get("date") != today and hour >= 9) or (
+        rem = MONTHLY_CREDITS
+    slot = "pm" if (wd in (4, 5, 6) and hour >= 15) else "am"
+    need = (cache.get("date") != today and hour >= 7) or (
         cache.get("date") == today and slot == "pm" and cache.get("slot") != "pm")
     if need and key:
-        matched = {}
+        budget, used_today = _budget(db, rem, now_dt)
+        active = _active_sports(db, key, log)
         cutoff_72 = (now_dt + timedelta(hours=72)).strftime("%Y-%m-%dT%H:%M")
-        by_league = {}
+        by_sport = {}
         for ev in espn_events:
-            if (ev.get("kickoff") or "")[:16] <= cutoff_72:
-                by_league.setdefault(ev["league_key"], []).append(ev)
-        for lid, sport in LEAGUE_MAP.items():
-            if lid not in by_league:
+            ko = (ev.get("kickoff") or "")[:16]
+            if not (now_iso < ko <= cutoff_72):
                 continue
+            sp = _sport_for(str(ev.get("league_key")), ev.get("league"), active)
+            if sp:
+                by_sport.setdefault(sp, []).append(ev)
+
+        def prio(item):
+            _sp, evs = item
+            bare = sum(1 for e in evs if not _real_books(e.get("odds")) and e["id"] not in cache["odds"])
+            return (bare, len(evs))
+
+        order = sorted(by_sport.items(), key=prio, reverse=True)
+        picked = order[:budget // COST_PER_LEAGUE]
+        matched, spent = 0, 0
+        for sport, evs in picked:
             try:
                 data, remaining = _get(f"/sports/{sport}/odds", key, regions="eu",
                                        markets="h2h,totals", oddsFormat="decimal", dateFormat="iso")
             except urllib.error.HTTPError as e:
                 log(f"[odds-api] HTTP {e.code} per {sport}")
+                if e.code in (401, 429):
+                    break
                 continue
             except Exception as e:
                 safe_msg = re.sub(r"apiKey=[^&\s'\"]+", "apiKey=***", str(e))
                 log(f"[odds-api] errore {type(e).__name__}: {safe_msg}")
                 continue
-            db.set_meta("api_remaining", remaining)
+            spent += COST_PER_LEAGUE
+            if remaining is not None:
+                db.set_meta("api_remaining", remaining)
             for oe in data:
                 t = datetime.strptime(oe["commence_time"][:19], "%Y-%m-%dT%H:%M:%S")
                 best, score = None, 0.0
-                for ev in by_league[lid]:
+                for ev in evs:
                     k = datetime.strptime(ev["kickoff"][:19], "%Y-%m-%dT%H:%M:%S")
                     if abs((k - t).total_seconds()) > 5400:
                         continue
@@ -135,8 +247,15 @@ def fetch_daily(db, key, espn_events, log=print):
                     if s > score:
                         best, score = ev, s
                 if best and score >= 1.0:
-                    matched[best["id"]] = _convert(oe)
-        cache = {"date": today, "slot": slot, "v": 3, "t": time.time(), "odds": matched}
+                    conv = _convert(oe)
+                    if conv:
+                        cache["odds"][best["id"]] = conv
+                        cache["ko"][best["id"]] = best["kickoff"][:16]
+                        matched += 1
+        db.set_meta("oa_spent", {"date": today, "n": used_today + spent})
+        cache.update({"date": today, "slot": slot, "t": time.time()})
         db.set_meta("oa_cache", cache)
-        log(f"[odds-api] quote multi-bookmaker abbinate: {len(matched)} partite")
+        log(f"[odds-api] {len(picked)} campionati scaricati ({spent} crediti, oggi {used_today + spent}), "
+            f"{matched} partite abbinate, {len(order) - len(picked)} rimandati per budget; "
+            f"crediti rimasti {db.get_meta('api_remaining')}")
     return cache.get("odds", {})

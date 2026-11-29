@@ -5,6 +5,7 @@ di piu') e separazione casa/trasferta per singola squadra, quanti gol segna e su
 rispetto alla media. Da qui i gol attesi di una partita e le probabilita' di tutti i mercati.
 """
 import math
+import re
 from collections import defaultdict
 from datetime import date
 
@@ -15,6 +16,14 @@ SHRINK = 5.0        # "partite fantasma" nella media globale
 SHRINK_SPLIT = 5.0  # shrinkage per rendimento specifico casa/trasferta verso la forza globale
 MIN_MATCHES = 50    # partite minime nel campionato
 MIN_TEAM = 6        # partite minime per squadra
+TIER_STEP = 1.25    # una divisione di differenza (stesso paese): circa +25% di gol attesi per la piu' forte
+UNKNOWN_ATT, UNKNOWN_DEF = 0.62, 1.45  # squadra senza dati in coppa (di solito una serie minore o dilettanti)
+
+
+def _tier(slug):
+    """('eng', 2) per 'eng.2'; (None, None) per coppe, tornei e campionati senza numero di divisione."""
+    m = re.match(r"^([a-z]{3})\.(\d)$", slug or "")
+    return (m.group(1), int(m.group(2))) if m else (None, None)
 
 
 def _clamp(v, lo=0.35, hi=2.8):
@@ -94,6 +103,7 @@ def fit_league(rows, today=None):
         "n": len(data),
         "teams": {t: (att[t], dfn[t]) for t in teams if games[t] >= MIN_TEAM},
         "split": split,
+        "games": {t: games[t] for t in teams},
     }
 
 
@@ -109,9 +119,41 @@ class Ratings:
             fit = fit_league(rows)
             if fit:
                 self.leagues[lid] = fit
+        try:
+            lmap = (db.get_meta("espn_leagues") or {}).get("map") or {}
+        except Exception:
+            lmap = {}
+        self.slugs = {str(k): (v or {}).get("slug", "") for k, v in lmap.items()}
+        # campionato "di casa" di ogni squadra: quello di divisione (eng.2, ita.1...) dove ha giocato di piu'
+        self.home_league = {}
+        for lid, fit in self.leagues.items():
+            country, tier = _tier(self.slugs.get(str(lid)))
+            for t in fit["teams"]:
+                key = (tier is not None, fit["games"].get(t, 0))
+                if t not in self.home_league or key > self.home_league[t][0]:
+                    self.home_league[t] = (key, lid, country, tier)
 
-    def predict(self, event):
-        """Gol attesi (casa, ospite) secondo il modello (65% split casa/trasferta + 35% globale)."""
+    def _team(self, tid):
+        hit = self.home_league.get(tid)
+        if not hit:
+            return None
+        _key, lid, country, tier = hit
+        fit = self.leagues[lid]
+        att, dfn = fit["teams"][tid]
+        return {"fit": fit, "att": att, "dfn": dfn, "country": country, "tier": tier}
+
+    def predict(self, event, fallback=False):
+        """Gol attesi (casa, ospite) secondo il modello (65% split casa/trasferta + 35% globale).
+
+        Con fallback=True, per coppe e campionati senza abbastanza dati si usano le forze delle squadre nel
+        loro campionato di casa, corrette per la differenza di divisione (solo per stimare le quote).
+        """
+        lam = self._predict_league(event)
+        if lam or not fallback:
+            return lam
+        return self._predict_cross(event)
+
+    def _predict_league(self, event):
         ex = event.get("extra") or {}
         fit = self.leagues.get(event.get("league_key"))
         if not fit:
@@ -131,3 +173,32 @@ class Ratings:
             att_h, dfn_h = h
             att_a, dfn_a = a
         return fit["mu_h"] * att_h * dfn_a, fit["mu_a"] * att_a * dfn_h
+
+    def _predict_cross(self, event):
+        ex = event.get("extra") or {}
+        h, a = self._team(ex.get("home_id")), self._team(ex.get("away_id"))
+        if not h and not a:
+            return None
+        slug = ex.get("league_slug") or self.slugs.get(str(event.get("league_key")), "") or ""
+        comp_country, comp_tier = _tier(slug)
+        comp_prefix = slug.split(".")[0] if "." in slug else None
+        # solo competizioni nazionali (coppe, campionati con pochi dati) tra squadre dello stesso paese: tra paesi
+        # diversi (coppe continentali, nazionali) manca un confronto affidabile tra i campionati
+        for t in (h, a):
+            if t and (not t["country"] or t["country"] != comp_prefix):
+                return None
+        if not (h and a):
+            if comp_tier is not None:
+                return None  # partita di campionato con una squadra sconosciuta: meglio nessuna stima
+            known = h or a
+            weak = {"fit": known["fit"], "att": UNKNOWN_ATT, "dfn": UNKNOWN_DEF,
+                    "country": known["country"], "tier": None}
+            h, a = (h, weak) if h else (weak, a)
+        mu_h = 0.5 * (h["fit"]["mu_h"] + a["fit"]["mu_h"])
+        mu_a = 0.5 * (h["fit"]["mu_a"] + a["fit"]["mu_a"])
+        lh = mu_h * h["att"] * a["dfn"]
+        la = mu_a * a["att"] * h["dfn"]
+        if h["country"] and h["country"] == a["country"] and h["tier"] and a["tier"]:
+            step = TIER_STEP ** max(-3, min(3, a["tier"] - h["tier"]))
+            lh, la = lh * step, la / step
+        return max(0.2, min(3.6, lh)), max(0.2, min(3.6, la))

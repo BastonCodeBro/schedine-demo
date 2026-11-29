@@ -79,7 +79,19 @@ def _version(name):
     return (int(m.group(1)), int(m.group(2) or 0)) if m else (0, 0)
 
 
-def _candidate_models(key, wanted, last_ok, hinted=(), role="sofia"):
+_models_cache = {"t": 0.0, "names": None}
+MODELS_TTL = 12 * 3600  # l'elenco dei modelli cambia di rado: una richiesta ogni 12 ore invece che a ogni testo
+
+
+def _list_models(key, db=None):
+    """Modelli che supportano generateContent, letti al massimo ogni 12 ore (memoria del giro + database)."""
+    now = time.time()
+    if _models_cache["names"] and now - _models_cache["t"] < MODELS_TTL:
+        return _models_cache["names"]
+    cached = db.get_meta("gemini_models") if db is not None else None
+    if cached and cached.get("names") and now - float(cached.get("t") or 0) < MODELS_TTL:
+        _models_cache.update(t=float(cached["t"]), names=cached["names"])
+        return cached["names"]
     req = urllib.request.Request(f"{API_BETA}/models?pageSize=200", headers={"x-goog-api-key": key})
     with urllib.request.urlopen(req, timeout=30) as r:
         models = json.loads(r.read().decode("utf-8")).get("models", [])
@@ -88,6 +100,14 @@ def _candidate_models(key, wanted, last_ok, hinted=(), role="sofia"):
         for m in models
         if "generateContent" in m.get("supportedGenerationMethods", [])
     ]
+    _models_cache.update(t=now, names=names)
+    if db is not None:
+        db.set_meta("gemini_models", {"t": now, "names": names})
+    return names
+
+
+def _candidate_models(key, wanted, last_ok, hinted=(), role="sofia", db=None):
+    names = _list_models(key, db)
     bad = (
         "image", "tts", "live", "audio", "embedding", "computer", "robotics",
         "thinking", "omni", "transcribe", "customtools", "banana", "nano", "decision",
@@ -336,7 +356,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
 
     errors = []
     try:
-        models = _candidate_models(key, (cfg or {}).get("gemini_model", ""), db.get_meta("ai_model"), role=role)
+        models = _candidate_models(key, (cfg or {}).get("gemini_model", ""), db.get_meta("ai_model"), role=role, db=db)
     except Exception as e:
         fb_data, fb_model = _fallback_openai_compat(prompt) if allow_fallback else (None, None)
         if fb_data is not None:
@@ -350,7 +370,25 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
     # nessuna pausa oltre la prossima ricarica della quota: dopo, Hydrogen torna subito il primo
     reset_at = time.time() + _until_quota_reset()
     blocked = {m: min(t, reset_at) for m, t in (db.get_meta("ai_blocked") or {}).items() if t > time.time()}
+    # pause scoperte anche dalla chat di Sofia (stesso progetto Google, stessa quota)
+    try:
+        from . import usage
+        for m, (until, _why) in usage.gemini_cooldowns().items():
+            if until > time.time():
+                blocked[m] = max(blocked.get(m, 0), min(until, reset_at))
+    except Exception:
+        pass
     models = [m for m in models if m not in blocked]
+
+    def pause(m, seconds, why):
+        """Salta il modello per un po', qui e nella chat di Sofia."""
+        until = time.time() + seconds
+        blocked[m] = max(blocked.get(m, 0), until)
+        try:
+            from . import usage
+            usage.report_cooldown(m, until, why)
+        except Exception:
+            pass
     if only:
         models = [m for m in models if m in only]
 
@@ -408,7 +446,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                 if e.code == 429:
                     if _is_daily_or_unsupported_429(detail):
                         # quota del giorno finita: torna utilizzabile appena Google la ricarica
-                        blocked[model] = time.time() + _until_quota_reset()
+                        pause(model, _until_quota_reset(), "quota del giorno")
                         print(f"[{label}] {model}: quota giornaliera finita, passo al modello successivo")
                         break
                     if not rpm_retried and time.time() - started < budget_s - 45:
@@ -417,13 +455,15 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                         print(f"[{label}] {model} 429 RPM: attendo {wait_s}s...")
                         time.sleep(wait_s)
                         continue
-                    blocked[model] = time.time() + 180  # cooldown breve 3 minuti, non 24h
+                    pause(model, 180, "troppe richieste al minuto")  # cooldown breve 3 minuti, non 24h
                     break
-                # sovraccarico momentaneo: due tentativi brevi, poi si passa al modello successivo
-                # (senza pausa: al giro dopo si riprova di nuovo dal piu' capace)
-                if e.code in (500, 503) and attempt < 2 and time.time() - started < budget_s * 0.4:
-                    time.sleep(8 * (attempt + 1))
-                    continue
+                # sovraccarico momentaneo: un solo nuovo tentativo breve, poi il modello si salta per 10 minuti
+                # (anche nella chat di Sofia), invece di riprovarlo da capo a ogni testo del giro
+                if e.code in (500, 503):
+                    if attempt < 1 and time.time() - started < budget_s * 0.4:
+                        time.sleep(5)
+                        continue
+                    pause(model, 600, "sovraccarico")
                 break
             except Exception as e:
                 errors.append(f"{model}: {type(e).__name__}: {e}")
@@ -433,6 +473,8 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                 if use_search:
                     use_search = False
                     continue
+                if "timed out" in str(e).lower() or isinstance(e, TimeoutError):
+                    pause(model, 600, "troppo lento")  # non risponde in tempo: meglio il successivo
                 break
         if data is not None:
             break
@@ -501,15 +543,16 @@ def _menu(cands, used, ctx, max_events=28):
         ev = c.event
         if ev["id"] in used:
             continue
-        if ev.get("provider") != "sim" and ev.get("league_key") not in CORE_LEAGUES:
-            continue
+        if ev.get("provider") != "sim" and ev.get("league_key") not in CORE_LEAGUES and not c.real:
+            continue  # fuori dalle Core League solo le quote vere di bookmaker
         by_event.setdefault(ev["id"], []).append(c)
     intel = ctx.get("intel") or {}
     dossiers = ctx.get("dossiers") or {}
     ratings = ctx.get("ratings")
     # prima le partite con notizie analizzate e dossier completi
     events = sorted(by_event.values(),
-                    key=lambda cs: (cs[0].event["id"] in intel, cs[0].event["id"] in dossiers, sum(1 for c in cs if c.real)),
+                    key=lambda cs: (cs[0].event["id"] in intel, cs[0].event["id"] in dossiers,
+                                    cs[0].event.get("league_key") in CORE_LEAGUES, sum(1 for c in cs if c.real)),
                     reverse=True)[:max_events]
     lines, index = [], {}
     for n, cs in enumerate(events, 1):

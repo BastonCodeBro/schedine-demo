@@ -413,7 +413,7 @@ class EspnProvider:
                 if ratings is None:
                     from ..model import Ratings
                     ratings = Ratings(self.db)
-                lam = ratings.predict(ev)
+                lam = ratings.predict(ev, fallback=True)
                 if not lam:
                     continue
                 lh, la = lam
