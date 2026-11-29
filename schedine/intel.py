@@ -42,7 +42,7 @@ pienamente riflessi nelle quote. Se tutto è già prezzato metti 0.{calibration}
 
 {matches}
 
-Rispondi SOLO con JSON valido:
+Rispondi SOLO con JSON valido (nei testi usa gli apostrofi, mai le virgolette doppie; virgola tra ogni campo):
 {{"partite": [{{"id": "M1", "impatto_casa": 0, "impatto_gol": 0.0, "fiducia": 0.5,
   "assenze_casa": [], "assenze_ospite": [], "sconsigliato_su": [], "consiglio_mercato": "",
   "sintesi": "1-2 frasi semplici in italiano su forma, assenze e contesto",

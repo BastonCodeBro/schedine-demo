@@ -171,12 +171,65 @@ def _extract_interaction_text(resp):
     return ""
 
 
+def _repair_json(s):
+    """Corregge gli errori tipici dei modelli leggeri: virgole finali, virgole mancanti tra campi e oggetti."""
+    s = re.sub(r",\s*([}\]])", r"\1", s)                                   # virgola prima di } o ]
+    s = re.sub(r'(["}\]0-9]|true|false|null)(\s*\n\s*)(")', r"\1,\2\3", s)   # campo a capo senza virgola
+    s = re.sub(r"}(\s*){", r"},\1{", s)                                    # oggetti attaccati
+    s = re.sub(r"](\s*)\[", r"],\1[", s)
+    return s
+
+
+def _salvage_json(s):
+    """Ultima risorsa: tiene gli elementi scritti bene della lista principale e scarta solo quelli rotti
+    (o tagliati a meta' se la risposta si e' interrotta)."""
+    m = re.match(r'\s*\{\s*"([^"]+)"\s*:\s*\[', s)
+    if not m:
+        return None
+    key, dec, items, pos, keys0 = m.group(1), json.JSONDecoder(strict=False), [], m.end(), None
+    while True:
+        nxt = s.find("{", pos)
+        if nxt < 0:
+            break
+        try:
+            obj, end = dec.raw_decode(s, nxt)
+        except ValueError:
+            try:
+                frag_end = s.find("\n  }", nxt)
+                frag_end = s.find("}", nxt) if frag_end < 0 else frag_end + 4
+                obj = json.loads(_repair_json(s[nxt:frag_end]), strict=False)
+                end = frag_end
+            except ValueError:
+                pos = nxt + 1
+                continue
+        if isinstance(obj, dict) and (keys0 is None or len(set(obj) & keys0) >= max(1, len(keys0) // 2)):
+            keys0 = keys0 or set(obj)
+            items.append(obj)
+            pos = end
+        else:
+            pos = nxt + 1
+    return {key: items} if items else None
+
+
 def _parse_json_text(text):
     clean = re.sub(r"```(?:json)?\s*|\s*```", "", text or "").strip()
     lo, hi = clean.find("{"), clean.rfind("}") + 1
     if lo < 0 or hi <= lo:
         raise ValueError("JSON non trovato nella risposta")
-    return json.loads(clean[lo:hi])
+    raw = clean[lo:hi]
+    try:
+        return json.loads(raw)
+    except ValueError as first:
+        for attempt in (lambda: json.loads(raw, strict=False), lambda: json.loads(_repair_json(raw), strict=False),
+                        lambda: _salvage_json(clean[lo:])):
+            try:
+                out = attempt()
+            except ValueError:
+                continue
+            if out:
+                print(f"[ia] JSON con errori recuperato ({type(first).__name__}: {str(first)[:60]})")
+                return out
+        raise
 
 
 def _is_daily_or_unsupported_429(detail):
