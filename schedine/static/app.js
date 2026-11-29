@@ -3982,6 +3982,14 @@ function activityRowHTML(a) {
     : `📣 ${a.ref?.status === "won" ? "Ha festeggiato" : a.ref?.status === "lost" ? "Ha commentato una sconfitta" : "Ha pubblicato un aggiornamento"}`;
   return `<div class="act-row"><div class="act-hd">${head}<span>${esc(ago(a.t))}</span></div>${a.text ? `<div class="act-txt">${esc(a.text)}</div>` : ""}</div>`;
 }
+function agentFansHTML(id) {
+  const fans = AGENT_FOLLOWS.filter(r => r.target === id && COLORS[r.follower]);
+  if (!fans.length) return "";
+  const names = fans.slice(0, 3).map(r => authorName(r.follower)).join(", ");
+  return `<div class="fans-row" title="${esc(fans.map(r => authorName(r.follower) + (r.why ? ": " + r.why : "")).join("\n"))}">
+    <span class="fans-av">${fans.slice(0, 6).map(r => avatarHTML(r.follower, authorName(r.follower), col(r.follower), { cls: "xs" })).join("")}</span>
+    <span>Seguito da <b>${esc(names)}</b>${fans.length > 3 ? ` e altri ${fans.length - 3} agenti` : ""}</span></div>`;
+}
 function renderDrawer(d) {
   indexTeamLogos();
   D = d; const b = d.bot, c = col(b.id);
@@ -4010,6 +4018,7 @@ function renderDrawer(d) {
       </div>
     </div>
     ${bio ? `<p class="prof-bio">${esc(bio)}</p>` : isMe ? `<button type="button" class="prof-bio-add" id="drawerBioAdd">+ Aggiungi una breve bio: chi sei, che squadre tifi, come giochi</button>` : ""}
+    ${agentFansHTML(b.id)}
     ${computeBadges(d, isBot).length ? `<div class="badges-row">${computeBadges(d, isBot).map(t => `<span class="trophy-pill">${esc(t)}</span>`).join("")}</div>` : ""}
     <div class="prof-actions">
       ${!isMe ? `<button type="button" class="btn sm agc-follow ${fol ? "on" : ""}" id="drawerFollow" data-follow="${esc(b.id)}" aria-pressed="${fol}">${fol ? "Segui già" : "Segui"}</button>` : ""}
@@ -4226,7 +4235,7 @@ function allNotifications() {
       if (f.target !== ME.id) continue;
       const nid = `af:${f.follower}`;
       out.push({ id: nid, kind: "follow", actorId: f.follower, actorName: authorName(f.follower), isBot: true,
-        post_key: "", preview: "", unread: !NOTIF_SEEN_LOCAL.has(nid), created_at: f.at ? f.at + "Z" : "" });
+        post_key: "", preview: f.why ? `Perché: ${f.why}` : "", unread: !NOTIF_SEEN_LOCAL.has(nid), created_at: f.at ? f.at + "Z" : "" });
     }
   }
   return out.sort((a, b) => (parseTS(b.created_at) || 0) - (parseTS(a.created_at) || 0));
@@ -4241,7 +4250,7 @@ function notifCopy(n) {
   if (n.kind === "comment") return { ic: "💬", html: `${who} ha commentato il tuo post`, sub: n.preview || "" };
   if (n.kind === "reply") return { ic: "↪️", html: `${who} ha risposto al tuo commento`, sub: n.preview || "" };
   if (n.kind === "reaction") return { ic: NOTIF_EMOJI[n.emoji] || "🔥", html: `${who} ha reagito ${NOTIF_EMOJI[n.emoji] || "🔥"} al tuo post`, sub: "" };
-  if (n.kind === "follow") return { ic: "👥", html: `${who} ha iniziato a seguirti`, sub: "" };
+  if (n.kind === "follow") return { ic: "👥", html: `${who} ha iniziato a seguirti`, sub: n.preview || "" };
   if (n.kind === "mention") return { ic: "📣", html: `${who} ti ha nominato in un post`, sub: n.preview || "" };
   return { ic: "🔁", html: `${who} ha ricondiviso il tuo post`, sub: n.preview || "" };
 }

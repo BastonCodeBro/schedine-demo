@@ -47,6 +47,9 @@ CREATE TABLE IF NOT EXISTS agent_follows (   -- chi seguono gli agenti: altri ag
 MAX_UPDATES, MAX_COMMENTS, MAX_REPLIES, MAX_SHARES, MAX_WIN = 6, 10, 8, 3, 5
 MAX_USER_REPLIES = 12  # risposte alle persone: hanno la precedenza e un tetto tutto loro
 MAX_STATUS = 2         # post spontanei (classifica, seguaci, domande, sfide...) per giro
+MAX_HUMAN_FOLLOWS = 5  # nuove persone seguite di iniziativa dagli agenti, per giro
+# chi tiene d'occhio i migliori in classifica per "studiarli" (e chi segue volentieri le persone in generale)
+WATCHERS = ("value", "broker", "primino", "caos", "prof", "influ", "ia", "goal", "decision")
 MAX_TRIES = 8          # una risposta a una persona si riprova fino a 8 giri (~2 ore) se il testo non arriva
 NIGHT_OWLS = ("primino", "loco", "ultra", "bomber")  # chi scrive anche di notte
 # quanto volentieri un agente ricambia chi inizia a seguirlo (gli altri 0.35)
@@ -151,6 +154,9 @@ Rispondi SOLO con JSON valido:
 def ensure_tables(db):
     with db.lock:
         db.conn.executescript(SCHEMA_SQL)
+        cols = {r[1] for r in db.conn.execute("PRAGMA table_info(agent_follows)").fetchall()}
+        if "why" not in cols:
+            db.conn.execute("ALTER TABLE agent_follows ADD COLUMN why TEXT")
         db.conn.commit()
 
 
@@ -293,7 +299,7 @@ def follows_export(db):
     """Chi seguono gli agenti (data/follows.json): per i contatori e per avvisare chi viene seguito."""
     try:
         ensure_tables(db)
-        return [{"follower": r["follower"], "target": r["target"], "at": r["at"]}
+        return [{"follower": r["follower"], "target": r["target"], "at": r["at"], "why": r.get("why") or ""}
                 for r in db.q("SELECT * FROM agent_follows ORDER BY at")]
     except Exception:
         return []
@@ -486,8 +492,24 @@ def update(db, cfg=None, budget_s=90, rng=None):
                       "done_key": done_key, "must": must})
 
     sb_counts = _sb("follow_counts?select=target,followers")
+    fol_rows = _sb("user_follows?select=follower,target,created_at,profiles(username)&order=created_at.desc&limit=300")
+    fans_of = {(f.get("follower"), f.get("target")) for f in fol_rows}  # (persona, agente): la persona segue l'agente
     with db.lock:
         _seed_agent_follows(db, bots, rng)
+        followed = {(r["follower"], r["target"]) for r in db.q("SELECT follower, target FROM agent_follows")}
+        hf = {"n": 0, "bots": set()}
+
+        def follow_human(b, uid, why):
+            """Un agente inizia a seguire una persona, di sua iniziativa (con il motivo, come sui social veri)."""
+            if (not uid or len(str(uid)) != 36 or b not in PERSONAS or (b, uid) in followed
+                    or hf["n"] >= MAX_HUMAN_FOLLOWS or b in hf["bots"] or _muted(db, b, uid)):
+                return False
+            db.conn.execute("INSERT OR IGNORE INTO agent_follows(follower, target, at, why) VALUES(?,?,?,?)",
+                            (b, uid, _now_iso(), why[:120]))
+            followed.add((b, uid))
+            hf["n"] += 1
+            hf["bots"].add(b)
+            return True
         # 0) PRIMA DI TUTTO le persone: chi commenta o fa una domanda riceve una risposta
         n_urp = 0
         ucs = _sb("social_comments?select=*&order=id.desc&limit=120")
@@ -574,6 +596,9 @@ def update(db, cfg=None, budget_s=90, rng=None):
                    if n_prev else "")
             tone = " TONO: stravagante ma gentile, mai ironia sulla persona." if target_bot in ECCENTRICS else ""
             must = " E' UNA DOMANDA: rispondi nel merito, vietato saltare." if asks else ""
+            rel_txt = ((f" {uname} ti segue." if (uid, target_bot) in fans_of else "")
+                       + (f" Tu segui {uname}." if (target_bot, uid) in followed else ""))
+            tone += rel_txt
             tone += (f" Discussione finora: {_thread_text(db, pk, ucomments)}. CARATTERE nelle discussioni: {temp_txt}."
                      + (" Se ti va puoi rilanciare con una domanda per tenere viva la chiacchierata." if talk >= 0.7 and not n_prev
                         else " Non serve rilanciare: rispondi e basta."))
@@ -600,7 +625,7 @@ def update(db, cfg=None, budget_s=90, rng=None):
 
         # 0b) SEGUACI: gli agenti ricambiano chi inizia a seguirli (alcuni sempre, altri quasi mai)
         new_fans = {}
-        for f in _sb("user_follows?select=follower,target,created_at,profiles(username)&order=created_at.desc&limit=300"):
+        for f in fol_rows:
             tb, fid = f.get("target"), f.get("follower")
             if tb not in bots or not fid:
                 continue
@@ -611,9 +636,32 @@ def update(db, cfg=None, budget_s=90, rng=None):
             name = (f.get("profiles") or {}).get("username") or "un giocatore"
             if (time.time() - _ts(f.get("created_at"))) < 2 * 86400:
                 new_fans.setdefault(tb, []).append(name)
-            if rng.random() < FOLLOW_BACK.get(tb, 0.35):
-                db.conn.execute("INSERT OR IGNORE INTO agent_follows(follower, target, at) VALUES(?,?,?)",
-                                (tb, fid, _now_iso()))
+            if rng.random() < FOLLOW_BACK.get(tb, 0.35) and (tb, fid) not in followed:
+                db.conn.execute("INSERT OR IGNORE INTO agent_follows(follower, target, at, why) VALUES(?,?,?,?)",
+                                (tb, fid, _now_iso(), "ha ricambiato il tuo Segui"))
+                followed.add((tb, fid))
+        # ... e di loro iniziativa seguono le persone che li colpiscono: chi gli scrive e chi va forte in classifica
+        for uc in ucs:
+            uid = uc.get("user_id")
+            key = f"fu:c:{uc.get('id')}"
+            if not uid or _done(db, key) or (time.time() - _ts(uc.get("created_at"))) > 2 * 86400:
+                continue
+            _mark(db, key)
+            pk = uc.get("post_key") or ""
+            b = _mentioned_bot(uc.get("body"), bots) or _post_owner_bot(db, pk)
+            pr = str(uc.get("parent_ref") or "")
+            if not b and pr.startswith("a:") and pr[2:].isdigit():
+                row = db.one("SELECT bot_id FROM social WHERE id=?", (int(pr[2:]),))
+                b = row["bot_id"] if row else None
+            if b in PERSONAS and _stop_signal(uc.get("body")) != "fastidio" and rng.random() < 0.1 + 0.35 * _temp(b)[0]:
+                follow_human(b, uid, "ha apprezzato il tuo commento")
+        if rng.random() < 0.25:
+            for u in _sb("leaderboard_users?select=id,username,equity,start_bankroll,n&order=equity.desc&limit=5"):
+                if int(u.get("n") or 0) < 3 or float(u.get("equity") or 0) <= float(u.get("start_bankroll") or 1000):
+                    continue  # in testa ma senza schedine o in perdita: niente da studiare
+                pool = [b for b in WATCHERS if b in bots and (b, u.get("id")) not in followed]
+                if pool and rng.random() < 0.5:
+                    follow_human(rng.choice(pool), u.get("id"), "sei tra i primi in classifica e vuole studiare le tue giocate")
         # ... e ogni tanto tra agenti si cambia idea: si segue chi e' in testa, si smette di seguire chi perde sempre
         followers = _follower_counts(db, bots, sb_counts)
         standings = _standings(db, bots, followers)
@@ -938,6 +986,8 @@ def update(db, cfg=None, budget_s=90, rng=None):
                     shared, n_sh = True, n_sh + 1
                 else:
                     add("comment", b, w["post_key"], f"COMMENTO di {NAMES[b]} alla {what}. {NAMES[b]} {tone}.", ref=ref)
+                if w["human"] and rng.random() < (0.5 if w["odds"] >= 4 else 0.2):
+                    follow_human(b, w["author"], f"per la tua schedina vinta a quota {w['odds']:.2f}")
                 reacted += 1
                 n_win += 1
 
@@ -1031,6 +1081,8 @@ def update(db, cfg=None, budget_s=90, rng=None):
                     f"Testo del post: \"{(t['text'] or '')[:220]}\"",
                     ref={"relation": rel, "match": match, "to": t["author"],
                          **({"to_user": t["author"]} if t["human"] else {})})
+                if t["human"] and rel == "accordo" and rng.random() < 0.3:
+                    follow_human(b, t["author"], f"la pensate allo stesso modo su {match}")
                 picked += 1
                 per_bot[b] = per_bot.get(b, 0) + 1
                 n_cm += 1
