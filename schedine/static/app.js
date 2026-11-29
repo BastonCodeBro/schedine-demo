@@ -342,8 +342,8 @@ let AUTH = null, ME = null, authMode = "login", authColor = AV_COLORS[0], authEd
 let authAvatar = "", authAvatarBlob = null, authAvatarPreview = "";
 try { AUTH = JSON.parse(localStorage.getItem("schedine_auth") || "null"); } catch (e) { AUTH = null; }
 let drawerBot = null, drawerTab = "slips", drawerFilter = "", D = null;
-let liveNotify = false;
-try { liveNotify = localStorage.getItem("combibet_notify") === "1"; } catch (e) {}
+// Avvisi push veri (arrivano anche ad app chiusa): PUSH_ON = questo dispositivo e' iscritto per l'account
+let PUSH_ON = false;
 let activeVoiceAudio = null, activeVoiceBtn = null;
 const SOFIA_CHAT = [];
 const SOFIA_TTS_CACHE = new Map();
@@ -650,6 +650,7 @@ async function loadMe() {
   } catch (e) {}
   renderAuthBar();
   if (ME) await Promise.all([loadMyPendingSlips(), loadNotifications(), syncFollows()]);
+  syncPushState();
 }
 async function loadMyPendingSlips() {
   if (!ME?.id) { MY_PENDING_SLIPS = []; return; }
@@ -1303,41 +1304,52 @@ function slipLiveInfo(s) {
   }
   return { live, ok, ko };
 }
-/* Le novita' di un agente nelle ultime 36 ore: schedine nuove, partite in diretta, schedine chiuse */
-function storyItems(botId) {
-  const now = Date.now(), lim = now - STORY_HOURS * 3600e3, out = [];
-  for (const sl of ALLSLIPS || []) {
-    if (sl.bot_id !== botId || !Array.isArray(sl.legs) || !sl.legs.length) continue;
-    const tc = parseTS(sl.created_at), ts = parseTS(sl.settled_at), st = safeStatus(sl.status);
-    if (tc >= lim) out.push({ key: `${sl.id}:new`, type: "new", t: tc, s: sl });
-    if (st !== "pending" && ts >= lim) out.push({ key: `${sl.id}:${st}`, type: st, t: ts, s: sl });
-    if (st === "pending") {
-      const li = slipLiveInfo(sl);
-      if (li.live) out.push({ key: `${sl.id}:live:${Math.floor(now / 1800e3)}`, type: "live", t: now, s: sl, li });
-    }
+/* Storie come su Instagram: una storia per ogni schedina giocata nelle ultime 36 ore,
+   sia degli agenti sia delle persone, senza testi. Chi ha storie da vedere sta davanti, chi le ha gia' viste va in coda. */
+function storySlipsOf(id) {
+  return [...(ALLSLIPS || []), ...(USER_SLIPS || [])].filter(sl => sl.bot_id === id);
+}
+function storyItems(id) {
+  const lim = Date.now() - STORY_HOURS * 3600e3, out = [], seen = new Set();
+  for (const sl of storySlipsOf(id)) {
+    if (!Array.isArray(sl.legs) || !sl.legs.length || seen.has(sl.id)) continue;
+    const tc = parseTS(sl.created_at);
+    if (!(tc >= lim)) continue;
+    seen.add(sl.id);
+    out.push({ key: `${id}:${sl.id}`, t: tc, s: sl });
   }
   out.sort((a, b) => a.t - b.t);
-  return out.slice(-8);
+  return out.slice(-10);
 }
-const STORY_LBL = { live: "In diretta", won: "Ha vinto!", lost: "Persa", void: "Rimborsata", new: "Nuova schedina" };
-function storySummary(botId) {
-  const items = storyItems(botId);
+function storySummary(id) {
+  const items = storyItems(id);
   const unseen = items.filter(it => !STORY_SEEN[it.key]);
-  const isLive = items.some(it => it.type === "live");
-  let label = "", cls = "";
-  const pick = unseen.length ? unseen : [];
-  for (const t of ["live", "won", "lost", "void", "new"]) {
-    if (pick.some(it => it.type === t)) { label = STORY_LBL[t]; cls = t; break; }
-  }
-  if (unseen.length > 1 && cls === "new") label = `${unseen.length} novità`;
-  if (!label && isLive) { label = STORY_LBL.live; cls = "live"; }
+  const label = unseen.length > 1 ? `${unseen.length} schedine nuove` : unseen.length ? "Nuova schedina" : "";
   const lastUnseen = unseen.length ? unseen[unseen.length - 1].t : 0;
-  return { items, unseen: unseen.length, label, cls, lastUnseen };
+  const lastAny = items.length ? items[items.length - 1].t : 0;
+  return { items, unseen: unseen.length, label, cls: unseen.length ? "new" : "", lastUnseen, lastAny };
+}
+/* Agenti + persone che hanno giocato di recente (le persone compaiono solo se hanno storie). */
+function storyPeople() {
+  const out = (S?.bots || []).map(b => ({ b, user: false }));
+  const ids = new Set(out.map(x => x.b.id));
+  for (const sl of USER_SLIPS || []) {
+    if (ids.has(sl.bot_id)) continue;
+    ids.add(sl.bot_id);
+    const u = (USERS || []).find(x => x.id === sl.bot_id) || {};
+    out.push({ user: true, b: { id: sl.bot_id, name: u.username || sl.bot_name || "Giocatore", nick: "Giocatore",
+      equity: Number(u.equity ?? u.bankroll ?? 0), start_bankroll: Number(u.start_bankroll || 1000) } });
+  }
+  return out;
 }
 function storyOrder() {
   if (!S) return [];
-  return [...S.bots].map(b => ({ b, sm: storySummary(b.id) }))
-    .sort((x, y) => (y.sm.unseen > 0) - (x.sm.unseen > 0) || y.sm.lastUnseen - x.sm.lastUnseen || y.b.equity - x.b.equity);
+  const rank = sm => sm.unseen ? 2 : sm.items.length ? 1 : 0;
+  return storyPeople().map(p => ({ ...p, sm: storySummary(p.b.id) }))
+    .filter(x => !x.user || x.sm.items.length)
+    .sort((x, y) => rank(y.sm) - rank(x.sm)
+      || (rank(x.sm) === 2 ? y.sm.lastUnseen - x.sm.lastUnseen : y.sm.lastAny - x.sm.lastAny)
+      || (y.b.equity || 0) - (x.b.equity || 0));
 }
 function storyLegRow(l, type) {
   const lv = LIVE_BY_ID[l.event_id];
@@ -1357,42 +1369,27 @@ function storyLegRow(l, type) {
     </div>`;
 }
 function storyItemHTML(it) {
-  const sl = it.s, legs = sl.legs || [], show = legs.slice(0, 5);
+  const sl = it.s, legs = sl.legs || [], show = legs.slice(0, 6);
   const more = legs.length > show.length ? `<div class="sl-more">+ altre ${legs.length - show.length} partite</div>` : "";
   const sh = sl.system?.short || "";
-  const kind = sh ? (/^sistema/i.test(sh) ? sh : `Sistema ${sh}`) : `Multipla da ${legs.length}`;
-  let top = "", text = "";
-  if (it.type === "new") {
-    top = `<div class="st-badge">🆕 Nuova schedina · ${esc(kind)}</div>
-      <div class="st-big">Quota ${odd(sl.total_odds)}</div>
-      <div class="st-sub">${eur(sl.stake)} giocati, ne possono arrivare ${eur(sl.stake * sl.total_odds)}</div>`;
-    text = slipStory(sl, true);
-  } else if (it.type === "live") {
-    const li = it.li || slipLiveInfo(sl);
-    top = `<div class="st-badge live"><span class="st-dot"></span>In diretta</div>
-      <div class="st-big">${li.live === 1 ? "1 partita in corso" : `${li.live} partite in corso`}</div>
-      <div class="st-sub">${li.ok ? `${li.ok} per ora ${li.ok === 1 ? "presa" : "prese"}` : "Ancora niente di deciso"}${li.ko ? ` · ${li.ko} per ora ${li.ko === 1 ? "sbagliata" : "sbagliate"}` : ""}</div>`;
-  } else if (it.type === "won") {
-    top = `<div class="st-badge won">✅ Schedina vinta</div>
-      <div class="st-big">+${eur(sl.payout - sl.stake)}</div>
-      <div class="st-sub">Incassati ${eur(sl.payout)} con ${eur(sl.stake)} a quota ${odd(sl.total_odds)}</div>`;
-    text = sl.reaction || "";
-  } else if (it.type === "lost") {
-    top = `<div class="st-badge lost">❌ Schedina persa</div>
-      <div class="st-big">${eur(-sl.stake)}</div>
-      <div class="st-sub">Quota ${odd(sl.total_odds)} · ${esc(kind)}</div>`;
-    text = sl.reaction || "";
-  } else {
-    top = `<div class="st-badge">↩️ Schedina rimborsata</div><div class="st-big">${eur(sl.payout)}</div>`;
-    text = sl.reaction || "";
-  }
-  return `${top}
-    ${text ? `<p class="st-text">${esc(text)}</p>` : ""}
-    <div class="st-legs">${show.map(l => storyLegRow(l, it.type)).join("")}${more}</div>`;
+  const kind = sh ? (/^sistema/i.test(sh) ? sh : `Sistema ${sh}`) : legs.length === 1 ? "Singola" : `Multipla da ${legs.length}`;
+  const st = safeStatus(sl.status), li = st === "pending" ? slipLiveInfo(sl) : { live: 0 };
+  const badge = st === "won" ? `<div class="st-badge won">✅ Vinta · ${esc(kind)}</div>`
+    : st === "lost" ? `<div class="st-badge lost">❌ Persa · ${esc(kind)}</div>`
+    : st === "void" ? `<div class="st-badge">↩️ Rimborsata · ${esc(kind)}</div>`
+    : li.live ? `<div class="st-badge live"><span class="st-dot"></span>In diretta · ${esc(kind)}</div>`
+    : `<div class="st-badge">🎟️ ${esc(kind)}</div>`;
+  const sub = st === "won" ? `Vinti ${eur(sl.payout)} con ${eur(sl.stake)}`
+    : st === "lost" ? `${eur(sl.stake)} giocati`
+    : `${eur(sl.stake)} giocati · possibile vincita ${eur(sl.stake * sl.total_odds)}`;
+  return `${badge}
+    <div class="st-big">Quota ${odd(sl.total_odds)}</div>
+    <div class="st-sub">${sub}</div>
+    <div class="st-legs">${show.map(l => storyLegRow(l, li.live ? "live" : st)).join("")}${more}</div>`;
 }
 function openStories(botId) {
   const order = storyOrder().filter(x => x.sm.items.length).map(x => x.b.id);
-  if (!order.includes(botId)) { openDrawer(botId); return; }
+  if (!order.includes(botId)) { (S?.bots || []).some(b => b.id === botId) ? openDrawer(botId) : openUserDrawer(botId); return; }
   if (!storyState) overlayOpened();
   storyState = { order, bi: order.indexOf(botId), ii: 0, items: [], t0: 0, elapsed: 0, paused: false, raf: 0 };
   $("storyView").hidden = false; document.body.classList.add("lock");
@@ -1410,13 +1407,14 @@ function storyShow() {
   if (!st) return;
   const it = st.items[st.ii];
   if (!it) { closeStories(); return; }
-  const b = S.bots.find(x => x.id === st.order[st.bi]) || { id: it.s.bot_id, name: it.s.bot_name };
+  const p = storyPeople().find(x => x.b.id === st.order[st.bi]);
+  const b = p?.b || { id: it.s.bot_id, name: it.s.bot_name, nick: "Giocatore" }, isUser = p ? p.user : true;
   const c = col(b.id);
   STORY_SEEN[it.key] = Date.now(); saveStorySeen();
   $("storyFrame").style.setProperty("--c", c);
   $("storyBars").innerHTML = st.items.map((x, i) => `<span class="sb"><i style="width:${i < st.ii ? 100 : 0}%"></i></span>`).join("");
   $("storyHead").innerHTML = `${avatarHTML(b.id, b.name, c, { cls: "mini" })}
-    <div class="sh-txt"><b>${esc(b.name)}</b> <span>${esc(b.nick || "")}</span><small>${esc(it.type === "live" ? "adesso" : ago(new Date(it.t).toISOString()))}</small></div>
+    <div class="sh-txt"><b>${esc(b.name)}</b> <span>${esc(b.nick || "")}</span><small>${esc(ago(new Date(it.t).toISOString()))}</small></div>
     <span class="sh-pause" id="storyPauseTag" hidden>In pausa</span>
     <button type="button" class="sh-close" id="storyClose" aria-label="Chiudi le storie">${IC_X}</button>`;
   $("storyBody").innerHTML = storyItemHTML(it);
@@ -1424,7 +1422,7 @@ function storyShow() {
   $("storyFoot").innerHTML = `<button type="button" class="btn" id="storyProfile">Vedi profilo</button>
     ${canCopy ? `<button type="button" class="btn primary" id="storyCopy">${IC_COPY}Copia schedina</button>` : ""}`;
   $("storyClose").onclick = e => { e.stopPropagation(); closeStories(); };
-  $("storyProfile").onclick = e => { e.stopPropagation(); const id = b.id; swapOverlay(closeStories, () => openDrawer(id)); };
+  $("storyProfile").onclick = e => { e.stopPropagation(); const id = b.id; swapOverlay(closeStories, () => isUser ? openUserDrawer(id) : openDrawer(id)); };
   if ($("storyCopy")) $("storyCopy").onclick = e => { e.stopPropagation(); const sl = it.s; closeStories(); copySlip(sl); };
   st.elapsed = 0; st.t0 = performance.now(); st.paused = false;
   cancelAnimationFrame(st.raf);
@@ -1505,25 +1503,26 @@ function closeStories(fromPop = false) {
 
 function renderAgents(s) {
   const ranked = storyOrder();
-  $("players").innerHTML = ranked.map(({ b, sm }) => {
-    const c = col(b.id), g = growth(b.equity, b.start_bankroll), on = FOLLOW.has(b.id);
+  $("players").innerHTML = ranked.map(({ b, sm, user }) => {
+    const c = user ? safeColor(COLORS[b.id]) : col(b.id), g = growth(b.equity, b.start_bankroll), on = FOLLOW.has(b.id);
     const ring = sm.unseen ? "unseen" : sm.items.length ? "seen" : "";
     return `<article class="agc" style="--c:${c}">
       <button type="button" class="agc-main" data-open-story="${esc(b.id)}" aria-label="${sm.items.length ? `Storie di ${esc(b.name)}${sm.unseen ? `, ${sm.unseen} da vedere` : ""}` : `Profilo e schedine di ${esc(b.name)}`}">
         <span class="agc-top">
-          <span class="agc-ring ${ring}">${avatarHTML(b.id, b.name, c)}</span>
+          <span class="agc-ring ${ring}">${avatarHTML(b.id, b.name, c, user ? { av: USER_AV.get(b.id) } : undefined)}</span>
           <span class="agc-txt"><span class="agc-name">${esc(b.name)}</span><span class="agc-nick">${esc(b.nick || "")}</span></span>
         </span>
-        <span class="agc-story ${sm.cls ? "s-" + sm.cls : ""}${sm.unseen ? "" : " old"}">${sm.cls === "live" ? `<i class="st-dot"></i>` : ""}${esc(sm.label || " ")}</span>
+        <span class="agc-story ${sm.cls ? "s-" + sm.cls : ""}${sm.unseen ? "" : " old"}">${esc(sm.label || " ")}</span>
         <span class="agc-eq">${eur(b.equity)}</span>
         <span class="agc-roi ${sgn(g)}">${pct(Math.round(g * 10) / 10)}<small> dall'inizio</small></span>
         ${!user ? `<span class="agc-fol">👥 ${followersOf(b.id)} seguaci</span>` : ""}
-        ${agentPaused(b.id) ? `<span class="agc-pause">In pausa</span>` : ""}
+        ${!user && agentPaused(b.id) ? `<span class="agc-pause">In pausa</span>` : ""}
       </button>
       <button type="button" class="btn sm agc-follow ${on ? "on" : ""}" data-follow="${esc(b.id)}" aria-pressed="${on}">${on ? "Segui già" : "Segui"}</button>
     </article>`;
   }).join("");
   $("players").querySelectorAll("[data-open-story]").forEach(el => el.onclick = () => openStories(el.dataset.openStory));
+  // le storie sono le schedine: chi le ha gia' viste va in fondo (come Instagram), i dati delle persone arrivano dopo
   $("players").querySelectorAll("[data-follow]").forEach(el => el.onclick = () => toggleFollow(el.dataset.follow));
 }
 function renderFeedTabs() {
@@ -2054,10 +2053,9 @@ $("liveFavBtn").onclick = () => { liveOnlyFav = !liveOnlyFav; renderLive(); };
 $("liveBetsBtn").onclick = () => { liveOnlyBets = !liveOnlyBets; renderLive(); };
 function updateNotifyBtn() {
   const btn = $("liveNotifyBtn");
-  const active = liveNotify && "Notification" in window && Notification.permission === "granted";
   if (btn) {
-    btn.classList.toggle("on", active);
-    btn.textContent = active ? "🔔 Avvisi attivi" : "🔔 Avvisi gol";
+    btn.classList.toggle("on", PUSH_ON);
+    btn.textContent = PUSH_ON ? "🔔 Avvisi attivi" : "🔔 Avvisi gol";
   }
   if ($("notifModal") && !$("notifModal").hidden) renderNotifPerm();
 }
@@ -2066,25 +2064,150 @@ function isAppleMobile() {
   return /iPhone|iPad|iPod/i.test(navigator.userAgent || "") || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 }
 function iosNotifyHint() {
-  if (!isAppleMobile() || "Notification" in window) return "";
+  if (!isAppleMobile() || pushSupported()) return "";
   const installed = navigator.standalone === true || window.matchMedia?.("(display-mode: standalone)").matches;
   return installed
     ? "Per gli avvisi serve iOS 16.4 o più recente: aggiorna l'iPhone da Impostazioni → Generali → Aggiornamento Software."
     : "Su iPhone gli avvisi arrivano solo dall'app: in Safari tocca Condividi → Aggiungi a schermata Home, poi apri CombiBet dall'icona e attiva gli avvisi.";
 }
-async function toggleDeviceNotify() {
-  if (!("Notification" in window)) { alert(iosNotifyHint() || "Questo browser non supporta le notifiche."); return; }
-  if (liveNotify && Notification.permission === "granted") {
-    liveNotify = false;
-    try { localStorage.setItem("combibet_notify", "0"); } catch (e) {}
-    updateNotifyBtn();
-    return;
-  }
-  const perm = await Notification.requestPermission();
-  liveNotify = perm === "granted";
-  try { localStorage.setItem("combibet_notify", liveNotify ? "1" : "0"); } catch (e) {}
+
+/* ---------- Avvisi push (Web Push gratuito) su Android, iPhone e PC: arrivano anche ad app chiusa ---------- */
+const VAPID_PUBLIC = "BPBND0rghMS_hJXklUZuCDWlXkx0tPTujjdotK5l92VAwdiLkO0Ye9z6i7J1vecRriuspVLonJMCJg-cNbumVOI";
+const SITE_URL = "https://bastoncodebro.github.io/schedine-demo/";
+function pushSupported() {
+  return "serviceWorker" in navigator && "PushManager" in window && "Notification" in window && window.isSecureContext;
+}
+function pushPlatform() {
+  return isAppleMobile() ? "ios" : /Android/i.test(navigator.userAgent || "") ? "android" : "desktop";
+}
+function b64urlBytes(s) {
+  const b = atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4));
+  return Uint8Array.from(b, c => c.charCodeAt(0));
+}
+async function sbRpc(name, body = {}, token = null) {
+  const r = await fetch(`${SB_URL}/rest/v1/rpc/${name}`, {
+    method: "POST", headers: { ...sbHeaders(token), "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  const d = await r.json().catch(() => null);
+  if (!r.ok) throw new Error(d?.message || "Operazione non riuscita");
+  return d;
+}
+async function pushSubscription(create) {
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub && create) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlBytes(VAPID_PUBLIC) });
+  return sub;
+}
+async function savePushSub(sub, code = null) {
+  const j = sub.toJSON();
+  const args = { p_endpoint: j.endpoint, p_p256dh: j.keys?.p256dh, p_auth: j.keys?.auth, p_platform: pushPlatform() };
+  if (code) return sbRpc("save_push_subscription_with_code", { p_code: code, ...args });
+  const tok = await ensureSession();
+  if (!tok) throw new Error("Accedi per attivare gli avvisi");
+  return sbRpc("save_push_subscription", args, tok);
+}
+/* Questo dispositivo riceve gia' gli avvisi? (e li ricollega all'account con cui sei entrato) */
+async function syncPushState() {
+  try {
+    if (!ME) PUSH_ON = false;
+    else if (IS_NATIVE_APP) {
+      let asked = false;
+      try { asked = localStorage.getItem("combibet_app_push") === "1"; } catch (e) {}
+      const tok = asked ? await ensureSession() : null;
+      PUSH_ON = tok ? Number(await sbRpc("my_push_devices", {}, tok)) > 0 : false;
+    } else if (pushSupported() && Notification.permission === "granted") {
+      const sub = await pushSubscription(false);
+      PUSH_ON = !!sub;
+      if (sub) savePushSub(sub).catch(() => {});
+    } else PUSH_ON = false;
+  } catch (e) {}
   updateNotifyBtn();
 }
+async function toggleDeviceNotify() {
+  if (!ME) { openAuthModal("login"); return; }
+  if (IS_NATIVE_APP) {
+    // Le finestre dell'app Android non hanno le notifiche web: l'iscrizione si fa una volta in Chrome
+    if (!window.CombiBetNative?.openExternal) {
+      alert("Per attivare gli avvisi aggiorna l'app CombiBet: scarica l'ultima versione dal menu Installa l'app.");
+      return;
+    }
+    try {
+      const tok = await ensureSession();
+      const code = await sbRpc("create_push_link_code", {}, tok);
+      try { localStorage.setItem("combibet_app_push", "1"); } catch (e) {}
+      window.CombiBetNative.openExternal(`${SITE_URL}?pushlink=${encodeURIComponent(code)}`);
+    } catch (err) { alert(err.message || "Non riesco ad attivare gli avvisi, riprova."); }
+    return;
+  }
+  if (!pushSupported()) { alert(iosNotifyHint() || "Questo browser non supporta le notifiche: prova con Chrome, Edge, Firefox o Safari aggiornati."); return; }
+  try {
+    if (PUSH_ON) {
+      const sub = await pushSubscription(false);
+      if (sub) {
+        const tok = await ensureSession();
+        await sbRpc("delete_push_subscription", { p_endpoint: sub.endpoint }, tok).catch(() => {});
+        await sub.unsubscribe().catch(() => {});
+      }
+      PUSH_ON = false;
+    } else {
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted") {
+        alert(isAppleMobile() ? "Notifiche bloccate: abilitale da Impostazioni → Notifiche → CombiBet."
+                              : "Notifiche bloccate: consenti le notifiche per questo sito dalle impostazioni del browser (icona accanto all'indirizzo).");
+        updateNotifyBtn();
+        return;
+      }
+      await savePushSub(await pushSubscription(true));
+      PUSH_ON = true;
+    }
+  } catch (err) {
+    alert(err.message || "Non riesco ad attivare gli avvisi, riprova.");
+  }
+  updateNotifyBtn();
+}
+/* Dall'app Android: Chrome si apre con ?pushlink=CODICE, qui si attivano gli avvisi per quell'account */
+const PUSH_LINK_CODE = new URLSearchParams(location.search).get("pushlink");
+if (PUSH_LINK_CODE) {
+  const u = new URL(location.href); u.searchParams.delete("pushlink");
+  history.replaceState(history.state, "", u.pathname + u.search + u.hash);
+}
+function renderPushLink(state = "ask", err = "") {
+  const m = $("pushLinkModal"), body = $("pushLinkBody");
+  if (!m || !body) return;
+  m.hidden = false; document.body.classList.add("lock");
+  if (state === "done") {
+    body.innerHTML = `<p class="pl-txt">✅ Fatto! Gli avvisi di CombiBet arriveranno su questo telefono anche ad app chiusa.</p>
+      <div class="app-actions"><a class="btn primary" id="pushLinkBack" href="${esc(openAppIntentUrl())}">Torna all'app</a></div>`;
+    return;
+  }
+  if (!pushSupported()) {
+    body.innerHTML = `<p class="pl-txt">Questo browser non può ricevere le notifiche. Apri il link con <b>Google Chrome</b> e riprova dall'app.</p>`;
+    return;
+  }
+  body.innerHTML = `<p class="pl-txt">Ultimo passo: tocca il pulsante e scegli <b>Consenti</b>. Gli avvisi (gol, vincite, commenti) arriveranno anche ad app chiusa.</p>
+    ${err ? `<div class="msg err">${esc(err)}</div>` : ""}
+    <div class="app-actions"><button type="button" class="btn primary" id="pushLinkGo">Attiva gli avvisi</button></div>`;
+  $("pushLinkGo").onclick = async () => {
+    $("pushLinkGo").disabled = true;
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted") throw new Error("Notifiche non consentite: tocca il lucchetto accanto all'indirizzo → Autorizzazioni → Notifiche, poi riprova.");
+      await savePushSub(await pushSubscription(true), PUSH_LINK_CODE);
+      renderPushLink("done");
+    } catch (e) { renderPushLink("ask", e.message || "Non riuscito, riprova."); }
+  };
+}
+// Torni nell'app dopo averli attivati in Chrome: il pulsante si aggiorna
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && IS_NATIVE_APP && ME) syncPushState(); });
+// Tocco su un avviso: si apre il pannello delle notifiche
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.addEventListener("message", e => {
+    if (e.data?.type === "open-notifs") { if (ME) loadNotifications(); openNotifModal(); }
+    else if (e.data?.type === "push" && ME) loadNotifications();
+  });
+}
+if ($("pushLinkClose")) $("pushLinkClose").onclick = () => { $("pushLinkModal").hidden = true; document.body.classList.remove("lock"); };
+if (PUSH_LINK_CODE) renderPushLink();
 if ($("liveNotifyBtn")) {
   updateNotifyBtn();
   $("liveNotifyBtn").onclick = toggleDeviceNotify;
@@ -2616,6 +2739,8 @@ async function submitUserSlip() {
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || "Errore nel salvataggio schedina");
     CART = []; noteVal = ""; sysCode = ""; saveCart();
+    // i soldi si scalano subito anche a schermo, senza aspettare il ricaricamento dei dati
+    if (ME && Number.isFinite(Number(d.bankroll))) { ME.bankroll = Number(d.bankroll); renderAuthBar(); }
     slipMsg = { err: false, text: `Schedina #${String(d.slip_id).padStart(4, "0")} giocata! Saldo: ${eur(d.bankroll)}.` };
     await Promise.all([loadMe(), loadLeaderboard(), loadConsensus()]);
     renderEvents(); renderSlipBox();
@@ -3925,7 +4050,8 @@ function saveNotifSeen() {
   try { localStorage.setItem("combibet_notif_seen", JSON.stringify([...NOTIF_SEEN_LOCAL].slice(-200))); } catch (e) {}
 }
 function sendBrowserNotif(title, body, tag = "") {
-  if (!liveNotify || !("Notification" in window) || Notification.permission !== "granted") return;
+  // con gli avvisi push attivi la notifica sul dispositivo la manda il server (stesso tag: niente doppioni)
+  if (PUSH_ON || !("Notification" in window) || Notification.permission !== "granted") return;
   if (navigator.serviceWorker?.controller) {
     navigator.serviceWorker.ready.then(reg => reg.showNotification(title, { body, icon: "./icons/icon-192.png", tag: tag || undefined })).catch(() => {});
   } else {
@@ -3961,7 +4087,19 @@ function allNotifications() {
   for (const g of (GOAL_NOTIFS || [])) {
     out.push({ ...g, unread: !NOTIF_SEEN_LOCAL.has(g.id) });
   }
+  const localGoals = new Set((GOAL_NOTIFS || []).map(g => g.id));
   for (const r of (SB_NOTIFS || [])) {
+    if (r.kind === "goal" || r.kind === "won" || r.kind === "lost" || r.kind === "system") {
+      if (r.kind === "goal" && localGoals.has(r.post_key)) continue;
+      const evId = r.kind === "goal" ? String(r.post_key || "").split(":")[1] || "" : "";
+      out.push({
+        id: r.kind === "goal" ? r.post_key : "sb:" + r.id, sbId: r.id, kind: r.kind,
+        title: r.actor_name || "", body: r.preview || "", post_key: r.kind === "goal" ? "" : r.post_key,
+        eventId: evId, espnId: evId.replace(/^espn-/, ""),
+        unread: !r.read_at, created_at: r.created_at,
+      });
+      continue;
+    }
     if (r.actor_id) rememberUser(r.actor_id, r.actor_color, r.actor_avatar);
     out.push({
       id: "sb:" + r.id, sbId: r.id, kind: r.kind,
@@ -4013,6 +4151,10 @@ function allNotifications() {
 }
 function notifCopy(n) {
   if (n.kind === "goal") return { ic: "⚽", html: `<b>${esc(n.title)}</b>`, sub: n.body || "" };
+  if (n.kind === "won") return { ic: "🏆", html: `<b>${esc(n.title || "Schedina vinta!")}</b>`, sub: n.body || "" };
+  if (n.kind === "lost") return { ic: "❌", html: `<b>${esc(n.title || "Schedina persa")}</b>`, sub: n.body || "" };
+  if (n.kind === "system") return { ic: "📣", html: `<b>${esc(n.title || "CombiBet")}</b>`, sub: n.body || "" };
+  if (n.kind === "follow") return { ic: "👋", html: `<b>${esc(n.actorName || "Qualcuno")}</b> ha iniziato a seguirti`, sub: "" };
   const who = `<b>${esc(n.actorName || "Qualcuno")}</b>`;
   if (n.kind === "comment") return { ic: "💬", html: `${who} ha commentato il tuo post`, sub: n.preview || "" };
   if (n.kind === "reply") return { ic: "↪️", html: `${who} ha risposto al tuo commento`, sub: n.preview || "" };
@@ -4022,7 +4164,7 @@ function notifCopy(n) {
   return { ic: "🔁", html: `${who} ha ricondiviso il tuo post`, sub: n.preview || "" };
 }
 function notifPlainText(n) {
-  if (n.kind === "goal") return { title: n.title, body: n.body || "" };
+  if (n.kind === "goal" || n.kind === "won" || n.kind === "lost" || n.kind === "system") return { title: n.title || "CombiBet", body: n.body || "" };
   const who = n.actorName || "Qualcuno";
   if (n.kind === "comment") return { title: `${who} ha commentato`, body: n.preview || "Nuovo commento sul tuo post" };
   if (n.kind === "reply") return { title: `${who} ti ha risposto`, body: n.preview || "Nuova risposta al tuo commento" };
@@ -4063,21 +4205,30 @@ function renderNotifBadge() {
 function renderNotifPerm() {
   const box = $("notifPermBox");
   if (!box) return;
-  if (!("Notification" in window)) {
+  const show = (txt, btn = "", cls = "primary") => {
+    box.hidden = false;
+    box.innerHTML = `<span>${txt}</span>${btn ? `<button type="button" class="btn sm ${cls}" id="notifPushToggle">${btn}</button>` : ""}`;
+    if ($("notifPushToggle")) $("notifPushToggle").onclick = () => (ME ? toggleDeviceNotify() : swapOverlay(closeNotifModal, () => openAuthModal("login")));
+  };
+  if (!IS_NATIVE_APP && !pushSupported()) {
     // Su iPhone da Safari lo spiega gia' la voce fissa "Aggiungi alla schermata Home".
     const hint = appPromoPlatform() === "ios" ? "" : iosNotifyHint();
-    box.hidden = !hint;
-    if (hint) box.innerHTML = `<span>📲 ${hint}</span>`;
+    if (hint) show(`📲 ${hint}`); else box.hidden = true;
     return;
   }
-  box.hidden = false;
-  const active = liveNotify && Notification.permission === "granted";
-  const denied = Notification.permission === "denied";
-  const deniedMsg = isAppleMobile() ? "Notifiche bloccate: abilitale da Impostazioni → Notifiche → CombiBet"
-                                    : "Notifiche bloccate dal browser: abilita i permessi dal lucchetto";
-  box.innerHTML = `<span>${active ? "🔔 Notifiche dispositivo attive per gol, commenti e reazioni" : denied ? deniedMsg :"Ricevi avvisi su telefono o PC anche quando non guardi il feed"}</span>
-    ${denied ? "" : `<button type="button" class="btn sm ${active ? "ghost" : "primary"}" id="notifPushToggle">${active ? "Disattiva" : "Attiva avvisi"}</button>`}`;
-  if ($("notifPushToggle")) $("notifPushToggle").onclick = toggleDeviceNotify;
+  if (!ME) { show("🔔 Accedi per ricevere gli avvisi su gol, vincite, commenti e reazioni anche ad app chiusa", "Accedi"); return; }
+  if (PUSH_ON) {
+    show(`🔔 Avvisi attivi su questo ${IS_NATIVE_APP ? "telefono" : "dispositivo"}: gol, vincite, commenti e reazioni`,
+         IS_NATIVE_APP ? "Riattiva" : "Disattiva", "ghost");
+    return;
+  }
+  if (!IS_NATIVE_APP && Notification.permission === "denied") {
+    show(isAppleMobile() ? "Notifiche bloccate: abilitale da Impostazioni → Notifiche → CombiBet"
+                         : "Notifiche bloccate: consentile per questo sito dalle impostazioni del browser (icona accanto all'indirizzo), poi riprova", "Riprova");
+    return;
+  }
+  show(IS_NATIVE_APP ? "🔔 Ricevi gli avvisi anche ad app chiusa: si attivano con un tocco tramite Chrome"
+                     : "🔔 Ricevi gli avvisi anche ad app chiusa: gol, vincite, commenti e reazioni", "Attiva avvisi");
 }
 
 /* Voce fissa nelle notifiche per chi usa CombiBet dal browser del telefono: "scarica l'app".
@@ -4145,7 +4296,7 @@ function hideOpenAppBar() {
 }
 function renderOpenAppBar(autoOpen = false) {
   const bar = $("openAppBar");
-  if (!bar || runningInApp() || LANDED_FROM_LOGIN) return;
+  if (!bar || runningInApp() || LANDED_FROM_LOGIN || PUSH_LINK_CODE) return;
   try { if (sessionStorage.getItem(OPENAPP_HIDE_KEY)) return; } catch (e) {}
   let got = false;
   try { got = !!localStorage.getItem(APP_GOT_KEY); } catch (e) {}
@@ -4259,6 +4410,7 @@ async function markAllNotifsRead() {
 async function handleNotifClick(n) {
   if (!n) return;
   await markOneNotifRead(n);
+  if (n.kind === "system") { renderNotifBadge(); return; }  // avviso dalla dashboard: basta leggerlo
   const modalOpen = $("notifModal") && !$("notifModal").hidden;
   if (n.kind === "goal") {
     if (modalOpen) swapOverlay(closeNotifModal, () => openMatchModal(n.eventId, n.espnId, null, "live"));
@@ -4297,13 +4449,17 @@ async function loadNotifications() {
     for (const n of all) NOTIF_TOASTED.add(n.id);
     notifBooted = true;
   } else {
+    let money = false;
     for (const n of all) {
       if (!n.unread || NOTIF_TOASTED.has(n.id)) continue;
       NOTIF_TOASTED.add(n.id);
+      if (n.kind === "won" || n.kind === "lost") money = true;
       showToast(n);
       const txt = notifPlainText(n);
       sendBrowserNotif(txt.title, txt.body, n.id);
     }
+    // schedina vinta o persa: saldo aggiornato subito
+    if (money) loadMe().then(() => { renderSlipBox(); loadLeaderboard(); });
   }
   renderNotifBadge();
   if ($("notifModal") && !$("notifModal").hidden) renderNotifModal();
@@ -4559,6 +4715,14 @@ function handleDeepLink() {
   const params = new URLSearchParams(location.search);
   const botId = params.get("bot");
   const userId = params.get("user");
+  if (params.get("notif")) {
+    // arrivi da un avviso: si apre il pannello delle notifiche
+    const u = new URL(location.href); u.searchParams.delete("notif");
+    history.replaceState(history.state, "", u.pathname + u.search + u.hash);
+    if (ME) loadNotifications();
+    openNotifModal();
+    return;
+  }
   if (botId && S?.bots?.some(b => b.id === botId)) {
     openDrawer(botId);
   } else if (userId && /^[0-9a-f-]{36}$/i.test(userId)) {
@@ -4814,6 +4978,7 @@ async function refresh(full) {
       renderHot();
       await Promise.all([loadMe(), loadLeaderboard(), loadReactions(), loadConsensus(), loadSocial()]);
       indexTeamLogos();
+      if (S && !storyState) renderAgents(S);
       await loadFeed();
       if (ME) loadNotifications();
       fetchLiveScoreboard(false);
@@ -4841,3 +5006,140 @@ refresh(true).then(() => {
   setInterval(() => refresh(STATIC || ++n % 4 === 0), STATIC ? 60000 : 2000);
   setInterval(() => { if (document.visibilityState === "visible") { fetchLiveScoreboard(false); if (ME) loadNotifications(); } }, 30000);
 });
+
+/* ------------------------------------------------------------------ statistiche per la dashboard admin
+   Una sessione per apertura dell'app (nuova dopo 30 minuti di pausa): dispositivo, sistema, browser,
+   provenienza (referrer/utm al primo arrivo), paese e citta' (dal Worker Cloudflare), schermate viste.
+   Si salva con la funzione Supabase track_session. */
+(function adminStats() {
+  const GEO_URL = "https://combibet-sveglia.andreaviola1111.workers.dev/geo";
+  const ls = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } };
+  const ss = (k, v) => { try { if (v === undefined) return sessionStorage.getItem(k); sessionStorage.setItem(k, v); } catch (e) { return null; } };
+  const rid = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
+  let vid = ls("cb_vid"); if (!vid) { vid = rid(); ls("cb_vid", vid); }
+  const now = Date.now();
+  let sid = ss("cb_sid");
+  if (!sid || now - Number(ss("cb_sid_t") || 0) > 30 * 60000) { sid = rid(); ss("cb_sid", sid); }
+  ss("cb_sid_t", String(now));
+
+  const qs = new URLSearchParams(location.search);
+  const refHost = (() => { try { const h = new URL(document.referrer).hostname; return h && h !== location.hostname ? h : ""; } catch (e) { return ""; } })();
+  if (!ls("cb_ft")) {
+    ls("cb_ft", JSON.stringify({
+      referrer: refHost ? document.referrer.slice(0, 300) : "", ref_host: refHost,
+      utm_source: qs.get("utm_source") || qs.get("ref") || "", utm_medium: qs.get("utm_medium") || "",
+      utm_campaign: qs.get("utm_campaign") || "", landing: location.pathname + location.search.slice(0, 120),
+      first_at: new Date().toISOString(),
+    }));
+  }
+  let firstTouch = {}; try { firstTouch = JSON.parse(ls("cb_ft") || "{}") || {}; } catch (e) {}
+
+  const ua = navigator.userAgent || "";
+  const m = (re, i = 1) => { const r = re.exec(ua); return r ? r[i] : ""; };
+  const isIpad = /iPad/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const os = /Android/.test(ua) ? "Android" : /iPhone|iPod/.test(ua) || isIpad ? "iOS" : /CrOS/.test(ua) ? "ChromeOS"
+    : /Windows/.test(ua) ? "Windows" : /Mac OS X|Macintosh/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "Altro";
+  const osVer = os === "Android" ? m(/Android ([\d.]+)/) : os === "iOS" ? m(/OS (\d+[_\d]*)/).replace(/_/g, ".")
+    : os === "Windows" ? m(/Windows NT ([\d.]+)/) : os === "macOS" ? m(/Mac OS X ([\d_]+)/).replace(/_/g, ".") : "";
+  const browser = /CombiBetApp\//.test(ua) ? "App CombiBet" : /EdgA?\//.test(ua) ? "Edge" : /SamsungBrowser/.test(ua) ? "Samsung Internet"
+    : /OPR\/|Opera/.test(ua) ? "Opera" : /FxiOS|Firefox\//.test(ua) ? "Firefox" : /CriOS|Chrome\//.test(ua) ? (/; wv\)/.test(ua) ? "WebView" : "Chrome")
+    : /Safari\//.test(ua) ? "Safari" : "Altro";
+  const browserVer = m(/(?:EdgA?|SamsungBrowser|OPR|Firefox|FxiOS|CriOS|Chrome|Version)\/(\d+)/);
+  const device = isIpad || /Tablet/.test(ua) || (/Android/.test(ua) && !/Mobile/.test(ua)) ? "tablet"
+    : /Mobi|iPhone|Android/.test(ua) ? "mobile" : "desktop";
+  let model = os === "Android" ? m(/Android [\d.]+; (?:[a-z]{2}-[a-z]{2}; )?([^;)]+?)(?: Build|\))/i) : os === "iOS" ? (isIpad ? "iPad" : "iPhone") : "";
+  if (model === "K") model = "";  // Chrome recente nasconde il modello nello user agent
+  const standalone = IS_NATIVE_APP || navigator.standalone === true || !!window.matchMedia?.("(display-mode: standalone)").matches;
+  const platform = IS_NATIVE_APP ? (os === "Android" ? "app-android" : os === "Windows" ? "app-windows" : "app")
+    : standalone ? "pwa" : "web";
+  const base = {
+    sid, vid, platform, os, os_ver: osVer, browser, browser_ver: browserVer, device, model,
+    screen: `${screen.width || 0}x${screen.height || 0}`, lang: navigator.language || "",
+    tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "", standalone,
+    app_ver: m(/CombiBetApp\/([\d.]+)/) || "web",
+    referrer: refHost ? document.referrer.slice(0, 300) : "", ref_host: refHost,
+    utm_source: qs.get("utm_source") || qs.get("ref") || "", utm_medium: qs.get("utm_medium") || "",
+    utm_campaign: qs.get("utm_campaign") || "", landing: location.pathname + location.search.slice(0, 120),
+  };
+
+  const hi = navigator.userAgentData?.getHighEntropyValues
+    ? navigator.userAgentData.getHighEntropyValues(["model", "platformVersion"]).then(v => {
+        if (v.model) base.model = v.model;
+        if (os === "Windows" && v.platformVersion) base.os_ver = parseInt(v.platformVersion, 10) >= 13 ? "11" : "10";
+      }).catch(() => {})
+    : Promise.resolve();
+  let geo = null; try { geo = JSON.parse(ss("cb_geo") || "null"); } catch (e) {}
+  const geoP = geo ? Promise.resolve() : fetch(GEO_URL, { cache: "no-store" }).then(r => r.ok ? r.json() : null)
+    .then(g => { if (g) { geo = g; ss("cb_geo", JSON.stringify(g)); } }).catch(() => {});
+  const ready = Promise.all([hi, geoP]);
+
+  let last = 0;
+  async function send(tab) {
+    await ready;
+    const body = { ...base, tab: tab || "", first_touch: firstTouch,
+      country: geo?.country || "", region: geo?.region || "", city: geo?.city || "", isp: geo?.isp || "" };
+    const post = token => fetch(`${SB_URL}/rest/v1/rpc/track_session`, {
+      method: "POST", keepalive: true,
+      headers: { ...sbHeaders(token), "Content-Type": "application/json" },
+      body: JSON.stringify({ p: body }),
+    });
+    try {
+      let r = await post(AUTH?.access_token);
+      if (r.status === 401 && AUTH?.access_token) r = await post(null);
+      last = Date.now(); ss("cb_sid_t", String(last));
+      if (r.ok) {
+        const d = await r.json().catch(() => null);
+        if (d && d.banned && !window.__cbBannedShown) {
+          window.__cbBannedShown = true;
+          showSiteBanner("⛔ Il tuo account è sospeso: non puoi giocare né commentare. Scrivici se pensi sia un errore.", "danger", null);
+        }
+      }
+    } catch (e) {}
+  }
+  window.cbTrack = send;
+  if (typeof switchView === "function") {
+    const orig = switchView;
+    switchView = function (v, opts) { const r = orig.call(this, v, opts); send(v); return r; };
+  }
+  setTimeout(() => send(typeof activeView !== "undefined" ? activeView : "dash"), 1500);
+  // battito ogni 2 minuti con l'app aperta: misura la durata della sessione
+  setInterval(() => { if (document.visibilityState === "visible" && Date.now() - last > 110000) send(""); }, 30000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && last && Date.now() - last > 30 * 60000) { sid = rid(); ss("cb_sid", sid); base.sid = sid; send(""); }
+  });
+})();
+
+/* ------------------------------------------------------------------ annuncio e manutenzione (dalla dashboard admin) */
+function showSiteBanner(text, level, dismissKey) {
+  let el = document.getElementById("siteBanner");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "siteBanner";
+    el.setAttribute("role", "status");
+    const top = document.querySelector("header.top");
+    (top && top.parentNode ? top.parentNode : document.body).insertBefore(el, top || document.body.firstChild);
+  }
+  const bg = { info: "var(--pend-bg)", warn: "#FEF3C7", danger: "#FEE2E2", ok: "#DCFCE7" }[level] || "var(--pend-bg)";
+  const fg = { warn: "#78350F", danger: "#7F1D1D", ok: "#14532D" }[level] || "var(--ink)";
+  el.style.cssText = `display:flex;gap:10px;align-items:center;padding:9px 14px;background:${bg};color:${fg};border-bottom:1px solid var(--line);font-size:13.5px;line-height:1.4`;
+  el.innerHTML = `<span style="flex:1;min-width:0">${esc(text)}</span>` + (dismissKey ? `<button type="button" aria-label="Chiudi" style="border:0;background:transparent;color:inherit;font-size:18px;cursor:pointer;width:30px;height:30px">×</button>` : "");
+  const x = el.querySelector("button");
+  if (x) x.onclick = () => { try { localStorage.setItem("cb_banner_x", dismissKey); } catch (e) {} el.remove(); };
+}
+(async function loadSiteSettings() {
+  try {
+    const r = await fetch(`${SB_URL}/rest/v1/app_settings?select=key,value&key=in.(announcement,maintenance)`, { headers: sbHeaders(), cache: "no-store" });
+    if (!r.ok) return;
+    const cfg = Object.fromEntries((await r.json()).map(x => [x.key, x.value]));
+    if (cfg.maintenance === true) {
+      showSiteBanner("🛠️ CombiBet è in manutenzione: per qualche minuto non si possono giocare schedine né commentare.", "warn", null);
+      return;
+    }
+    const a = cfg.announcement || {};
+    const text = String(a.text || "").trim();
+    if (!text) return;
+    const key = String(text.length) + ":" + text.slice(0, 40);
+    let closed = null; try { closed = localStorage.getItem("cb_banner_x"); } catch (e) {}
+    if (closed !== key) showSiteBanner(text, a.level || "info", key);
+  } catch (e) {}
+})();

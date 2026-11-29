@@ -37,6 +37,8 @@ const FINAL = new Set(["STATUS_FULL_TIME", "STATUS_FINAL"]);
 const EXTRA = new Set(["STATUS_FINAL_AET", "STATUS_FINAL_PEN", "STATUS_END_OF_EXTRATIME"]);
 const DEAD = new Set(["STATUS_POSTPONED", "STATUS_CANCELED", "STATUS_ABANDONED", "STATUS_FORFEIT", "STATUS_SUSPENDED"]);
 const ESPN = "https://site.api.espn.com/apis/site/v2/sports/soccer/all";
+// Stessa identificazione che usa il motore Python di CombiBet (schedine/providers/espn.py)
+const ESPN_HEADERS = { "User-Agent": "Mozilla/5.0 CombiBet/2.0", "Accept": "application/json" };
 
 type Score = { h: number; a: number; hth: number | null; hta: number | null };
 
@@ -172,7 +174,7 @@ async function liveGoals(admin: any): Promise<number> {
   for (const day of days) {
     let data: any = null;
     try {
-      const r = await fetch(`${ESPN}/scoreboard?dates=${day}&limit=1000`);
+      const r = await fetch(`${ESPN}/scoreboard?dates=${day}&limit=1000`, { headers: ESPN_HEADERS });
       if (r.ok) data = await r.json();
     } catch { continue; }
     for (const ev of data?.events || []) {
@@ -255,7 +257,7 @@ Deno.serve(async (req: Request) => {
     const espnId = eventId.replace(/^espn-/, "");
     let parsed: { dead?: boolean; score?: Score | null } | null = null;
     try {
-      const r = await fetch(`${ESPN}/summary?event=${encodeURIComponent(espnId)}`);
+      const r = await fetch(`${ESPN}/summary?event=${encodeURIComponent(espnId)}`, { headers: ESPN_HEADERS });
       if (r.ok) {
         const d = await r.json();
         parsed = parseEspnSummary(d);

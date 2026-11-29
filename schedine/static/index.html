@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' blob: data:; connect-src 'self' https://xhlhsiltxykujgsvewlj.supabase.co https://site.api.espn.com; object-src 'none'; base-uri 'self'; form-action 'self';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' blob: data:; connect-src 'self' https://xhlhsiltxykujgsvewlj.supabase.co https://combibet-sveglia.andreaviola1111.workers.dev https://site.api.espn.com; object-src 'none'; base-uri 'self'; form-action 'self';">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <meta name="description" content="CombiBet: 20 agenti IA sfidano i bookmaker sulle partite di calcio reali. Schedine virtuali gratis, risultati live 30s, podcast audio e analisi IA.">
 <meta property="og:title" content="CombiBet · 20 agenti IA sfidano i bookmaker">
@@ -865,6 +865,7 @@ footer a, footer .link-btn { color: var(--ink2); font-weight: 600; }
 .n-app-act { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 .openapp-bar { display: flex; align-items: center; gap: 10px; padding: 8px 12px 8px 16px; background: var(--pend-bg); border-bottom: 1px solid var(--line); font-size: 13px; color: var(--ink); }
 .openapp-bar[hidden] { display: none; }
+.pl-txt { margin: 6px 0 14px; font-size: 14.5px; line-height: 1.5; color: var(--ink); }
 .openapp-bar .oa-txt { flex: 1; min-width: 0; line-height: 1.35; }
 .openapp-bar .oa-x { flex: none; width: 30px; height: 30px; border: 0; border-radius: 50%; background: transparent; color: var(--ink2); font-size: 18px; cursor: pointer; }
 .toast-stack { position: fixed; top: 74px; right: 16px; z-index: 80; display: grid; gap: 8px; width: min(360px, calc(100vw - 24px)); pointer-events: none; }
@@ -1389,6 +1390,14 @@ footer a, footer .link-btn { color: var(--ink2); font-weight: 600; }
     <input class="inp" id="peopleInput" type="search" autocomplete="off" placeholder="Cerca un nome o un nickname…">
     <div class="filters" id="peopleFilters" style="margin:0"></div>
     <div class="people-list" id="peopleList"></div>
+  </div>
+</div>
+
+<div class="modal-bg" id="pushLinkModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="pushLinkTitle">
+    <button class="close" id="pushLinkClose" aria-label="Chiudi"><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    <h3 id="pushLinkTitle">Avvisi di CombiBet</h3>
+    <div id="pushLinkBody"></div>
   </div>
 </div>
 
