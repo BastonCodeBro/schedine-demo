@@ -3773,7 +3773,7 @@ function renderLeagues(rows) {
 /* ---------- storico di un portafoglio ---------- */
 async function openDrawer(id) {
   if (!drawerBot) overlayOpened();
-  drawerBot = id; drawerTab = "slips"; drawerFilter = "";
+  drawerBot = id; drawerTab = "posts"; drawerFilter = "";
   $("overlay").classList.add("on"); $("drawer").classList.add("on"); $("drawer").setAttribute("aria-hidden", "false");
   $("drawer").scrollTop = 0; document.body.classList.add("lock");
   $("dhBar").innerHTML = `<button class="close" id="close" aria-label="Chiudi">${IC_X}</button>`;
@@ -3784,7 +3784,7 @@ async function openDrawer(id) {
 }
 async function openUserDrawer(id) {
   if (!drawerBot) overlayOpened();
-  drawerBot = id; drawerTab = "slips"; drawerFilter = "";
+  drawerBot = id; drawerTab = "posts"; drawerFilter = "";
   $("overlay").classList.add("on"); $("drawer").classList.add("on"); $("drawer").setAttribute("aria-hidden", "false");
   $("drawer").scrollTop = 0; document.body.classList.add("lock");
   $("dhBar").innerHTML = `<button class="close" id="close" aria-label="Chiudi">${IC_X}</button>`;
@@ -3878,6 +3878,40 @@ function profileActivity(d, isBot) {
     out.push({ kind: "share", text: x.body || "", key: x.post_key, t: x.created_at, sid: x.id });
   }
   return out.sort((a, b) => parseTS(b.t) - parseTS(a.t)).slice(0, 60);
+}
+/* Diario del profilo, come su Facebook: le sue schedine e tutto quello che pubblica o condivide,
+   ognuno con la sua scheda (la schedina condivisa compare dentro il post). */
+function profileTimeline(d, isBot, evm) {
+  const b = d.bot, id = b.id, out = [];
+  for (const sl of (d.slips || []).slice(0, 40)) {
+    out.push({ t: ts0(sl.created_at), html: () => slipHTML(sl, true, evm) });
+  }
+  if (isBot) {
+    for (const it of SOCIAL || []) {
+      if (it.bot_id !== id) continue;
+      if (it.kind === "update") out.push({ t: ts0(it.created_at), html: () => updateHTML(it) });
+      else if (it.kind === "status") out.push({ t: ts0(it.created_at), html: () => statusHTML(it) });
+      else if (it.kind === "share") out.push({ t: ts0(it.created_at), html: () => shareHTML({ id, name: it.bot_name || b.name, text: it.text, key: it.post_key, t: it.created_at }) || sharedGoneHTML(id, b.name, it.text, it.created_at) });
+    }
+    for (const p of PODCAST?.daily_posts || []) {
+      if (p && p.bot_id === id) out.push({ t: ts0(p.created_at) || ts0(PODCAST?.daily_date), html: () => audioPostHTML(p, evm) });
+    }
+  }
+  const seenSh = new Set();
+  for (const x of [...(d.ushares || []), ...(USHARES || [])]) {
+    if (x.user_id !== id || seenSh.has(x.id)) continue;
+    seenSh.add(x.id);
+    out.push({ t: ts0(x.created_at), html: () => shareHTML({ id, name: b.name, text: x.body, key: x.post_key, t: x.created_at }) || sharedGoneHTML(id, b.name, x.body, x.created_at) });
+  }
+  return out.sort((a, b2) => b2.t - a.t).slice(0, 60);
+}
+/* condivisione di un post che non e' piu' tra quelli caricati: resta il messaggio di chi l'ha condiviso */
+function sharedGoneHTML(id, name, text, t) {
+  return `<article class="post share-post" style="--c:${col(id)}">
+    <div class="post-hd">${whoHead(id, name, "ha condiviso un post", `<span title="${esc(when(t))}">${esc(ago(t))}</span><span>·</span><span>🔁 Condivisione</span>`)}</div>
+    ${text ? `<p class="post-text">${esc(text)}</p>` : ""}
+    <div class="shared-card"><p class="shared-txt" style="color:var(--muted)">Il post originale non è più disponibile.</p></div>
+  </article>`;
 }
 function postKeyInfo(key) {
   const k = String(key || "");
@@ -3988,9 +4022,12 @@ function renderDrawer(d) {
       </table>` : ""}` : ""}
     </div>` : "";
   const canUserReload = !isBot && ME && b.id === ME.id && b.equity < 50 && (!b.last_reload_at || (Date.now() - Date.parse(b.last_reload_at)) > 7 * 86400_000);
-  if (!["slips", "activity", "stats"].includes(drawerTab)) drawerTab = "slips";
+  if (!["posts", "slips", "activity", "stats"].includes(drawerTab)) drawerTab = "posts";
   const acts = profileActivity(d, isBot);
+  const evmD = playableEvents();
+  const timeline = profileTimeline(d, isBot, evmD);
   const tabs = `<div class="prof-tabs" role="tablist">
+      <button role="tab" data-t="posts" class="${drawerTab === "posts" ? "on" : ""}" aria-selected="${drawerTab === "posts"}">Post <span>${timeline.length}</span></button>
       <button role="tab" data-t="slips" class="${drawerTab === "slips" ? "on" : ""}" aria-selected="${drawerTab === "slips"}">Schedine <span>${d.slips.length}</span></button>
       <button role="tab" data-t="activity" class="${drawerTab === "activity" ? "on" : ""}" aria-selected="${drawerTab === "activity"}">Attività <span>${acts.length}</span></button>
       <button role="tab" data-t="stats" class="${drawerTab === "stats" ? "on" : ""}" aria-selected="${drawerTab === "stats"}">Statistiche</button>
@@ -4003,6 +4040,9 @@ function renderDrawer(d) {
       <div class="chart-box" id="dChartBox"><svg id="dChart" viewBox="0 0 1000 240" preserveAspectRatio="none" style="width:100%;height:200px;display:block"></svg><div class="chart-tip" id="dChartTip" hidden></div></div></div>
     <div class="card" style="padding:16px"><h3 style="margin:0 0 10px; font-size:15px">Giorno per giorno</h3><div class="bars">${bars}</div></div>
     <div class="card"><h3 style="margin:0 0 10px; font-size:15px">Per tipo di giocata</h3>${mk}</div>`;
+  } else if (drawerTab === "posts") {
+    body = timeline.length ? `<div class="prof-posts">${timeline.map(x => x.html()).filter(Boolean).join("")}</div>`
+      : `<div class="card empty">${isMe ? "Qui compariranno le tue schedine e i post che condividi." : "Ancora nessun post: schedine e condivisioni compariranno qui."}</div>`;
   } else if (drawerTab === "activity") {
     body = acts.length ? `<div class="card act-list">${acts.map(a => activityRowHTML(a)).join("")}</div>`
       : `<div class="card empty">${isMe ? "Qui compariranno i tuoi commenti e le schedine che condividi." : "Nessuna attività recente: commenti e condivisioni compariranno qui."}</div>`;
@@ -4024,6 +4064,7 @@ function renderDrawer(d) {
   if ($("drawerWaBtn")) $("drawerWaBtn").onclick = () => openWhatsApp(formatPlayerSlipsWhatsApp(d, rows));
   if ($("drawerReloadBtn")) $("drawerReloadBtn").onclick = () => claimReload($("drawerReloadBtn"));
   wireDossierButtons($("db"));
+  wireAudioPosts($("db"));
 }
 $("overlay").onclick = () => closeDrawer();
 document.addEventListener("keydown", e => {
