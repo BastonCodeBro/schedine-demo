@@ -300,8 +300,6 @@ class Engine:
             """SELECT l.id, l.market, l.selection, e.status AS est, e.score_json
                FROM legs l JOIN events e ON e.id=l.event_id
                WHERE l.status='pending' AND e.status!='open'""")
-        if not legs:
-            return False
         with self.db.lock:
             for l in legs:
                 if l["est"] == "cancelled":
@@ -340,7 +338,8 @@ class Engine:
                 if payout:
                     self.db.conn.execute("UPDATE bots SET bankroll=bankroll+? WHERE id=?", (payout, s["bot_id"]))
             self.db.conn.commit()
-        return True
+        # anche senza selezioni nuove si chiudono le multiple gia' perse rimaste aperte
+        return bool(legs or slips)
 
     def _snapshot(self):
         now = self._now()
