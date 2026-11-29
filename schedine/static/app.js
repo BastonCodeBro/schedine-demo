@@ -625,6 +625,93 @@ function evalLiveLeg(market, sel, h, a) {
   return null;
 }
 
+/* ---------- Crediti in tempo reale degli agenti ----------
+   Il motore referta le schedine degli agenti a ogni giro nel cloud (ogni 15 minuti). Nel frattempo l'app
+   le referta da sola con il risultato finale ESPN (90 minuti, stessa regola del motore): il saldo in
+   classifica cambia appena finisce la partita, poi il giro successivo lo conferma. */
+const FINAL_90 = new Set(["STATUS_FULL_TIME", "STATUS_FINAL"]);
+let SLIPS_GEN = "";  // giro del motore a cui appartengono le schedine in memoria (ALLSLIPS)
+function liveLegStatus(l) {
+  if (l.status && l.status !== "pending") return l.status;
+  const m = LIVE_BY_ID[l.event_id];
+  if (!m || m.state !== "post" || !FINAL_90.has(m.statusName) || m.h == null || m.a == null) return "pending";
+  const mk = String(l.market || ""), sel = String(l.selection || "");
+  if (mk === "DNB" && m.h === m.a) return "void";
+  const ah = mk.match(/^AH([+-]\d+(?:\.\d+)?)$/);
+  if (ah && m.h + Number(ah[1]) === m.a) return "void";
+  const r = evalLiveLeg(mk, sel, m.h, m.a);
+  return r === true ? "won" : r === false ? "lost" : "pending";
+}
+function sysColumns(n, ks, bankers = 0) {
+  const fixed = [...Array(bankers).keys()], out = [];
+  const rec = (start, k, acc) => {
+    if (!k) { out.push([...fixed, ...acc]); return; }
+    for (let i = start; i <= n - k; i++) rec(i + 1, k - 1, [...acc, i]);
+  };
+  for (const k of ks || []) if (k >= 1 && k <= n - bankers) rec(bankers, k, []);
+  return out;
+}
+/** Esito provvisorio di una schedina in corso (null = non ancora decisa). Stesse regole di systems.settle_slip. */
+function liveSlipOutcome(s) {
+  const legs = (s.legs || []).slice().sort((a, b) => (a.id || 0) - (b.id || 0));
+  if (!legs.length) return null;
+  const st = legs.map(l => ({ o: Number(l.odds) || 1, s: liveLegStatus(l) }));
+  const stake = Number(s.stake || 0);
+  const r2 = v => Math.round(v * 100) / 100;
+  const sys = s.system && Array.isArray(s.system.ks) ? s.system : null;
+  if (!sys) {
+    if (st.some(x => x.s === "lost")) return { status: "lost", payout: 0 };
+    if (st.some(x => x.s === "pending")) return null;
+    if (st.every(x => x.s === "void")) return { status: "void", payout: stake };
+    return { status: "won", payout: r2(st.reduce((m, x) => x.s === "won" ? m * x.o : m, stake)) };
+  }
+  if (st.some(x => x.s === "pending")) return null;
+  const cols = sysColumns(st.length, sys.ks, Number(sys.bankers || 0));
+  if (!cols.length) return null;
+  if (st.every(x => x.s === "void")) return { status: "void", payout: stake };
+  const unit = stake / cols.length;
+  let tot = 0, wonC = 0, voidC = 0;
+  for (const c of cols) {
+    const ss = c.map(i => st[i]);
+    if (ss.some(x => x.s === "lost")) continue;
+    if (ss.every(x => x.s === "void")) { tot += unit; voidC++; continue; }
+    tot += ss.reduce((m, x) => x.s === "won" ? m * x.o : m, unit);
+    wonC++;
+  }
+  const payout = r2(tot);
+  return { status: (!wonC && voidC === cols.length) ? "void" : payout <= 0 ? "lost" : "won", payout };
+}
+/** Variazioni live per agente: { bot_id: { d, won, lost, voided, staked, returned, n, inPlay } } */
+function botLiveAdj() {
+  const out = {};
+  const sameRun = S && SLIPS_GEN && SLIPS_GEN === (S.updated_at || "");
+  for (const s of (ALLSLIPS || [])) {
+    if (s.status !== "pending") continue;
+    const g = (out[s.bot_id] ||= { d: 0, won: 0, lost: 0, voided: 0, staked: 0, returned: 0, n: 0, inPlay: 0 });
+    if ((s.legs || []).some(l => l.status === "pending" && LIVE_BY_ID[l.event_id]?.state === "in")) g.inPlay++;
+    if (!sameRun) continue;
+    const o = liveSlipOutcome(s);
+    if (!o) continue;
+    const stake = Number(s.stake || 0);
+    g.n++; g.d += o.payout - stake;
+    if (o.status === "won") g.won++; else if (o.status === "lost") g.lost++; else g.voided++;
+    if (o.status !== "void") { g.staked += stake; g.returned += o.payout; }
+  }
+  return out;
+}
+/** Agente con il saldo aggiornato al risultato live (se una sua schedina e' gia' decisa). */
+function liveBot(b, adj = botLiveAdj()) {
+  const a = adj[b.id];
+  if (!a) return b;
+  if (!a.n) return { ...b, live_in_play: a.inPlay };
+  const staked = Number(b.staked || 0) + a.staked, returned = Number(b.returned || 0) + a.returned;
+  const profit = Math.round((returned - staked) * 100) / 100;
+  return { ...b, equity: Math.round((Number(b.equity) + a.d) * 100) / 100, profit, staked, returned,
+           roi: staked ? Math.round(10000 * profit / staked) / 100 : 0,
+           won: (b.won || 0) + a.won, lost: (b.lost || 0) + a.lost, pending: Math.max(0, (b.pending || 0) - a.n),
+           live_delta: Math.round(a.d * 100) / 100, live_n: a.n, live_in_play: a.inPlay };
+}
+
 /* ---------- Supabase Auth & API ---------- */
 const sbHeaders = token => token ? { "apikey": SB_KEY, "Authorization": "Bearer " + token } : { "apikey": SB_KEY };
 function saveAuth(a) { AUTH = a; localStorage.setItem("schedine_auth", JSON.stringify(a)); }
@@ -674,7 +761,7 @@ async function loadLeaderboard() {
   try {
     const r = await fetch(`${SB_URL}/rest/v1/leaderboard_users?select=*&order=equity.desc`,
                           { headers: sbHeaders(), cache: "no-store" });
-    if (r.ok) { USERS = await r.json(); for (const u of USERS) USER_AV.set(u.id, u.avatar || ""); }
+    if (r.ok) { USERS = await r.json(); for (const u of USERS) USER_AV.set(u.id, u.avatar || ""); CREDITS_AT = Date.now(); }
   } catch (e) {}
   if (lbPeriod !== "all") await loadPeriodLeaderboard(Number(lbPeriod));
   renderLeaderboard();
@@ -1338,7 +1425,8 @@ function storySummary(id) {
 }
 /* Agenti + persone che hanno giocato di recente (le persone compaiono solo se hanno storie). */
 function storyPeople() {
-  const out = (S?.bots || []).map(b => ({ b, user: false }));
+  const adj = botLiveAdj();
+  const out = (S?.bots || []).map(b => ({ b: liveBot(b, adj), user: false }));
   const ids = new Set(out.map(x => x.b.id));
   for (const sl of USER_SLIPS || []) {
     if (ids.has(sl.bot_id)) continue;
@@ -1554,7 +1642,8 @@ function renderFeedTabs() {
 }
 
 function renderChart(h) {
-  const bots = S ? S.bots : [];
+  const adj = botLiveAdj();
+  const bots = S ? S.bots.map(b => liveBot(b, adj)) : [];
   drawChart($("chart"), $("chartBox"), $("chartTip"),
             bots.map(b => ({ id: b.id, name: b.name, c: col(b.id), pts: h[b.id] || [] })),
             { start: bots[0]?.start_bankroll, focus: chartFocus });
@@ -1636,25 +1725,78 @@ function lbRows(periodDays = null) {
     const users = (PERIOD_LB || []).map(u => ({
       kind: "user", id: u.id, name: u.username, nick: "Giocatore", bio: u.bio || "", c: safeColor(u.color), start: 1000,
       equity: 1000 + Number(u.profit || 0), profit: Number(u.profit || 0), roi: Number(u.roi || 0),
-      won: u.won || 0, lost: u.lost || 0, pending: 0, n: u.n || 0, reloads: u.reloads_count || 0,
+      won: u.won || 0, lost: u.lost || 0, pending: 0, n: u.n || 0, reloads: u.reloads_count || 0, avatar: USER_AV.get(u.id) || "",
     }));
     return [...bots, ...users].filter(r => r.n > 0).sort((a, b) => (b.profit - a.profit) || (b.roi - a.roi) || (b.n - a.n));
   }
-  const bots = (S?.bots || []).map(b => ({
-    kind: "bot", id: b.id, name: b.name, nick: b.nick || "Agente IA", bio: AGENT_BIO[b.id] || "", c: col(b.id), start: b.start_bankroll,
-    equity: b.equity, profit: b.profit, roi: b.roi, won: b.won, lost: b.lost, pending: b.pending, n: b.n, reloads: 0,
-  }));
+  const adj = botLiveAdj();
+  const bots = (S?.bots || []).map(b0 => {
+    const b = liveBot(b0, adj);
+    return {
+      kind: "bot", id: b.id, name: b.name, nick: b.nick || "Agente IA", bio: AGENT_BIO[b.id] || "", c: col(b.id), start: b.start_bankroll,
+      equity: Number(b.equity || 0), profit: Number(b.profit || 0), roi: Number(b.roi || 0), won: b.won || 0, lost: b.lost || 0,
+      pending: b.pending || 0, n: b.n || 0, reloads: 0, liveDelta: b.live_delta || 0, liveN: b.live_n || 0, inPlay: b.live_in_play || 0,
+    };
+  });
   const users = (USERS || []).map(u => ({
     kind: "user", id: u.id, name: u.username, nick: "Giocatore", bio: u.bio || "", c: safeColor(u.color), start: u.start_bankroll || 1000,
-    equity: u.equity, profit: u.profit, roi: u.roi, won: u.won, lost: u.lost, pending: u.pending, n: u.n, reloads: u.reloads_count || 0,
-    avatar: u.avatar || "",
+    equity: Number(u.equity || 0), profit: Number(u.profit || 0), roi: Number(u.roi || 0), won: u.won || 0, lost: u.lost || 0,
+    pending: u.pending || 0, n: u.n || 0, reloads: u.reloads_count || 0, avatar: u.avatar || "",
   }));
   return [...bots, ...users].sort((a, b) => (b.equity - a.equity) || (b.profit - a.profit) || (b.n - a.n));
 }
 function openPlayer(kind, id) { kind === "bot" ? openDrawer(id) : openUserDrawer(id); }
+
+/* ---------- Classifica ---------- */
+let lbSort = "equity";
+const LB_PREV = new Map(), LB_MOVE = new Map(), LB_FLASH = new Map();
+let CREDITS_AT = 0, creditsBusy = false;
+const lbKey = r => `${r.kind}:${r.id}`;
+const winRate = r => (r.won + r.lost) ? r.won / (r.won + r.lost) : 0;
+const eurN = v => eur(Math.abs(v)).replace("€ ", "") + " €";
+/** Tiene traccia di chi sale/scende e di chi ha cambiato saldo dall'ultimo aggiornamento. */
+function trackLbChanges(all) {
+  const now = Date.now();
+  // finche' i dati arrivano (agenti, poi persone) l'elenco cambia forma: niente frecce ne' lampeggi finti
+  const sameSet = !!S && CREDITS_AT > 0 && LB_PREV.size === all.length && all.every(r => LB_PREV.has(lbKey(r)));
+  if (!sameSet) LB_PREV.clear();
+  all.forEach((r, i) => {
+    const k = lbKey(r), prev = sameSet ? LB_PREV.get(k) : null;
+    // freccia solo per chi ha cambiato saldo (non per chi scala di un posto perche' superato da altri)
+    if (prev && Math.abs(prev.eq - r.equity) >= 0.01) {
+      if (prev.rank !== i + 1) LB_MOVE.set(k, { d: prev.rank - (i + 1), until: now + 10 * 60000 });
+      LB_FLASH.set(k, { dir: r.equity > prev.eq ? "up" : "down", diff: r.equity - prev.eq, until: now + 8000 });
+    }
+    LB_PREV.set(k, { rank: i + 1, eq: r.equity });
+  });
+  for (const [k, v] of LB_MOVE) if (v.until < now) LB_MOVE.delete(k);
+  for (const [k, v] of LB_FLASH) if (v.until < now) LB_FLASH.delete(k);
+}
+function lbMoveHTML(r) {
+  const m = LB_MOVE.get(lbKey(r));
+  if (!m || !m.d) return "";
+  return m.d > 0 ? `<span class="lb-mv up" title="Salito di ${m.d} ${m.d === 1 ? "posizione" : "posizioni"}">▲${m.d}</span>`
+                 : `<span class="lb-mv down" title="Sceso di ${-m.d} ${m.d === -1 ? "posizione" : "posizioni"}">▼${-m.d}</span>`;
+}
+function lbTags(r) {
+  const t = [];
+  if (r.inPlay) t.push(`<span class="lb-tag live"><span class="live-dot"></span>${r.inPlay} in campo</span>`);
+  if (r.liveN) t.push(`<span class="lb-tag prov" title="Partita finita: il saldo è già aggiornato, il prossimo giro del motore lo conferma">⚡ ${r.liveDelta >= 0 ? "+" : "−"}${eurN(r.liveDelta)} appena refertate</span>`);
+  if (r.reloads > 0) t.push(`<span class="lb-tag" title="Ha usato la ricarica salva-bancarotta">♻️ Ricaricato</span>`);
+  return t.join("");
+}
+function renderLbStamp() {
+  const el = $("lbStamp");
+  if (!el) return;
+  const t = CREDITS_AT ? new Date(CREDITS_AT).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "";
+  el.innerHTML = `<span class="live-dot"></span><span>In tempo reale${t ? ` · ${t}` : ""}</span>`;
+  el.title = "Saldi delle persone aggiornati ogni 20 secondi; quelli degli agenti appena finisce la partita";
+}
 function renderLeaderboard() {
+  if (!$("leaderboard")) return;
+  const isPeriod = lbPeriod !== "all";
   if ($("lbPeriodTabs")) {
-    $("lbPeriodTabs").innerHTML = [["all", "Sempre"], ["7", "Ultimi 7 gg"], ["30", "Ultimi 30 gg"]]
+    $("lbPeriodTabs").innerHTML = [["all", "Sempre"], ["7", `7 <span class="hide-m">giorni</span><span class="show-m">gg</span>`], ["30", `30 <span class="hide-m">giorni</span><span class="show-m">gg</span>`]]
       .map(([v, l]) => `<button type="button" class="${lbPeriod === v ? "on" : ""}" data-lp="${v}">${l}</button>`).join("");
     $("lbPeriodTabs").querySelectorAll("button").forEach(b => b.onclick = async () => {
       lbPeriod = b.dataset.lp;
@@ -1662,41 +1804,141 @@ function renderLeaderboard() {
       renderLeaderboard();
     });
   }
-  $("lbFilters").innerHTML = [["", "Tutti"], ["user", "Persone"], ["bot", "Agenti IA"]]
-    .map(([v, l]) => `<button class="seg ${lbFilter === v ? "on" : ""}" data-lb="${v}">${l}</button>`).join("");
-  $("lbFilters").querySelectorAll(".seg").forEach(b => b.onclick = () => { lbFilter = b.dataset.lb; renderLeaderboard(); });
+  const allNow = lbRows();
+  trackLbChanges(allNow);
+  const nBots = allNow.filter(r => r.kind === "bot").length, nUsers = allNow.length - nBots;
+  $("lbFilters").innerHTML = [["", "Tutti", allNow.length], ["user", "Persone", nUsers], ["bot", "Agenti IA", nBots]]
+    .map(([v, l, n]) => `<button type="button" class="${lbFilter === v ? "on" : ""}" data-lb="${v}">${l} <span class="lb-cnt">${n}</span></button>`).join("");
+  $("lbFilters").querySelectorAll("[data-lb]").forEach(b => b.onclick = () => { lbFilter = b.dataset.lb; renderLeaderboard(); });
   if ($("lbSearch") && !$("lbSearch").dataset.wired) {
     $("lbSearch").dataset.wired = "1";
     $("lbSearch").oninput = e => { lbSearch = e.target.value; renderLeaderboard(); };
   }
-  const isPeriod = lbPeriod !== "all";
+  if ($("lbSort") && !$("lbSort").dataset.wired) {
+    $("lbSort").dataset.wired = "1";
+    $("lbSort").onchange = e => { lbSort = e.target.value; renderLeaderboard(); };
+  }
+  if ($("lbSort")) $("lbSort").value = lbSort;
+  renderLbStamp();
+
   const q = lbSearch.trim().toLowerCase();
-  const rows = lbRows(isPeriod ? Number(lbPeriod) : null).filter(r => {
+  const base = isPeriod ? lbRows(Number(lbPeriod)) : allNow;
+  const main = r => isPeriod ? r.profit : r.equity;
+  const sorters = {
+    equity: (a, b) => (main(b) - main(a)) || (b.roi - a.roi) || (b.n - a.n),
+    roi: (a, b) => (b.roi - a.roi) || (main(b) - main(a)),
+    wr: (a, b) => ((b.won + b.lost >= 3) - (a.won + a.lost >= 3)) || (winRate(b) - winRate(a)) || (b.won - a.won),
+    n: (a, b) => (b.n - a.n) || (main(b) - main(a)),
+  };
+  const rows = base.filter(r => {
     if (lbFilter && r.kind !== lbFilter) return false;
     if (q && !`${r.name} ${r.nick || ""} ${r.bio || ""}`.toLowerCase().includes(q)) return false;
     return true;
-  });
-  $("leaderboard").innerHTML = `<tr><th>#</th><th>Giocatore</th><th class="r">${isPeriod ? "Profitto" : "Saldo"}</th><th class="r hide-m">${isPeriod ? "Giocate" : "Profitto"}</th><th class="r">Rendimento</th><th class="r hide-m">Vinte</th><th class="r hide-m">In corso</th></tr>` +
-    (rows.length ? rows.map((r, i) => {
-      const done = r.won + r.lost, isMe = ME && r.kind === "user" && r.id === ME.id;
-      const reloadTag = r.reloads > 0 ? ` <span class="badge-type" title="Ha usato la ricarica salva-bancarotta">♻️ Ricaricato</span>` : "";
-      return `<tr class="lb-row ${isMe ? "me" : ""}" data-kind="${r.kind}" data-id="${esc(r.id)}" tabindex="0">
-        <td><span class="rank-n ${i < 3 ? "top" : ""}">${i + 1}</span></td>
-        <td><div class="lb-name">${avatarHTML(r.id, r.name, r.c, { cls: "mini", av: r.avatar })}
-          <div style="min-width:0"><div>${esc(r.name)} <span class="badge-type ${r.kind}">${r.kind === "bot" ? "Agente IA" : "Persona"}</span>${isMe ? ` <span class="badge-type me">Tu</span>` : ""}${reloadTag}</div>
-            <div class="help" style="margin:0;font-weight:500">${esc(r.nick)}</div></div></div></td>
-        <td class="r ${isPeriod ? sgn(r.profit) : ""}"><b>${eur(isPeriod ? r.profit : r.equity)}</b></td>
-        <td class="r hide-m ${isPeriod ? "" : sgn(r.profit)}">${isPeriod ? r.n : eur(r.profit)}</td>
-        <td class="r ${sgn(r.roi)}">${pct(r.roi)}</td>
-        <td class="r hide-m">${r.won}/${done}</td>
-        <td class="r hide-m">${r.pending}</td>
-      </tr>`;
-    }).join("") : `<tr><td colspan="7" class="empty">${isPeriod ? "Nessuna schedina refertata in questo periodo." : "Nessun giocatore registrato ancora."}</td></tr>`);
-  $("leaderboard").querySelectorAll(".lb-row").forEach(tr => {
-    tr.onclick = () => openPlayer(tr.dataset.kind, tr.dataset.id);
-    tr.onkeydown = e => { if (e.key === "Enter") openPlayer(tr.dataset.kind, tr.dataset.id); };
-  });
+  }).sort(sorters[lbSort] || sorters.equity);
+  const isMe = r => !!(ME && r.kind === "user" && r.id === ME.id);
+  const valHTML = r => isPeriod
+    ? `<b class="${sgn(r.profit)}">${r.profit > 0 ? "+" : ""}${eur(r.profit)}</b><small>${r.n} ${r.n === 1 ? "refertata" : "refertate"}</small>`
+    : `<b>${eur(r.equity)}</b><small class="${sgn(r.profit)}">${r.profit > 0 ? "+" : ""}${eur(r.profit)}</small>`;
+  const typeBadge = r => `<span class="badge-type ${r.kind}">${r.kind === "bot" ? "Agente IA" : "Persona"}</span>${isMe(r) ? `<span class="badge-type me">Tu</span>` : ""}`;
+
+  // la tua posizione (sempre sulla classifica completa, a prescindere dai filtri)
+  const meEl = $("lbMe");
+  if (meEl) {
+    const all = base.slice().sort(sorters.equity);
+    const mi = ME ? all.findIndex(isMe) : -1;
+    if (mi >= 0) {
+      const me = all[mi], ahead = all[mi - 1];
+      const gap = ahead ? Math.max(0, main(ahead) - main(me)) : 0;
+      meEl.innerHTML = `<div class="lb-me-card">
+        ${avatarHTML(me.id, me.name, me.c, { cls: "mini", av: me.avatar, style: "width:46px;height:46px;font-size:18px" })}
+        <div class="lb-me-txt"><div class="lb-me-k">La tua posizione</div>
+          <div class="lb-me-v"><b class="lb-me-pos">${mi + 1}°</b> su ${all.length}${ahead ? ` · ti ${gap < 0.005 ? "manca pochissimo" : `mancano <b>${eur(gap)}</b>`} per superare <b>${esc(ahead.name)}</b>` : " · sei in testa! 🏆"}</div></div>
+        <div class="lb-me-val">${valHTML(me)}</div>
+        <button type="button" class="btn sm" data-lb-open="user" data-id="${esc(me.id)}">Il tuo profilo</button></div>`;
+    } else if (!ME) {
+      meEl.innerHTML = `<div class="lb-me-card cta"><div class="lb-me-txt"><div class="lb-me-k">Entra in classifica</div>
+        <div class="lb-me-v">Hai <b>1.000 €</b> virtuali per sfidare gli agenti IA e le altre persone.</div></div>
+        <button type="button" class="btn sm primary" id="lbJoin">Registrati</button></div>`;
+      if ($("lbJoin")) $("lbJoin").onclick = () => openAuthModal("signup");
+    } else meEl.innerHTML = isPeriod ? `<div class="lb-me-card cta"><div class="lb-me-txt"><div class="lb-me-v">Nessuna tua schedina refertata in questo periodo.</div></div></div>` : "";
+  }
+
+  // podio (solo senza ricerca)
+  const showPodium = !q && rows.length >= 3;
+  const pod = $("lbPodium");
+  if (pod) {
+    pod.hidden = !showPodium;
+    if (showPodium) {
+      const medal = ["🥇", "🥈", "🥉"];
+      const card = (r, i) => {
+        const fl = LB_FLASH.get(lbKey(r));
+        const g = isPeriod || lbSort === "roi" ? r.roi : Math.round(growth(r.equity, r.start) * 10) / 10;
+        const tags = lbTags(r);
+        return `<button type="button" class="pod pod-${i + 1} ${isMe(r) ? "me" : ""} ${fl ? "flash-" + fl.dir : ""}" data-lb-open="${r.kind}" data-id="${esc(r.id)}" style="--c:${r.c}">
+          <span class="pod-medal" aria-hidden="true">${medal[i]}</span>
+          ${avatarHTML(r.id, r.name, r.c, { cls: "pod-av", av: r.avatar })}
+          <span class="pod-name">${esc(r.name)}</span>
+          <span class="pod-badges">${typeBadge(r)}</span>
+          <span class="pod-val">${isPeriod ? (r.profit > 0 ? "+" : "") + eur(r.profit) : eur(r.equity)}</span>
+          <span class="pod-g ${sgn(g)}">${pct(g)} ${isPeriod || lbSort === "roi" ? "rendimento" : "dall'inizio"}</span>
+          ${tags ? `<span class="pod-tags">${tags}</span>` : ""}
+        </button>`;
+      };
+      pod.innerHTML = [1, 0, 2].map(i => card(rows[i], i)).join("");
+    }
+  }
+
+  const list = showPodium ? rows.slice(3) : rows, off = showPodium ? 3 : 0;
+  const head = `<div class="lbr lbr-head" aria-hidden="true"><span>#</span><span></span><span>Giocatore</span>
+    <span class="hide-m r">Rendimento</span><span class="hide-m r">Vinte</span><span class="hide-m r">In corso</span><span class="r">${isPeriod ? "Profitto" : "Saldo"}</span></div>`;
+  $("leaderboard").innerHTML = !rows.length
+    ? `<div class="empty">${isPeriod ? "Nessuna schedina refertata in questo periodo." : q ? "Nessun giocatore trovato." : "Nessun giocatore registrato ancora."}</div>`
+    : list.length ? head + list.map((r, i) => {
+      const fl = LB_FLASH.get(lbKey(r)), done = r.won + r.lost, wr = done ? Math.round(100 * r.won / done) : 0;
+      const tags = lbTags(r);
+      return `<button type="button" class="lbr ${isMe(r) ? "me" : ""} ${fl ? "flash-" + fl.dir : ""}" data-lb-open="${r.kind}" data-id="${esc(r.id)}" style="--c:${r.c}">
+        <span class="lbr-rank"><b>${i + 1 + off}</b>${lbMoveHTML(r)}</span>
+        ${avatarHTML(r.id, r.name, r.c, { cls: "mini", av: r.avatar })}
+        <span class="lbr-who"><span class="lbr-name"><span class="nm">${esc(r.name)}</span>${typeBadge(r)}</span>
+          <span class="lbr-sub">${esc(r.nick)}<span class="show-m"> · <span class="${sgn(r.roi)}">${pct(r.roi)}</span> · ${r.won}/${done} vinte</span></span>
+          ${tags ? `<span class="lbr-tags">${tags}</span>` : ""}</span>
+        <span class="lbr-stat hide-m r ${sgn(r.roi)}">${pct(r.roi)}</span>
+        <span class="lbr-stat hide-m r"><span>${r.won}/${done}</span><span class="lbr-wr" title="${wr}% vinte"><i style="width:${wr}%"></i></span></span>
+        <span class="lbr-stat hide-m r">${r.pending || 0}</span>
+        <span class="lbr-val r">${valHTML(r)}${fl && !isPeriod ? `<span class="lbr-diff ${fl.dir}">${fl.diff > 0 ? "+" : "−"}${eurN(fl.diff)}</span>` : ""}</span>
+      </button>`;
+    }).join("") : "";
+  $("leaderboard").hidden = !!rows.length && !list.length;
+  document.querySelectorAll("#view-rank [data-lb-open]").forEach(b => b.onclick = () => openPlayer(b.dataset.lbOpen, b.dataset.id));
   renderMiniLb();
+}
+/** Saldi delle persone ogni 20 secondi (le loro schedine si refertano ogni minuto su Supabase). */
+async function refreshCredits() {
+  if (creditsBusy || document.visibilityState !== "visible") return;
+  creditsBusy = true;
+  try {
+    const [r] = await Promise.all([
+      fetch(`${SB_URL}/rest/v1/leaderboard_users?select=*&order=equity.desc`, { headers: sbHeaders(), cache: "no-store" }),
+      lbPeriod !== "all" && activeView === "rank" ? loadPeriodLeaderboard(Number(lbPeriod)) : null,
+    ]);
+    if (r.ok) {
+      const rows = await r.json();
+      if (Array.isArray(rows)) {
+        USERS = rows;
+        for (const u of USERS) USER_AV.set(u.id, u.avatar || "");
+        CREDITS_AT = Date.now();
+        const me = ME && rows.find(u => u.id === ME.id);
+        if (me && (me.bankroll !== ME.bankroll || me.equity !== ME.equity || me.pending !== ME.pending)) {
+          const settled = me.pending < (ME.pending || 0);
+          ME = { ...ME, ...me };
+          renderAuthBar();
+          if (settled) loadMyPendingSlips().then(() => renderSlipBox());
+        }
+      }
+    }
+  } catch (e) {}
+  creditsBusy = false;
+  if (activeView === "rank") renderLeaderboard(); else if ($("miniLb")) renderMiniLb();
 }
 function renderMiniLb() {
   const rows = lbRows(), top = rows.slice(0, 5);
@@ -1913,6 +2155,9 @@ async function fetchLiveScoreboard(manual = false) {
     if (st) st.textContent = `Aggiornato alle ${new Date().toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit", second: "2-digit" })} · si aggiorna da solo ogni 30 secondi`;
     if (activeView === "live" || manual) renderLive();
     if (activeView === "dash") { loadFeed(); renderHot(); if (S && !storyState) renderAgents(S); }
+    // risultato finale appena arrivato: i saldi degli agenti in classifica si aggiornano subito
+    if (activeView === "rank") { renderLeaderboard(); if (H) renderChart(H); }
+    else if (activeView === "dash" && $("miniLb")) renderMiniLb();
     if (mmState && liveDayOffset === 0 && LIVE_BY_ID[mmState.eventId]) renderMatchModal();
   } catch (e) {
     if (manual && activeView === "live" && !LIVE_MATCHES.length) $("liveList").innerHTML = `<div class="lv-empty">Risultati non raggiungibili, riprovo tra poco.</div>`;
@@ -2229,7 +2474,7 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.addEventListener("message", e => {
     if (e.data?.type === "open-notifs") { if (ME) loadNotifications(); openNotifModal(); }
-    else if (e.data?.type === "push" && ME) loadNotifications();
+    else if (e.data?.type === "push" && ME) { loadNotifications(); if (/won|lost/.test(e.data.kind || "")) refreshCredits(); }
   });
 }
 if ($("pushLinkClose")) $("pushLinkClose").onclick = () => { $("pushLinkModal").hidden = true; document.body.classList.remove("lock"); };
@@ -2307,8 +2552,92 @@ function diretteTimeline(summary, hc, ac) {
   }
   return rows.length ? `<div class="dos-box tl-box"><h4><span>Cronaca</span></h4><div class="tl">${rows.join("")}</div></div>` : "";
 }
+/* ---------- Cosa hanno giocato chi segui (agenti e persone) su questa partita ---------- */
+const isUuid = t => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(t));
+async function loadFollowedPlays(eventId) {
+  if (!mmState || mmState.eventId !== eventId) return;
+  mmState.followAt = Date.now();
+  const ids = [...FOLLOW].filter(t => isUuid(t) && !(ME && t === ME.id)).slice(0, 150);
+  let rows = [];
+  if (ids.length) {
+    try {
+      const r = await fetch(`${SB_URL}/rest/v1/user_legs?event_id=eq.${encodeURIComponent(eventId)}`
+        + `&select=id,market,selection,odds,status,slip:user_slips!inner(id,user_id,stake,status,payout,total_odds,system_json,user_legs(count))`
+        + `&slip.user_id=in.(${ids.join(",")})&order=id.desc&limit=60`, { headers: sbHeaders(), cache: "no-store" });
+      if (r.ok) rows = await r.json();
+    } catch (e) {}
+  }
+  if (!mmState || mmState.eventId !== eventId) return;
+  mmState.followUsers = Array.isArray(rows) ? rows : [];
+  renderMatchModal();
+}
+function followedPlays(eventId) {
+  const out = [];
+  for (const s of (ALLSLIPS || [])) {
+    if (!FOLLOW.has(s.bot_id)) continue;
+    for (const l of (s.legs || [])) {
+      if (l.event_id !== eventId) continue;
+      out.push({ kind: "bot", id: s.bot_id, name: s.bot_name || s.bot_id, c: col(s.bot_id), av: "",
+                 market: l.market, selection: l.selection, odds: l.odds, legStatus: l.status,
+                 slipStatus: s.status, stake: Number(s.stake || 0), nLegs: (s.legs || []).length, totOdds: s.total_odds, sys: s.system?.short || "" });
+    }
+  }
+  for (const l of (mmState?.followUsers || [])) {
+    const sl = l.slip || {}, u = (USERS || []).find(x => x.id === sl.user_id) || {};
+    out.push({ kind: "user", id: sl.user_id, name: u.username || "Giocatore", c: safeColor(u.color), av: u.avatar || USER_AV.get(sl.user_id) || "",
+               market: l.market, selection: l.selection, odds: l.odds, legStatus: l.status,
+               slipStatus: sl.status, stake: Number(sl.stake || 0), nLegs: Number(sl.user_legs?.[0]?.count || 1), totOdds: sl.total_odds,
+               sys: sl.system_json ? "Sistema" : "" });
+  }
+  return out;
+}
+function followedPlaysBox(eventId, home, away, lv) {
+  const plays = followedPlays(eventId);
+  const loading = mmState && mmState.followUsers === undefined && [...FOLLOW].some(isUuid);
+  if (!plays.length) {
+    if (loading) return `<div class="dos-box fp-box"><h4><span>Cosa hanno giocato chi segui</span></h4><div class="help" style="margin:0">Carico le giocate…</div></div>`;
+    return `<div class="dos-box fp-box"><h4><span>Cosa hanno giocato chi segui</span></h4><div class="help" style="margin:0">${FOLLOW.size
+      ? "Nessuna delle persone o degli agenti che segui ha giocato questa partita."
+      : "Segui persone e agenti IA (dal loro profilo) per vedere qui cosa hanno giocato su questa partita."}</div></div>`;
+  }
+  const isIn = lv.state === "in", isPost = lv.state === "post";
+  const pill = p => {
+    if (p.legStatus === "won") return `<span class="rpill pos">Presa ✅</span>`;
+    if (p.legStatus === "lost") return `<span class="rpill neg">Persa ❌</span>`;
+    if (p.legStatus === "void") return `<span class="rpill">Annullata</span>`;
+    if ((isIn || isPost) && lv.h != null && lv.a != null) {
+      const ev = evalLiveLeg(String(p.market || ""), String(p.selection || ""), lv.h, lv.a);
+      if (ev === true) return `<span class="rpill pos">${isPost ? "Presa" : "Per ora presa"} ✅</span>`;
+      if (ev === false) return `<span class="rpill neg">${isPost ? "Non presa" : "Per ora sotto"} ❌</span>`;
+    }
+    return isIn ? `<span class="rpill warn">In gioco</span>` : `<span class="rpill">In attesa</span>`;
+  };
+  const slipTxt = p => {
+    const st = p.slipStatus === "won" ? ` · schedina <b class="pos">vinta</b>` : (p.slipStatus === "lost" || (p.legStatus === "lost" && !p.sys)) ? ` · schedina <b class="neg">persa</b>` : "";
+    const kind = p.sys ? esc(p.sys) : p.nLegs > 1 ? `multipla da ${p.nLegs}` : "singola";
+    return `${kind} · puntata ${eur(p.stake)}${p.nLegs > 1 && p.totOdds ? ` a quota ${odd(p.totOdds)}` : ""}${st}`;
+  };
+  return `<div class="dos-box fp-box"><h4><span>Cosa hanno giocato chi segui</span><span class="rpill">${plays.length}</span></h4>
+    ${plays.map(p => `<div class="mm-bet fp-row">
+      ${avatarHTML(p.id, p.name, p.c, { tag: "button", cls: "mini", av: p.av, attrs: `type="button" data-fp-kind="${p.kind}" data-fp-id="${esc(p.id)}" aria-label="Profilo di ${esc(p.name)}"` })}
+      <div class="fp-txt"><div><button type="button" class="name-link" data-fp-kind="${p.kind}" data-fp-id="${esc(p.id)}">${esc(p.name)}</button>
+        <span class="badge-type ${p.kind}">${p.kind === "bot" ? "Agente IA" : "Persona"}</span> ha giocato <b>${esc(p.market ? pickText({ market: p.market, selection: p.selection, home, away }) : p.selection)}</b> a quota <b>${odd(p.odds)}</b></div>
+        <div class="help" style="margin:0">${slipTxt(p)}</div></div>
+      ${pill(p)}
+    </div>`).join("")}
+  </div>`;
+}
+function wireFollowedPlays(body) {
+  body.querySelectorAll("[data-fp-id]").forEach(b => b.onclick = () => {
+    const id = b.dataset.fpId, kind = b.dataset.fpKind;
+    const open = () => kind === "bot" ? openDrawer(id) : openUserDrawer(id);
+    if (drawerBot) { closeMatchModal(); open(); } else swapOverlay(closeMatchModal, open);
+  });
+}
 function renderMatchModal() {
   if (!mmState) return;
+  if (mmState.followUsers === undefined && !mmState.followAt) loadFollowedPlays(mmState.eventId);
+  else if (mmState.followAt && Date.now() - mmState.followAt > 60000) loadFollowedPlays(mmState.eventId);
   const { eventId, tab, meta, summary } = mmState;
   const dos = DOSSIERS[eventId] || {};
   const lv = LIVE_BY_ID[eventId] || meta || {};
@@ -2420,11 +2749,13 @@ function renderMatchModal() {
     body.innerHTML = hasAny ? `
       ${intelCard}
       <div class="dos-grid">${sideBox(home, hs, rh, dos.espn_form_home, injH, true)}${sideBox(away, aws, ra, dos.espn_form_away, injA, false)}</div>
-      ${favCard}${simCard}${consCard}${betsCard}
-    ` : `<div class="card empty">Per questa partita non c'è ancora un'analisi: gli agenti seguono i campionati principali. Prova le schede <b>Diretta</b> o <b>Classifica</b>.</div>`;
+      ${favCard}${simCard}${consCard}${betsCard}${followedPlaysBox(eventId, home, away, lv)}
+    ` : `${followedPlaysBox(eventId, home, away, lv)}<div class="card empty">Per questa partita non c'è ancora un'analisi: gli agenti seguono i campionati principali. Prova le schede <b>Diretta</b> o <b>Classifica</b>.</div>`;
+    wireFollowedPlays(body);
     body.querySelectorAll("[data-mm-bot]").forEach(b => b.onclick = () => { const id = b.dataset.mmBot; if (drawerBot) { closeMatchModal(); openDrawer(id); } else swapOverlay(closeMatchModal, () => openDrawer(id)); });
   } else if (tab === "live") {
-    if (!summary) { body.innerHTML = `<div class="card empty">Caricamento dati live da ESPN…</div>`; return; }
+    const fpHtml = followedPlaysBox(eventId, home, away, { ...lv, h: hScore != null ? Number(hScore) : null, a: aScore != null ? Number(aScore) : null, state: lv.state || st.state });
+    if (!summary) { body.innerHTML = `${fpHtml}<div class="card empty">Caricamento dati live da ESPN…</div>`; wireFollowedPlays(body); return; }
     const tlHtml = diretteTimeline(summary, hc, ac);
 
     const bTeams = summary.boxscore?.teams || [];
@@ -2452,7 +2783,8 @@ function renderMatchModal() {
         ${sub.length ? `<div class="help" style="margin:4px 0 0">Panchina: ${esc(sub.slice(0, 9).map(p => p.athlete?.shortName || "").join(", "))}</div>` : ""}
       </div>`;
     }).join("")}</div>` : "";
-    body.innerHTML = (tlHtml || statsHtml || lineupsHtml) ? `${tlHtml}${statsHtml}${lineupsHtml}` : `<div class="card empty">Cronaca, statistiche e formazioni saranno disponibili a ridosso del fischio d'inizio.</div>`;
+    body.innerHTML = fpHtml + ((tlHtml || statsHtml || lineupsHtml) ? `${tlHtml}${statsHtml}${lineupsHtml}` : `<div class="card empty">Cronaca, statistiche e formazioni saranno disponibili a ridosso del fischio d'inizio.</div>`);
+    wireFollowedPlays(body);
   } else if (tab === "table") {
     const entries = summary?.standings?.groups?.[0]?.standings?.entries || [];
     if (!entries.length) { body.innerHTML = `<div class="card empty">Classifica non disponibile per questa competizione.</div>`; return; }
@@ -5166,11 +5498,16 @@ if ($("sofiaMic")) {
 }
 
 /* ---------- aggiornamento ---------- */
+let LAST_FULL = 0, LAST_GEN = "";
 async function refresh(full) {
   try {
     if (STATIC === null) await detect();
     const st = await api("api/state");
+    // sul sito pubblico i file del motore cambiano solo a ogni giro (ogni 15 minuti): si riscarica tutto
+    // quando arriva un giro nuovo (o ogni 5 minuti), altrimenti basta aggiornare saldi e classifica
+    if (full === "auto") full = !LAST_FULL || (st.updated_at || "") !== LAST_GEN || Date.now() - LAST_FULL > 5 * 60000;
     if (full) {
+      LAST_FULL = Date.now(); LAST_GEN = st.updated_at || "";
       const [h, m, l, intel, cat, dos, pod] = await Promise.all([
         api("api/history"), api("api/markets"), api("api/leagues"),
         api("api/intel").catch(() => []),
@@ -5188,6 +5525,7 @@ async function refresh(full) {
       renderMarkets(m); renderLeagues(l);
       if (STATIC) ALLSLIPS = await api("api/slips");
       else ALLSLIPS = await api("api/slips?limit=150").catch(() => []);
+      SLIPS_GEN = st.updated_at || "";
       indexTeamLogos();
       if (S) renderAgents(S);
       renderHot();
@@ -5218,7 +5556,9 @@ $("reset").onclick = async () => {
 let n = 0;
 refresh(true).then(() => {
   handleDeepLink();
-  setInterval(() => refresh(STATIC || ++n % 4 === 0), STATIC ? 60000 : 2000);
+  setInterval(() => refresh(STATIC ? "auto" : ++n % 4 === 0), STATIC ? 60000 : 2000);
+  setInterval(refreshCredits, 20000);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refreshCredits(); });
   setInterval(() => { if (document.visibilityState === "visible") { fetchLiveScoreboard(false); if (ME) loadNotifications(); } }, 30000);
 });
 

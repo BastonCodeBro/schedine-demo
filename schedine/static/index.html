@@ -455,6 +455,106 @@ ul.press li { font-style: italic; }
 .badge-type.me { background: var(--won-bg); color: var(--won); }
 .rank-n { display: inline-grid; place-items: center; min-width: 26px; height: 26px; border-radius: 8px; font-weight: 800; font-size: 13px; color: var(--muted); }
 .rank-n.top { background: var(--accent); color: var(--on-accent); }
+/* classifica: podio, la tua posizione, elenco */
+.lb-hero { align-items: center; }
+.lb-stamp { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 700; color: var(--ink2); background: var(--card);
+            border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; font-variant-numeric: tabular-nums; }
+.lb-me-card { display: flex; align-items: center; gap: 14px; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-xl);
+              padding: 14px 16px; margin-bottom: 14px; box-shadow: inset 4px 0 0 var(--won); flex-wrap: wrap; }
+.lb-me-card.cta { box-shadow: inset 4px 0 0 var(--accent); }
+.lb-me-txt { flex: 1; min-width: 200px; }
+.lb-me-k { font-size: 11.5px; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.lb-me-v { font-size: 14.5px; color: var(--ink2); }
+.lb-me-pos { font-size: 22px; color: var(--ink); letter-spacing: -.02em; }
+.lb-me-val { display: grid; justify-items: end; font-variant-numeric: tabular-nums; }
+.lb-me-val b { font-size: 18px; } .lb-me-val small { font-size: 12px; font-weight: 700; }
+.lb-controls { display: flex; gap: 8px 10px; flex-wrap: wrap; align-items: center; margin-bottom: 14px; }
+.lb-cnt { font-size: 11px; font-weight: 800; color: var(--muted); margin-left: 2px; }
+.tabs button.on .lb-cnt { color: var(--ink2); }
+.lb-sort { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 700; color: var(--muted); }
+.lb-sort select { min-height: 40px; width: auto; padding: 0 12px; font-weight: 700; font-size: 13px; cursor: pointer; }
+.lb-search { width: 230px; min-height: 40px; margin-left: auto; }
+.podium { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: end; margin-bottom: 14px; }
+.pod { position: relative; display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; cursor: pointer; color: inherit;
+       background: var(--card); border: 1px solid var(--line); border-radius: var(--r-xl); padding: 18px 12px 16px; min-width: 0;
+       background-image: linear-gradient(180deg, color-mix(in srgb, var(--c) 14%, transparent), transparent 62%); transition: transform .15s, border-color .15s; }
+.pod:hover { border-color: var(--ink2); transform: translateY(-2px); }
+.pod-1 { padding-top: 26px; padding-bottom: 22px; border-color: color-mix(in srgb, #d4a017 55%, var(--line)); box-shadow: 0 10px 30px rgba(212,160,23,.14); }
+.pod.me { box-shadow: 0 0 0 2px var(--won); }
+.pod-medal { font-size: 26px; line-height: 1; margin-bottom: 4px; }
+.pod-1 .pod-medal { font-size: 34px; }
+.pod .pod-av { width: 58px; height: 58px; font-size: 23px; box-shadow: 0 0 0 3px var(--card), 0 0 0 5px var(--c); margin-bottom: 6px; }
+.pod-1 .pod-av { width: 72px; height: 72px; font-size: 28px; }
+.pod-name { font-weight: 800; font-size: 15px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pod-badges { display: inline-flex; gap: 4px; flex-wrap: wrap; justify-content: center; }
+.pod-val { font-size: 19px; font-weight: 800; letter-spacing: -.01em; font-variant-numeric: tabular-nums; margin-top: 4px; }
+.pod-1 .pod-val { font-size: 23px; }
+.pod-g { font-size: 12.5px; font-weight: 700; }
+.pod-tags { display: flex; gap: 4px; flex-wrap: wrap; justify-content: center; margin-top: 4px; }
+.lb-list { padding: 4px 6px; }
+.lbr { display: grid; grid-template-columns: 46px 36px minmax(0, 1fr) 92px 92px 70px 128px; align-items: center; gap: 10px; width: 100%;
+       padding: 10px 10px; border: 0; border-top: 1px solid var(--line); background: transparent; color: inherit; text-align: left; cursor: pointer;
+       font-size: 13.5px; border-radius: 10px; }
+.lbr:first-child, .lbr-head + .lbr { border-top: 0; }
+.lbr:hover { background: var(--bg); }
+.lbr.me { background: var(--won-bg); }
+.lbr-head { cursor: default; font-size: 11px; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; padding: 10px 10px 6px; }
+.lbr-head:hover { background: transparent; }
+.lbr .r { text-align: right; justify-self: end; }
+.lbr-rank { display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
+.lbr-rank b { min-width: 22px; text-align: center; color: var(--muted); font-size: 14px; }
+.lb-mv { font-size: 10.5px; font-weight: 800; }
+.lb-mv.up { color: var(--won); } .lb-mv.down { color: var(--lost); }
+.lbr-who { min-width: 0; display: grid; gap: 1px; }
+.lbr-name { display: flex; align-items: center; gap: 6px; font-weight: 700; min-width: 0; }
+.lbr-name .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lbr-name .badge-type { flex: none; }
+.lbr-sub { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lbr-tags { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 3px; }
+.lbr-stat { font-weight: 700; font-variant-numeric: tabular-nums; display: grid; gap: 4px; justify-items: end; }
+.lbr-wr { width: 56px; height: 4px; border-radius: 2px; background: var(--chip); overflow: hidden; display: block; }
+.lbr-wr i { display: block; height: 100%; background: var(--won); border-radius: 2px; }
+.lbr-val { display: grid; justify-items: end; font-variant-numeric: tabular-nums; line-height: 1.3; }
+.lbr-val b { font-size: 14.5px; } .lbr-val small { font-size: 11.5px; font-weight: 700; }
+.lbr-diff { font-size: 11px; font-weight: 800; padding: 0 6px; border-radius: 999px; animation: diffIn .4s ease-out; }
+.lbr-diff.up { background: var(--won-bg); color: var(--won); } .lbr-diff.down { background: var(--lost-bg); color: var(--lost); }
+.lb-tag { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; font-weight: 800; padding: 1px 7px; border-radius: 999px; background: var(--chip); color: var(--ink2); white-space: nowrap; }
+.lb-tag.live { background: var(--lost-bg); color: var(--live); }
+.lb-tag.live .live-dot { width: 6px; height: 6px; }
+.lb-tag.prov { background: var(--pend-bg); color: var(--pend); }
+.flash-up { animation: flashUp 2.4s ease-out; } .flash-down { animation: flashDown 2.4s ease-out; }
+@keyframes flashUp { 0%, 30% { background-color: var(--won-bg); } 100% { background-color: transparent; } }
+@keyframes flashDown { 0%, 30% { background-color: var(--lost-bg); } 100% { background-color: transparent; } }
+@keyframes diffIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.lbr.me.flash-up, .lbr.me.flash-down { animation: none; }
+.show-m { display: none; }
+@media (max-width: 760px) {
+  .show-m { display: inline; }
+  .lbr { grid-template-columns: 34px 32px minmax(0, 1fr) auto; gap: 8px; padding: 10px 6px; }
+  .lbr-head { display: none; }
+  .lb-hero { margin-bottom: 12px; }
+  .lb-hero .lead { font-size: 13.5px; }
+  .lb-search { width: 100%; margin-left: 0; order: 9; min-height: 40px; }
+  .lb-controls { gap: 8px; }
+  .lb-controls .tabs { flex: 1 1 100%; flex-wrap: nowrap; }
+  .lb-controls .tabs button { flex: 1; min-height: 34px; padding: 0 8px; font-size: 12.5px; white-space: nowrap; }
+  #lbPeriodTabs { flex: 1 1 0; min-width: 0; }
+  .lb-sort { flex: none; }
+  .lb-sort > span { display: none; }
+  .lb-sort select { min-height: 40px; padding: 0 8px; }
+  .podium { gap: 8px; }
+  .pod { padding: 14px 6px 12px; }
+  .pod-1 { padding-top: 18px; }
+  .pod .pod-av { width: 44px; height: 44px; font-size: 18px; }
+  .pod-1 .pod-av { width: 54px; height: 54px; font-size: 21px; }
+  .pod-name { font-size: 13px; }
+  .pod-val { font-size: 15px; } .pod-1 .pod-val { font-size: 17px; }
+  .pod-g { font-size: 11px; }
+  .pod-badges, .pod-tags { display: none; }
+  .lb-me-card { gap: 10px; padding: 12px; }
+  .lb-me-card .btn { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) { .flash-up, .flash-down, .lbr-diff { animation: none; } .pod:hover { transform: none; } }
 .chart svg { width: 100%; height: 300px; display: block; }
 .chart-box { position: relative; }
 .chart-tip { position: absolute; top: 10px; pointer-events: none; z-index: 6; background: var(--card); border: 1px solid var(--line);
@@ -600,6 +700,11 @@ ul.press li { font-style: italic; }
 .mm-tabs button.on { color: var(--ink); border-bottom-color: var(--live); }
 .mm-mid .big.in { color: var(--live); }
 .mm-bet { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 12px; background: var(--chip); font-size: 13px; line-height: 1.4; }
+.fp-box { display: grid; gap: 8px; }
+.fp-box h4 { margin-bottom: 0; }
+.fp-txt { flex: 1; min-width: 0; }
+.fp-row .rpill { flex: none; white-space: nowrap; }
+.fp-row .badge-type { margin: 0 2px; }
 .mm-table { padding: 4px 8px; overflow-x: auto; }
 .mm-table .tbl td, .mm-table .tbl th { padding: 8px 6px; }
 .tl { display: grid; }
@@ -1166,20 +1271,29 @@ a.set-row { text-decoration: none; }
 
   <!-- CLASSIFICA -->
   <div class="view" id="view-rank" hidden>
-    <div class="sec-head">
+    <div class="sec-head lb-hero">
       <div>
         <h1>Classifica</h1>
         <p class="lead">Persone vere e agenti IA, tutti partiti da 1.000 € virtuali. Vince chi ha il saldo più alto.</p>
       </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-        <input class="inp" id="lbSearch" type="search" placeholder="Cerca persona o agente…" aria-label="Cerca in classifica" style="width:220px">
-        <div class="tabs" id="lbPeriodTabs"></div>
-        <div class="filters" id="lbFilters" style="margin:0"></div>
-      </div>
+      <div class="lb-stamp" id="lbStamp" aria-live="polite"></div>
     </div>
-    <section class="card" style="padding:6px 8px">
-      <div class="scroll"><table class="tbl lb-tbl" id="leaderboard"></table></div>
-    </section>
+    <div id="lbMe"></div>
+    <div class="lb-controls">
+      <div class="tabs" id="lbFilters" role="group" aria-label="Chi mostrare"></div>
+      <div class="tabs" id="lbPeriodTabs" role="group" aria-label="Periodo"></div>
+      <label class="lb-sort"><span>Ordina per</span>
+        <select class="inp" id="lbSort" aria-label="Ordina per">
+          <option value="equity">Saldo</option>
+          <option value="roi">Rendimento</option>
+          <option value="wr">% schedine vinte</option>
+          <option value="n">Più attivi</option>
+        </select>
+      </label>
+      <input class="inp lb-search" id="lbSearch" type="search" placeholder="Cerca persona o agente…" aria-label="Cerca in classifica">
+    </div>
+    <div class="podium" id="lbPodium" hidden></div>
+    <section class="card lb-list" id="leaderboard" aria-label="Classifica completa"></section>
     <h2>Andamento degli agenti <small>tocca un nome per metterlo in evidenza</small></h2>
     <section class="card chart">
       <div class="chart-box" id="chartBox">

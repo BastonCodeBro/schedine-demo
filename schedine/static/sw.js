@@ -1,4 +1,4 @@
-const CACHE_NAME = "combibet-shell-v25";
+const CACHE_NAME = "combibet-shell-v27";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -47,6 +47,24 @@ self.addEventListener("fetch", (event) => {
         }).catch(() => cached);
         return cached || net;
       })
+    );
+    return;
+  }
+
+  // Dati del motore (data/*.json?t=...): sempre dalla rete. In cache una sola copia per file (senza ?t=),
+  // usata solo offline: prima ogni aggiornamento ne salvava una nuova e la cache cresceva all'infinito.
+  if (url.pathname.includes("/data/")) {
+    const key = url.origin + url.pathname;
+    event.respondWith(
+      fetch(req)
+        .then((resp) => {
+          if (resp && resp.ok) {
+            const copy = resp.clone();
+            caches.open(CACHE_NAME).then((c) => c.put(key, copy)).catch(() => {});
+          }
+          return resp;
+        })
+        .catch(() => caches.match(key))
     );
     return;
   }
