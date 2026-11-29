@@ -2055,8 +2055,8 @@ function renderLeaderboard() {
           ${tags ? `<span class="pod-tags">${tags}</span>` : ""}
         </button>`;
       };
-      // in ordine: il 1° a sinistra e più in alto, poi il 2°, poi il 3° (a scalino)
-      pod.innerHTML = [0, 1, 2].map(i => card(rows[i], i)).join("");
+      // il 1° al centro e più in alto, il 2° a sinistra un gradino sotto, il 3° a destra ancora sotto
+      pod.innerHTML = [1, 0, 2].map(i => card(rows[i], i)).join("");
     }
   }
 
