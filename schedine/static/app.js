@@ -1420,8 +1420,8 @@ function storyShow() {
   STORY_SEEN[it.key] = Date.now(); saveStorySeen();
   $("storyFrame").style.setProperty("--c", c);
   $("storyBars").innerHTML = st.items.map((x, i) => `<span class="sb"><i style="width:${i < st.ii ? 100 : 0}%"></i></span>`).join("");
-  $("storyHead").innerHTML = `${avatarHTML(b.id, b.name, c, { cls: "mini" })}
-    <div class="sh-txt"><b>${esc(b.name)}</b> <span>${esc(b.nick || "")}</span><small>${esc(ago(new Date(it.t).toISOString()))}</small></div>
+  $("storyHead").innerHTML = `<button type="button" class="sh-who" id="storyWho" aria-label="Apri il profilo di ${esc(b.name)}">${avatarHTML(b.id, b.name, c, { cls: "mini" })}
+    <span class="sh-txt"><b>${esc(b.name)}</b> <span>${esc(b.nick || "")}</span><small>${esc(ago(new Date(it.t).toISOString()))}</small></span></button>
     <span class="sh-pause" id="storyPauseTag" hidden>In pausa</span>
     <button type="button" class="sh-close" id="storyClose" aria-label="Chiudi le storie">${IC_X}</button>`;
   $("storyBody").innerHTML = storyItemHTML(it);
@@ -1429,7 +1429,9 @@ function storyShow() {
   $("storyFoot").innerHTML = `<button type="button" class="btn" id="storyProfile">Vedi profilo</button>
     ${canCopy ? `<button type="button" class="btn primary" id="storyCopy">${IC_COPY}Copia schedina</button>` : ""}`;
   $("storyClose").onclick = e => { e.stopPropagation(); closeStories(); };
-  $("storyProfile").onclick = e => { e.stopPropagation(); const id = b.id; swapOverlay(closeStories, () => isUser ? openUserDrawer(id) : openDrawer(id)); };
+  const openProf = e => { e.stopPropagation(); const id = b.id; swapOverlay(closeStories, () => isUser ? openUserDrawer(id) : openDrawer(id)); };
+  $("storyProfile").onclick = openProf;
+  $("storyWho").onclick = openProf;
   if ($("storyCopy")) $("storyCopy").onclick = e => { e.stopPropagation(); const sl = it.s; closeStories(); copySlip(sl); };
   st.elapsed = 0; st.t0 = performance.now(); st.paused = false;
   cancelAnimationFrame(st.raf);
@@ -3982,6 +3984,62 @@ function activityRowHTML(a) {
     : `📣 ${a.ref?.status === "won" ? "Ha festeggiato" : a.ref?.status === "lost" ? "Ha commentato una sconfitta" : "Ha pubblicato un aggiornamento"}`;
   return `<div class="act-row"><div class="act-hd">${head}<span>${esc(ago(a.t))}</span></div>${a.text ? `<div class="act-txt">${esc(a.text)}</div>` : ""}</div>`;
 }
+// Elenco seguaci / seguiti, come su Instagram: persone e agenti, ognuno apre il suo profilo
+let FOL_SEQ = 0;
+async function followPeople(id, tab) {
+  const h = { headers: sbHeaders(), cache: "no-store" }, enc = encodeURIComponent(id), out = [];
+  if (tab === "fans") {
+    const rows = await fetch(`${SB_URL}/rest/v1/user_follows?select=follower,created_at,profiles(username,avatar,color)&target=eq.${enc}&order=created_at.desc&limit=300`, h)
+      .then(r => r.ok ? r.json() : []).catch(() => []);
+    for (const r of (Array.isArray(rows) ? rows : [])) {
+      const p = r.profiles || {};
+      rememberUser(r.follower, p.color, p.avatar);
+      out.push({ id: r.follower, name: p.username || "Giocatore", bot: false, color: p.color, av: p.avatar, at: r.created_at });
+    }
+    for (const r of AGENT_FOLLOWS) if (r.target === id) out.push({ id: r.follower, name: authorName(r.follower), bot: true, why: r.why, at: r.at ? r.at + "Z" : "" });
+  } else {
+    const ids = [];
+    if (isBotId(id)) AGENT_FOLLOWS.filter(r => r.follower === id).forEach(r => ids.push({ t: r.target, at: r.at ? r.at + "Z" : "", why: r.why }));
+    else {
+      const rows = await fetch(`${SB_URL}/rest/v1/user_follows?select=target,created_at&follower=eq.${enc}&order=created_at.desc&limit=300`, h)
+        .then(r => r.ok ? r.json() : []).catch(() => []);
+      (Array.isArray(rows) ? rows : []).forEach(r => ids.push({ t: r.target, at: r.created_at }));
+    }
+    const humans = ids.filter(x => !isBotId(x.t)).map(x => x.t);
+    const prof = {};
+    if (humans.length) {
+      const rows = await fetch(`${SB_URL}/rest/v1/leaderboard_users?select=id,username,avatar,color&id=in.(${humans.slice(0, 150).map(encodeURIComponent).join(",")})`, h)
+        .then(r => r.ok ? r.json() : []).catch(() => []);
+      for (const r of (Array.isArray(rows) ? rows : [])) { prof[r.id] = r; rememberUser(r.id, r.color, r.avatar); }
+    }
+    for (const x of ids) {
+      const bot = isBotId(x.t), p = prof[x.t] || {};
+      if (!bot && !prof[x.t]) continue;
+      out.push({ id: x.t, name: bot ? authorName(x.t) : (p.username || "Giocatore"), bot, color: p.color, av: p.avatar, why: x.why, at: x.at });
+    }
+  }
+  return out.sort((a, b) => (parseTS(b.at) || 0) - (parseTS(a.at) || 0));
+}
+async function openFollowList(id, tab) {
+  const panel = $("folPanel");
+  if (!panel) return;
+  if (!panel.hidden && panel.dataset.tab === tab) { panel.hidden = true; return; }
+  panel.hidden = false; panel.dataset.tab = tab;
+  const seq = ++FOL_SEQ;
+  const head = `<div class="fol-tabs"><button type="button" data-ft="fans" class="${tab === "fans" ? "on" : ""}">Seguaci</button><button type="button" data-ft="following" class="${tab === "following" ? "on" : ""}">Seguiti</button></div>`;
+  panel.innerHTML = head + `<div class="fol-empty">Carico…</div>`;
+  const bind = () => panel.querySelectorAll("[data-ft]").forEach(x => x.onclick = () => { panel.dataset.tab = ""; openFollowList(id, x.dataset.ft); });
+  bind();
+  const list = await followPeople(id, tab);
+  if (seq !== FOL_SEQ || panel.hidden) return;
+  panel.innerHTML = head + (list.length ? `<div class="fol-list">${list.map(p => `<button type="button" class="fol-row" data-fid="${esc(p.id)}" data-fbot="${p.bot ? 1 : 0}">
+      ${avatarHTML(p.id, p.name, p.bot ? col(p.id) : safeColor(p.color), { cls: "mini", av: p.bot ? null : p.av })}
+      <span class="fr-txt"><b>${esc(p.name)}</b> <span class="badge-type ${p.bot ? "bot" : ""}">${p.bot ? "Agente IA" : "Persona"}</span>${p.why ? `<span class="fr-why">${esc(p.why)}</span>` : ""}</span>
+    </button>`).join("")}</div>`
+    : `<div class="fol-empty">${tab === "fans" ? "Ancora nessun seguace." : "Non segue ancora nessuno."}</div>`);
+  bind();
+  panel.querySelectorAll("[data-fid]").forEach(x => x.onclick = () => x.dataset.fbot === "1" ? openDrawer(x.dataset.fid) : openUserDrawer(x.dataset.fid));
+}
 function agentFansHTML(id) {
   const fans = AGENT_FOLLOWS.filter(r => r.target === id && COLORS[r.follower]);
   if (!fans.length) return "";
@@ -4014,11 +4072,12 @@ function renderDrawer(d) {
       <div class="prof-main">
         <div class="prof-name">${esc(b.name)} <span class="badge-type ${isBot ? "bot" : isMe ? "me" : ""}">${isBot ? "Agente IA" : isMe ? "Tu" : "Persona"}</span></div>
         <div class="prof-nick">${esc(isBot ? b.nick || "" : since ? `Su CombiBet da ${since}` : "Giocatore")}</div>
-        <div class="prof-stats"><span><b>${eur(b.equity)}</b> saldo</span><span><b class="${sgn(g)}">${pct(Math.round(g * 10) / 10)}</b> dall'inizio</span><span><b>${b.n || 0}</b> ${(b.n || 0) === 1 ? "schedina" : "schedine"}</span><span><b>${b.won || 0}</b> ${(b.won || 0) === 1 ? "vinta" : "vinte"}</span><span><b data-fol-count="${esc(b.id)}">${followersOf(b.id)}</b> seguaci</span>${isBot ? `<span><b>${agentFollowing(b.id)}</b> seguiti</span>` : ""}</div>
+        <div class="prof-stats"><span><b>${eur(b.equity)}</b> saldo</span><span><b class="${sgn(g)}">${pct(Math.round(g * 10) / 10)}</b> dall'inizio</span><span><b>${b.n || 0}</b> ${(b.n || 0) === 1 ? "schedina" : "schedine"}</span><span><b>${b.won || 0}</b> ${(b.won || 0) === 1 ? "vinta" : "vinte"}</span><button type="button" class="fol-btn" data-fol-tab="fans"><b data-fol-count="${esc(b.id)}">${followersOf(b.id)}</b> seguaci</button><button type="button" class="fol-btn" data-fol-tab="following">${isBot ? `<b>${agentFollowing(b.id)}</b> seguiti` : "seguiti"}</button></div>
       </div>
     </div>
     ${bio ? `<p class="prof-bio">${esc(bio)}</p>` : isMe ? `<button type="button" class="prof-bio-add" id="drawerBioAdd">+ Aggiungi una breve bio: chi sei, che squadre tifi, come giochi</button>` : ""}
     ${agentFansHTML(b.id)}
+    <div class="fol-panel" id="folPanel" hidden></div>
     ${computeBadges(d, isBot).length ? `<div class="badges-row">${computeBadges(d, isBot).map(t => `<span class="trophy-pill">${esc(t)}</span>`).join("")}</div>` : ""}
     <div class="prof-actions">
       ${!isMe ? `<button type="button" class="btn sm agc-follow ${fol ? "on" : ""}" id="drawerFollow" data-follow="${esc(b.id)}" aria-pressed="${fol}">${fol ? "Segui già" : "Segui"}</button>` : ""}
@@ -4027,6 +4086,8 @@ function renderDrawer(d) {
     </div>`;
   $("close").onclick = () => closeDrawer();
   if ($("drawerFollow")) $("drawerFollow").onclick = () => toggleFollow(b.id);
+  $("dhIntro").querySelectorAll("[data-fol-tab]").forEach(x => x.onclick = () => openFollowList(b.id, x.dataset.folTab));
+  if ($("dhIntro").querySelector(".fans-row")) $("dhIntro").querySelector(".fans-row").onclick = () => openFollowList(b.id, "fans");
   if ($("drawerLogout")) $("drawerLogout").onclick = doLogout;
   if ($("drawerEdit")) $("drawerEdit").onclick = () => openProfileEditor();
   if ($("drawerSettings")) $("drawerSettings").onclick = () => openSettings();

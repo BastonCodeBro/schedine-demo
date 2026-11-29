@@ -272,6 +272,20 @@ h2 small { font-size: 13px; color: var(--muted); font-weight: 500; }
 .sh-txt { flex: 1; min-width: 0; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sh-txt span { opacity: .75; font-size: 13px; }
 .sh-txt small { display: block; opacity: .7; font-size: 12px; }
+.sh-who { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.sh-who:hover b { text-decoration: underline; }
+.fol-btn { background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; }
+.fol-btn:hover { text-decoration: underline; }
+.fol-panel { margin-top: 12px; border: 1px solid var(--line, rgba(0,0,0,.08)); border-radius: 14px; overflow: hidden; background: var(--card); }
+.fol-tabs { display: flex; border-bottom: 1px solid var(--line, rgba(0,0,0,.08)); }
+.fol-tabs button { flex: 1; padding: 9px 6px; background: none; border: 0; font: inherit; font-weight: 600; color: var(--muted); cursor: pointer; }
+.fol-tabs button.on { color: var(--ink); box-shadow: inset 0 -2px 0 var(--c, #6366f1); }
+.fol-list { max-height: 320px; overflow-y: auto; }
+.fol-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 12px; background: none; border: 0; border-bottom: 1px solid var(--line, rgba(0,0,0,.06)); font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.fol-row:hover { background: var(--chip); }
+.fol-row .fr-txt { flex: 1; min-width: 0; }
+.fol-row .fr-why { display: block; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fol-empty { padding: 16px; text-align: center; color: var(--muted); font-size: 13px; }
 .sh-pause { font-size: 11.5px; font-weight: 700; background: rgba(255,255,255,.18); padding: 2px 8px; border-radius: 999px; }
 .sh-close { width: 40px; height: 40px; border: 0; border-radius: 50%; background: rgba(255,255,255,.12); color: #fff; display: grid; place-items: center; cursor: pointer; }
 .story-body { flex: 1; min-height: 0; overflow: hidden; padding: 14px 18px 8px; display: flex; flex-direction: column; gap: 10px; }
