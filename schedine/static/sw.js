@@ -1,4 +1,4 @@
-const CACHE_NAME = "combibet-shell-v28";
+const CACHE_NAME = "combibet-shell-v29";
 const SHELL_ASSETS = [
   "./",
   "./index.html",

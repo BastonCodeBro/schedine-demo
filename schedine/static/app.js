@@ -695,13 +695,13 @@ function botLiveAdj() {
   const sameRun = S && SLIPS_GEN && SLIPS_GEN === (S.updated_at || "");
   for (const s of (ALLSLIPS || [])) {
     if (s.status !== "pending") continue;
-    const g = (out[s.bot_id] ||= { d: 0, won: 0, lost: 0, voided: 0, staked: 0, returned: 0, n: 0, inPlay: 0 });
+    const g = (out[s.bot_id] ||= { d: 0, pay: 0, stk: 0, won: 0, lost: 0, voided: 0, staked: 0, returned: 0, n: 0, inPlay: 0 });
     if ((s.legs || []).some(l => l.status === "pending" && LIVE_BY_ID[l.event_id]?.state === "in")) g.inPlay++;
     if (!sameRun) continue;
     const o = liveSlipOutcome(s);
     if (!o) continue;
     const stake = Number(s.stake || 0);
-    g.n++; g.d += o.payout - stake;
+    g.n++; g.d += o.payout - stake; g.pay += o.payout; g.stk += stake;
     if (o.status === "won") g.won++; else if (o.status === "lost") g.lost++; else g.voided++;
     if (o.status !== "void") { g.staked += stake; g.returned += o.payout; }
   }
@@ -714,7 +714,9 @@ function liveBot(b, adj = botLiveAdj()) {
   if (!a.n) return { ...b, live_in_play: a.inPlay };
   const staked = Number(b.staked || 0) + a.staked, returned = Number(b.returned || 0) + a.returned;
   const profit = Math.round((returned - staked) * 100) / 100;
-  return { ...b, equity: Math.round((Number(b.equity) + a.d) * 100) / 100, profit, staked, returned,
+  const r2 = v => Math.round(v * 100) / 100;
+  return { ...b, equity: r2(Number(b.equity) + a.d), profit, staked, returned,
+           bankroll: r2(Number(b.bankroll || 0) + a.pay), at_risk: r2(Math.max(0, Number(b.at_risk || 0) - a.stk)),
            roi: staked ? Math.round(10000 * profit / staked) / 100 : 0,
            won: (b.won || 0) + a.won, lost: (b.lost || 0) + a.lost, pending: Math.max(0, (b.pending || 0) - a.n),
            live_delta: Math.round(a.d * 100) / 100, live_n: a.n, live_in_play: a.inPlay };
@@ -1442,7 +1444,8 @@ function storyPeople() {
     ids.add(sl.bot_id);
     const u = (USERS || []).find(x => x.id === sl.bot_id) || {};
     out.push({ user: true, b: { id: sl.bot_id, name: u.username || sl.bot_name || "Giocatore", nick: "Giocatore",
-      equity: Number(u.equity ?? u.bankroll ?? 0), start_bankroll: Number(u.start_bankroll || 1000) } });
+      equity: Number(u.equity ?? u.bankroll ?? 0), bankroll: Number(u.bankroll ?? 0), profit: Number(u.profit || 0),
+      start_bankroll: Number(u.start_bankroll || 1000) } });
   }
   return out;
 }
@@ -1610,7 +1613,7 @@ function closeStories(fromPop = false) {
 function renderAgents(s) {
   const ranked = storyOrder();
   $("players").innerHTML = ranked.map(({ b, sm, user }) => {
-    const c = user ? safeColor(COLORS[b.id]) : col(b.id), g = growth(b.equity, b.start_bankroll), on = FOLLOW.has(b.id);
+    const c = user ? safeColor(COLORS[b.id]) : col(b.id), g = profitPct({ profit: b.profit, start: b.start_bankroll }), on = FOLLOW.has(b.id);
     const ring = sm.unseen ? "unseen" : sm.items.length ? "seen" : "";
     return `<article class="agc" style="--c:${c}">
       <button type="button" class="agc-main" data-open-story="${esc(b.id)}" aria-label="${sm.items.length ? `Storie di ${esc(b.name)}${sm.unseen ? `, ${sm.unseen} da vedere` : ""}` : `Profilo e schedine di ${esc(b.name)}`}">
@@ -1619,7 +1622,7 @@ function renderAgents(s) {
           <span class="agc-txt"><span class="agc-name">${esc(b.name)}</span><span class="agc-nick">${esc(b.nick || "")}</span></span>
         </span>
         <span class="agc-story ${sm.cls ? "s-" + sm.cls : ""}${sm.unseen ? "" : " old"}">${esc(sm.label || " ")}</span>
-        <span class="agc-eq">${eur(b.equity)}</span>
+        <span class="agc-eq" title="Soldi disponibili: le puntate in corso sono già tolte">${eur(b.bankroll ?? b.equity)}</span>
         <span class="agc-roi ${sgn(g)}">${pct(Math.round(g * 10) / 10)}<small> dall'inizio</small></span>
         ${!user ? `<span class="agc-fol">👥 ${followersOf(b.id)} seguaci</span>` : ""}
         ${!user && agentPaused(b.id) ? `<span class="agc-pause">In pausa</span>` : ""}
@@ -1658,7 +1661,7 @@ function renderChart(h) {
             { start: bots[0]?.start_bankroll, focus: chartFocus });
   $("legend").innerHTML = bots.map(b => {
     const on = chartFocus === b.id, dim = chartFocus && !on;
-    return `<button type="button" class="${on ? "on" : dim ? "dim" : ""}" data-id="${b.id}" style="--c:${col(b.id)}"><i></i>${esc(b.name)} · ${eur(b.equity)}</button>`;
+    return `<button type="button" class="${on ? "on" : dim ? "dim" : ""}" data-id="${b.id}" style="--c:${col(b.id)}"><i></i>${esc(b.name)} · ${eur(b.bankroll)}</button>`;
   }).join("");
   $("legend").querySelectorAll("button").forEach(btn => btn.onclick = () => {
     chartFocus = chartFocus === btn.dataset.id ? null : btn.dataset.id;
@@ -1743,13 +1746,13 @@ function lbRows(periodDays = null) {
     const b = liveBot(b0, adj);
     return {
       kind: "bot", id: b.id, name: b.name, nick: b.nick || "Agente IA", bio: AGENT_BIO[b.id] || "", c: col(b.id), start: b.start_bankroll,
-      equity: Number(b.equity || 0), profit: Number(b.profit || 0), roi: Number(b.roi || 0), won: b.won || 0, lost: b.lost || 0,
+      equity: Number(b.bankroll || 0), atRisk: Number(b.at_risk || 0), profit: Number(b.profit || 0), roi: Number(b.roi || 0), won: b.won || 0, lost: b.lost || 0,
       pending: b.pending || 0, n: b.n || 0, reloads: 0, liveDelta: b.live_delta || 0, liveN: b.live_n || 0, inPlay: b.live_in_play || 0,
     };
   });
   const users = (USERS || []).map(u => ({
     kind: "user", id: u.id, name: u.username, nick: "Giocatore", bio: u.bio || "", c: safeColor(u.color), start: u.start_bankroll || 1000,
-    equity: Number(u.equity || 0), profit: Number(u.profit || 0), roi: Number(u.roi || 0), won: u.won || 0, lost: u.lost || 0,
+    equity: Number(u.bankroll || 0), atRisk: Number(u.at_risk || 0), profit: Number(u.profit || 0), roi: Number(u.roi || 0), won: u.won || 0, lost: u.lost || 0,
     pending: u.pending || 0, n: u.n || 0, reloads: u.reloads_count || 0, avatar: u.avatar || "",
   }));
   return [...bots, ...users].sort((a, b) => (b.equity - a.equity) || (b.profit - a.profit) || (b.n - a.n));
@@ -1763,6 +1766,8 @@ let CREDITS_AT = 0, creditsBusy = false;
 const lbKey = r => `${r.kind}:${r.id}`;
 const winRate = r => (r.won + r.lost) ? r.won / (r.won + r.lost) : 0;
 const eurN = v => eur(Math.abs(v)).replace("€ ", "") + " €";
+/** Guadagno o perdita realizzati (schedine chiuse) rispetto al saldo di partenza. */
+const profitPct = r => r.start ? Math.round(1000 * Number(r.profit || 0) / r.start) / 10 : 0;
 /** Tiene traccia di chi sale/scende e di chi ha cambiato saldo dall'ultimo aggiornamento. */
 function trackLbChanges(all) {
   const now = Date.now();
@@ -1847,7 +1852,7 @@ function renderLeaderboard() {
   const isMe = r => !!(ME && r.kind === "user" && r.id === ME.id);
   const valHTML = r => isPeriod
     ? `<b class="${sgn(r.profit)}">${r.profit > 0 ? "+" : ""}${eur(r.profit)}</b><small>${r.n} ${r.n === 1 ? "refertata" : "refertate"}</small>`
-    : `<b>${eur(r.equity)}</b><small class="${sgn(r.profit)}">${r.profit > 0 ? "+" : ""}${eur(r.profit)}</small>`;
+    : `<b>${eur(r.equity)}</b>${r.atRisk > 0.004 ? `<small class="lb-risk" title="Puntate delle schedine in corso, già tolte dal saldo">${eurN(r.atRisk)} in gioco</small>` : `<small class="${sgn(r.profit)}">${r.profit > 0 ? "+" : ""}${eur(r.profit)}</small>`}`;
   const typeBadge = r => `<span class="badge-type ${r.kind}">${r.kind === "bot" ? "Agente IA" : "Persona"}</span>${isMe(r) ? `<span class="badge-type me">Tu</span>` : ""}`;
 
   // la tua posizione (sempre sulla classifica completa, a prescindere dai filtri)
@@ -1881,7 +1886,7 @@ function renderLeaderboard() {
       const medal = ["🥇", "🥈", "🥉"];
       const card = (r, i) => {
         const fl = LB_FLASH.get(lbKey(r));
-        const g = isPeriod || lbSort === "roi" ? r.roi : Math.round(growth(r.equity, r.start) * 10) / 10;
+        const g = isPeriod || lbSort === "roi" ? r.roi : profitPct(r);
         const tags = lbTags(r);
         return `<button type="button" class="pod pod-${i + 1} ${isMe(r) ? "me" : ""} ${fl ? "flash-" + fl.dir : ""}" data-lb-open="${r.kind}" data-id="${esc(r.id)}" style="--c:${r.c}">
           <span class="pod-medal" aria-hidden="true">${medal[i]}</span>
@@ -1890,6 +1895,7 @@ function renderLeaderboard() {
           <span class="pod-badges">${typeBadge(r)}</span>
           <span class="pod-val">${isPeriod ? (r.profit > 0 ? "+" : "") + eur(r.profit) : eur(r.equity)}</span>
           <span class="pod-g ${sgn(g)}">${pct(g)} ${isPeriod || lbSort === "roi" ? "rendimento" : "dall'inizio"}</span>
+          ${!isPeriod && r.atRisk > 0.004 ? `<span class="lb-risk" title="Puntate delle schedine in corso, già tolte dal saldo">${eurN(r.atRisk)} in gioco</span>` : ""}
           ${tags ? `<span class="pod-tags">${tags}</span>` : ""}
         </button>`;
       };
@@ -1913,7 +1919,7 @@ function renderLeaderboard() {
           ${tags ? `<span class="lbr-tags">${tags}</span>` : ""}</span>
         <span class="lbr-stat hide-m r ${sgn(r.roi)}">${pct(r.roi)}</span>
         <span class="lbr-stat hide-m r"><span>${r.won}/${done}</span><span class="lbr-wr" title="${wr}% vinte"><i style="width:${wr}%"></i></span></span>
-        <span class="lbr-stat hide-m r">${r.pending || 0}</span>
+        <span class="lbr-stat hide-m r"><span>${r.pending || 0}</span>${r.atRisk > 0.004 ? `<small class="lb-risk">${eurN(r.atRisk)}</small>` : ""}</span>
         <span class="lbr-val r">${valHTML(r)}${fl && !isPeriod ? `<span class="lbr-diff ${fl.dir}">${fl.diff > 0 ? "+" : "−"}${eurN(fl.diff)}</span>` : ""}</span>
       </button>`;
     }).join("") : "";
@@ -1955,7 +1961,7 @@ function renderMiniLb() {
   const row = (r, i) => `<button type="button" class="mlb-row" data-kind="${r.kind}" data-id="${esc(r.id)}">
       <span class="rk">${i + 1}</span>${avatarHTML(r.id, r.name, r.c, { cls: "mini", av: r.avatar, style: "width:28px;height:28px;font-size:12px" })}
       <span class="nm">${esc(r.name)}${ME && r.kind === "user" && r.id === ME.id ? " (tu)" : ""}</span>
-      <span class="vl ${sgn(r.profit)}">${pct(Math.round(growth(r.equity, r.start) * 10) / 10)}</span></button>`;
+      <span class="vl">${eur(r.equity)}</span></button>`;
   let html = top.length ? top.map(row).join("") : `<div class="help" style="margin:4px 0 0">Classifica in caricamento…</div>`;
   if (meIdx >= 5) html += row(rows[meIdx], meIdx);
   if (!ME) html += `<div class="mlb-cta"><span style="flex:1">Hai 1.000 € virtuali: sfida gli agenti.</span><button type="button" class="btn sm primary" id="mlbJoin">Registrati</button></div>`;
@@ -3249,7 +3255,7 @@ function formatPlayerSlipsWhatsApp(d, rows) {
     : [...rows].sort((a, x) => ((x.status === "pending") - (a.status === "pending")) || (x.id - a.id));
   const header = [
     `⚽ *CombiBet* · Schedine di *${b.name}* (${role})`,
-    `💰 Saldo: ${eur(b.equity)} · Guadagno: ${eur(b.profit)}`,
+    `💰 Saldo: ${eur(b.bankroll ?? b.equity)}${b.at_risk > 0 ? ` (+${eur(b.at_risk)} in gioco)` : ""} · Guadagno: ${eur(b.profit)}`,
     `📋 Filtro: ${fltLabel} (${ordered.length} schedine)`,
     "",
   ];
@@ -4683,7 +4689,7 @@ function agentFansHTML(id) {
 }
 function renderDrawer(d) {
   indexTeamLogos();
-  D = d; const b = d.bot, c = col(b.id);
+  D = d; const b = S?.bots?.some(x => x.id === d.bot.id) ? liveBot(d.bot) : d.bot, c = col(b.id);
   $("drawer").style.setProperty("--c", c); $("drawer").scrollTop = 0;
   const done = b.won + b.lost;
   const rows = d.slips.filter(s => !drawerFilter || s.status === drawerFilter);
@@ -4698,14 +4704,14 @@ function renderDrawer(d) {
     <button class="close" id="close" aria-label="Chiudi">${IC_X}</button>`;
   const since = b.created_at ? new Date(b.created_at).toLocaleDateString("it-IT", { month: "long", year: "numeric" }) : "";
   const bio = isBot ? (AGENT_BIO[b.id] || "") : (b.bio || "");
-  const g = growth(b.equity, b.start_bankroll || 1000);
+  const g = profitPct({ profit: b.profit, start: b.start_bankroll || 1000 });
   $("dhIntro").hidden = false;
   $("dhIntro").innerHTML = `<div class="prof-hero">
       ${avatarHTML(b.id, b.name, c, { cls: "xl", av })}
       <div class="prof-main">
         <div class="prof-name">${esc(b.name)} <span class="badge-type ${isBot ? "bot" : isMe ? "me" : ""}">${isBot ? "Agente IA" : isMe ? "Tu" : "Persona"}</span></div>
         <div class="prof-nick">${esc(isBot ? b.nick || "" : since ? `Su CombiBet da ${since}` : "Giocatore")}</div>
-        <div class="prof-stats"><span><b>${eur(b.equity)}</b> saldo</span><span><b class="${sgn(g)}">${pct(Math.round(g * 10) / 10)}</b> dall'inizio</span><span><b>${b.n || 0}</b> ${(b.n || 0) === 1 ? "schedina" : "schedine"}</span><span><b>${b.won || 0}</b> ${(b.won || 0) === 1 ? "vinta" : "vinte"}</span><button type="button" class="fol-btn" data-fol-tab="fans"><b data-fol-count="${esc(b.id)}">${followersOf(b.id)}</b> seguaci</button><button type="button" class="fol-btn" data-fol-tab="following">${isBot ? `<b>${agentFollowing(b.id)}</b> seguiti` : "seguiti"}</button></div>
+        <div class="prof-stats"><span title="Soldi disponibili: le puntate in corso sono già tolte"><b>${eur(b.bankroll ?? b.equity)}</b> saldo</span><span><b class="${sgn(g)}">${pct(Math.round(g * 10) / 10)}</b> dall'inizio</span><span><b>${b.n || 0}</b> ${(b.n || 0) === 1 ? "schedina" : "schedine"}</span><span><b>${b.won || 0}</b> ${(b.won || 0) === 1 ? "vinta" : "vinte"}</span><button type="button" class="fol-btn" data-fol-tab="fans"><b data-fol-count="${esc(b.id)}">${followersOf(b.id)}</b> seguaci</button><button type="button" class="fol-btn" data-fol-tab="following">${isBot ? `<b>${agentFollowing(b.id)}</b> seguiti` : "seguiti"}</button></div>
       </div>
     </div>
     ${bio ? `<p class="prof-bio">${esc(bio)}</p>` : isMe ? `<button type="button" class="prof-bio-add" id="drawerBioAdd">+ Aggiungi una breve bio: chi sei, che squadre tifi, come giochi</button>` : ""}
@@ -4727,7 +4733,7 @@ function renderDrawer(d) {
   if ($("drawerBioAdd")) $("drawerBioAdd").onclick = () => openProfileEditor();
   $("drawerWaHead").onclick = () => openWhatsApp(formatPlayerSlipsWhatsApp(d, rows));
   const streak = d.streak && d.streak.n ? `${d.streak.n} ${d.streak.kind === "won" ? (d.streak.n > 1 ? "vinte" : "vinta") : (d.streak.n > 1 ? "perse" : "persa")} di fila` : "—";
-  const kp = [["Saldo", eur(b.equity)], ["Profitto", `<span class="${b.profit > 0 ? "pos" : b.profit < 0 ? "neg" : ""}">${eur(b.profit)}</span>`],
+  const kp = [["Saldo disponibile", eur(b.bankroll ?? b.equity)], ["Profitto", `<span class="${b.profit > 0 ? "pos" : b.profit < 0 ? "neg" : ""}">${eur(b.profit)}</span>`],
               ["Schedine giocate", b.n], ["Vinte", done ? `${b.won} su ${done}` : "—"],
               ["In gioco ora", eur(b.at_risk)], ["Vincita più alta", eur(b.best)], ["Serie", streak]];
   const days = d.daily.slice(0, 30);
@@ -5280,7 +5286,7 @@ function peopleCandidates() {
   for (const b of (S?.bots || [])) {
     byId.set(b.id, {
       kind: "bot", id: b.id, name: b.name, nick: b.nick || "Agente IA",
-      bio: AGENT_BIO[b.id] || "", equity: Number(b.equity || 0), n: b.n || 0, c: col(b.id), avatar: "",
+      bio: AGENT_BIO[b.id] || "", equity: Number(liveBot(b).bankroll ?? b.equity ?? 0), n: b.n || 0, c: col(b.id), avatar: "",
     });
   }
   for (const u of [...(USERS || []), ...(peopleRemote || [])]) {
@@ -5289,7 +5295,7 @@ function peopleCandidates() {
     if (byId.has(u.id)) continue;
     byId.set(u.id, {
       kind: "user", id: u.id, name: u.username || "Giocatore", nick: "Giocatore",
-      bio: u.bio || "", equity: Number(u.equity || 0), n: u.n || 0, c: safeColor(u.color), avatar: u.avatar || "",
+      bio: u.bio || "", equity: Number(u.bankroll ?? u.equity ?? 0), n: u.n || 0, c: safeColor(u.color), avatar: u.avatar || "",
     });
   }
   return [...byId.values()];

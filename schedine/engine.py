@@ -315,8 +315,11 @@ class Engine:
             """SELECT s.id, s.bot_id, s.stake, s.system_json
                FROM slips s
                WHERE s.status='pending'
-                 AND NOT EXISTS (SELECT 1 FROM legs l WHERE l.slip_id=s.id AND l.status='pending')
-                 AND EXISTS (SELECT 1 FROM legs l WHERE l.slip_id=s.id)""")
+                 AND EXISTS (SELECT 1 FROM legs l WHERE l.slip_id=s.id)
+                 AND (NOT EXISTS (SELECT 1 FROM legs l WHERE l.slip_id=s.id AND l.status='pending')
+                      -- multipla (non sistema) con una selezione persa: e' persa, si chiude subito
+                      OR (COALESCE(s.system_json, '') = ''
+                          AND EXISTS (SELECT 1 FROM legs l WHERE l.slip_id=s.id AND l.status='lost')))""")
         with self.db.lock:
             for s in slips:
                 legs_rows = [
