@@ -1,0 +1,278 @@
+// Controllo di ogni minuto (pg_cron) e di ogni giro su GitHub:
+// 1) gol in diretta nelle partite delle schedine delle persone -> notifica "gol"
+// 2) refertazione delle partite finite -> vincite accreditate subito sul saldo
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const ALLOWED_ORIGINS = new Set([
+  "https://bastoncodebro.github.io",
+  "http://127.0.0.1:8000",
+  "http://localhost:8000",
+]);
+
+function corsHeaders(req: Request): Record<string, string> {
+  const origin = req.headers.get("origin") || "";
+  const allow = ALLOWED_ORIGINS.has(origin) ? origin : "https://bastoncodebro.github.io";
+  return {
+    "Access-Control-Allow-Origin": allow,
+    "Vary": "Origin",
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-cron-secret",
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+  };
+}
+
+const json = (req: Request, body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders(req), "Content-Type": "application/json" },
+  });
+
+async function sha256Hex(text: string): Promise<string> {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+const FINAL = new Set(["STATUS_FULL_TIME", "STATUS_FINAL"]);
+const EXTRA = new Set(["STATUS_FINAL_AET", "STATUS_FINAL_PEN", "STATUS_END_OF_EXTRATIME"]);
+const DEAD = new Set(["STATUS_POSTPONED", "STATUS_CANCELED", "STATUS_ABANDONED", "STATUS_FORFEIT", "STATUS_SUSPENDED"]);
+const ESPN = "https://site.api.espn.com/apis/site/v2/sports/soccer/all";
+
+type Score = { h: number; a: number; hth: number | null; hta: number | null };
+
+function parseMinute(disp: unknown): number | null {
+  const m = /^\s*(\d+)/.exec(String(disp ?? ""));
+  return m ? Number(m[1]) : null;
+}
+
+function parseEspnSummary(d: any): { dead?: boolean; score?: Score | null } | null {
+  const comp = d?.header?.competitions?.[0];
+  const st = comp?.status?.type;
+  if (!st) return null;
+  const stName = String(st.name || "");
+  if (DEAD.has(stName)) return { dead: true };
+  if (!st.completed || (!FINAL.has(stName) && !EXTRA.has(stName))) return null;
+
+  const comps = comp.competitors || [];
+  const hc = comps.find((c: any) => c.homeAway === "home");
+  const ac = comps.find((c: any) => c.homeAway === "away");
+  if (!hc || !ac) return null;
+
+  const teams: Record<string, "home" | "away"> = {
+    [String(hc.team?.id)]: "home",
+    [String(ac.team?.id)]: "away",
+  };
+  const finalScore = { home: Number(hc.score || 0), away: Number(ac.score || 0) };
+  const details = d?.keyEvents || d?.scoringPlays || comp?.details || [];
+  const goals: Array<{ side: "home" | "away"; min: number; own: boolean }> = [];
+
+  for (const item of details) {
+    if (!item?.scoringPlay || item?.shootout) continue;
+    const side = teams[String(item?.team?.id)];
+    const min = parseMinute(item?.clock?.displayValue);
+    if (!side || min === null) continue;
+    goals.push({ side, min, own: Boolean(item.ownGoal) });
+  }
+
+  const count = (flipOwn: boolean, upto: number) => {
+    const c = { home: 0, away: 0 };
+    for (const g of goals) {
+      if (g.min > upto) continue;
+      const side = g.own && flipOwn ? (g.side === "home" ? "away" : "home") : g.side;
+      c[side] += 1;
+    }
+    return c;
+  };
+  const consistent = (flip: boolean) => {
+    const c = count(flip, 999);
+    return c.home === finalScore.home && c.away === finalScore.away;
+  };
+
+  let flip: boolean | null = null;
+  if (consistent(false)) flip = false;
+  else if (consistent(true)) flip = true;
+
+  if (FINAL.has(stName)) {
+    const ht = flip !== null ? count(flip, 45) : null;
+    return { score: { h: finalScore.home, a: finalScore.away, hth: ht ? ht.home : null, hta: ht ? ht.away : null } };
+  }
+  if (flip === null) return { score: null };
+  const ft = count(flip, 90);
+  const ht = count(flip, 45);
+  return { score: { h: ft.home, a: ft.away, hth: ht.home, hta: ht.away } };
+}
+
+function settleOutcome(market: string, sel: string, sc: Score | null): "won" | "lost" | "void" {
+  if (!sc) return "void";
+  let h = sc.h, a = sc.a;
+  if (market.startsWith("HT")) {
+    if (sc.hth === null || sc.hta === null) return "void";
+    h = sc.hth; a = sc.hta;
+  }
+  let res: boolean | null = null;
+  if (market === "1X2" || market === "HT1X2") {
+    res = sel === "1" ? h > a : sel === "X" ? h === a : sel === "2" ? h < a : null;
+  } else if (market === "DC") {
+    res = sel === "1X" ? h >= a : sel === "12" ? h !== a : sel === "X2" ? h <= a : null;
+  } else if (market === "DNB") {
+    if (h === a) return "void";
+    res = sel === "1" ? h > a : sel === "2" ? a > h : null;
+  } else if (market.startsWith("OU") || market.startsWith("HTOU")) {
+    const line = Number(market.replace(/^H?T?OU/, ""));
+    if (Number.isFinite(line)) res = sel === "Over" ? h + a > line : sel === "Under" ? h + a < line : null;
+  } else if (market === "GGNG") {
+    const gg = h > 0 && a > 0;
+    res = sel === "GG" ? gg : sel === "NG" ? !gg : null;
+  } else if (market === "PD") {
+    res = sel === "Pari" ? (h + a) % 2 === 0 : sel === "Dispari" ? (h + a) % 2 === 1 : null;
+  } else if (market.startsWith("HOU") || market.startsWith("AOU")) {
+    const line = Number(market.slice(3));
+    const val = market.startsWith("H") ? h : a;
+    if (Number.isFinite(line)) res = sel === "Over" ? val > line : sel === "Under" ? val < line : null;
+  } else if (market === "MG") {
+    const m = /^(\d+)-(\d+)$/.exec(sel);
+    if (m) res = h + a >= Number(m[1]) && h + a <= Number(m[2]);
+  } else if (market === "CS") {
+    if (sel === "Altro") res = h > 3 || a > 3;
+    else {
+      const m = /^(\d+)-(\d+)$/.exec(sel);
+      if (m) res = h === Number(m[1]) && a === Number(m[2]);
+    }
+  } else if (market === "COMBO") {
+    const [r, ou] = sel.split("+");
+    const rOk = r === "1" ? h > a : r === "X" ? h === a : r === "2" ? h < a : false;
+    const oOk = ou === "Over" ? h + a > 2.5 : ou === "Under" ? h + a < 2.5 : false;
+    res = rOk && oOk;
+  } else if (market.startsWith("AH")) {
+    const line = Number(market.slice(2));
+    if (Number.isFinite(line)) res = sel === "1" ? h + line > a : sel === "2" ? h + line < a : null;
+  }
+  if (res === null) return "void";
+  return res ? "won" : "lost";
+}
+
+const ymd = (ms: number) => new Date(ms).toISOString().slice(0, 10).replace(/-/g, "");
+
+/** Gol in diretta: punteggi ESPN delle partite con giocate delle persone ancora aperte. */
+async function liveGoals(admin: any): Promise<number> {
+  const now = Date.now();
+  const { data: legs } = await admin
+    .from("user_legs")
+    .select("event_id")
+    .eq("status", "pending")
+    .gt("kickoff", new Date(now - 150 * 60_000).toISOString())
+    .lt("kickoff", new Date(now + 2 * 60_000).toISOString())
+    .limit(500);
+  const fullId = new Map<string, string>();
+  for (const l of legs || []) fullId.set(String(l.event_id).replace(/^espn-/, ""), String(l.event_id));
+  const wanted = new Set<string>(fullId.keys());
+  if (!wanted.size) return 0;
+  let notified = 0;
+  const days = new Set([ymd(now), ymd(now - 3 * 3600_000)]);
+  for (const day of days) {
+    let data: any = null;
+    try {
+      const r = await fetch(`${ESPN}/scoreboard?dates=${day}&limit=1000`);
+      if (r.ok) data = await r.json();
+    } catch { continue; }
+    for (const ev of data?.events || []) {
+      const id = String(ev?.id || "");
+      if (!wanted.has(id)) continue;
+      wanted.delete(id);
+      const comp = ev?.competitions?.[0];
+      const state = comp?.status?.type?.state;
+      if (state !== "in" && state !== "post") continue;
+      const hc = (comp?.competitors || []).find((c: any) => c.homeAway === "home");
+      const ac = (comp?.competitors || []).find((c: any) => c.homeAway === "away");
+      const h = Number(hc?.score), a = Number(ac?.score);
+      if (!Number.isFinite(h) || !Number.isFinite(a)) continue;
+      const { data: n } = await admin.rpc("record_live_score", { p_event_id: fullId.get(id) || id, p_h: h, p_a: a });
+      notified += Number(n || 0);
+    }
+  }
+  return notified;
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders(req) });
+  if (req.method !== "POST") return json(req, { error: "Metodo non consentito" }, 405);
+
+  const admin = createClient(
+    Deno.env.get("SUPABASE_URL") ?? "",
+    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "",
+  );
+
+  const rawSecret = (req.headers.get("x-cron-secret") || "").trim();
+  if (!rawSecret || rawSecret.length > 256) {
+    return json(req, { error: "Non autorizzato" }, 401);
+  }
+  const secretHex = await sha256Hex(rawSecret);
+  let ok = false;
+  for (const key of ["internal", "settle_slips"]) {
+    const { data } = await admin.rpc("verify_cron_secret", { p_key: key, p_sha256_hex: secretHex });
+    if (data === true) { ok = true; break; }
+  }
+  if (!ok) return json(req, { error: "Non autorizzato" }, 401);
+
+  let goals = 0;
+  try { goals = await liveGoals(admin); } catch (e) { console.error("live goals:", e); }
+
+  // Una partita dura almeno ~95 minuti dal calcio d'inizio: prima non serve chiedere il risultato finale
+  const cutoff = new Date(Date.now() - 95 * 60_000).toISOString();
+  const { data: pending, error: qErr } = await admin
+    .from("user_legs")
+    .select("id, event_id, kickoff, market, selection")
+    .eq("status", "pending")
+    .lt("kickoff", cutoff)
+    .limit(300);
+
+  if (qErr) {
+    console.error("settle-slips query error:", qErr.message);
+    return json(req, { error: "Errore interno" }, 500);
+  }
+
+  const byEvent = new Map<string, NonNullable<typeof pending>>();
+  for (const leg of pending || []) {
+    const arr = byEvent.get(leg.event_id) || [];
+    arr.push(leg);
+    byEvent.set(leg.event_id, arr);
+  }
+
+  const diag: string[] = [];
+  let eventsChecked = 0;
+  let legsSettled = 0;
+  const staleCutoff = Date.now() - 4 * 86_400_000;
+
+  for (const [eventId, legs] of Array.from(byEvent.entries()).slice(0, 30)) {
+    eventsChecked += 1;
+    const kickMs = Date.parse(legs[0].kickoff);
+    if (Number.isFinite(kickMs) && kickMs < staleCutoff) {
+      const ids = legs.map((l) => l.id);
+      await admin.from("user_legs").update({ status: "void", score_json: null }).in("id", ids);
+      legsSettled += ids.length;
+      continue;
+    }
+    const espnId = eventId.replace(/^espn-/, "");
+    let parsed: { dead?: boolean; score?: Score | null } | null = null;
+    try {
+      const r = await fetch(`${ESPN}/summary?event=${encodeURIComponent(espnId)}`);
+      if (r.ok) {
+        const d = await r.json();
+        parsed = parseEspnSummary(d);
+        if (!parsed && diag.length < 5) diag.push(`${espnId}:${d?.header?.competitions?.[0]?.status?.type?.name || "?"}`);
+      } else if (diag.length < 5) diag.push(`${espnId}:http${r.status}`);
+    } catch (e) {
+      if (diag.length < 5) diag.push(`${espnId}:err ${String(e).slice(0, 60)}`);
+      continue;
+    }
+    if (!parsed) continue;
+    for (const leg of legs) {
+      const status = parsed.dead ? "void" : settleOutcome(leg.market, leg.selection, parsed.score ?? null);
+      await admin.from("user_legs").update({ status, score_json: parsed.score ?? null }).eq("id", leg.id);
+      legsSettled += 1;
+    }
+  }
+
+  const { data: slipsSettled } = await admin.rpc("settle_ready_slips");
+  return json(req, { ok: true, goals, events_checked: eventsChecked, legs_settled: legsSettled, slips_settled: slipsSettled || 0, diag });
+});

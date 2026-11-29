@@ -65,29 +65,38 @@ self.addEventListener("fetch", (event) => {
 });
 
 self.addEventListener("push", (event) => {
-  let payload = { title: "CombiBet", body: "Nuovo aggiornamento su CombiBet!", url: "./" };
+  let payload = { title: "CombiBet", body: "Nuovo aggiornamento su CombiBet!", url: "./?notif=1" };
   try {
     if (event.data) payload = { ...payload, ...event.data.json() };
   } catch (e) {
     if (event.data) payload.body = event.data.text();
   }
-  event.waitUntil(
-    self.registration.showNotification(payload.title || "CombiBet", {
-      body: payload.body || "",
-      icon: "./icons/icon-192.png",
-      badge: "./icons/icon-192.png",
-      data: { url: payload.url || "./" },
-    })
-  );
+  const opts = {
+    body: payload.body || "",
+    icon: "./icons/icon-192.png",
+    badge: "./icons/icon-192.png",
+    data: { url: payload.url || "./?notif=1" },
+  };
+  // stesso tag = stessa notifica (es. il gol visto dall'app aperta e quello del server non si doppiano)
+  if (payload.tag) { opts.tag = payload.tag; opts.renotify = true; }
+  event.waitUntil(Promise.all([
+    self.registration.showNotification(payload.title || "CombiBet", opts),
+    // le pagine aperte aggiornano subito notifiche e saldo
+    self.clients.matchAll({ type: "window", includeUncontrolled: true })
+      .then((cs) => cs.forEach((c) => c.postMessage({ type: "push", kind: payload.kind || "" }))),
+  ]));
 });
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const targetUrl = (event.notification.data && event.notification.data.url) || "./";
+  const targetUrl = (event.notification.data && event.notification.data.url) || "./?notif=1";
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
       for (const c of clients) {
-        if ("focus" in c) return c.focus();
+        if ("focus" in c) {
+          c.postMessage({ type: "open-notifs" });
+          return c.focus();
+        }
       }
       if (self.clients.openWindow) return self.clients.openWindow(targetUrl);
     })

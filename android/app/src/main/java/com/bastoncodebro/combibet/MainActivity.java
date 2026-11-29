@@ -114,6 +114,17 @@ public class MainActivity extends Activity {
                 pullRefreshAllowed = allowed;
                 runOnUiThread(() -> swipeRefresh.setEnabled(allowed));
             }
+
+            /** Apre una pagina CombiBet in Chrome (Custom Tab): serve per attivare gli avvisi push,
+             *  che le WebView non supportano. Solo pagine del sito CombiBet. */
+            @JavascriptInterface
+            public void openExternal(String url) {
+                if (url == null || url.length() > 2048) return;
+                Uri uri = Uri.parse(url);
+                String path = uri.getPath() != null ? uri.getPath() : "";
+                if (!"https".equals(uri.getScheme()) || !HOME_HOST.equals(uri.getHost()) || !path.startsWith(HOME_PREFIX)) return;
+                runOnUiThread(() -> openInBrowser(uri));
+            }
         }, "CombiBetNative");
         swipeRefresh.setOnChildScrollUpCallback((parent, child) -> !pullRefreshAllowed || webView.getScrollY() > 0);
         swipeRefresh.addView(webView);
@@ -199,7 +210,7 @@ public class MainActivity extends Activity {
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW, uri));
             } catch (ActivityNotFoundException e2) {
-                Toast.makeText(this, "Nessun browser disponibile per accedere con Google", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "Nessun browser disponibile: installa Google Chrome", Toast.LENGTH_LONG).show();
             }
         }
     }
