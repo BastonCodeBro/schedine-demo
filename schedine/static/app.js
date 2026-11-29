@@ -337,6 +337,9 @@ try { FOLLOW = new Set(JSON.parse(localStorage.getItem("combibet_follow") || "[]
 let radarSearch = "", radarOnlyBets = false;
 let evSearch = "", evLeague = "", evDay = "", evLimit = 25, expandedEvents = new Set();
 let CART = [], stakeVal = "10", noteVal = "", slipMsg = null, sysCode = "";
+try { stakeVal = localStorage.getItem("combibet_default_stake") || "10"; } catch (e) {}
+const prefOn = (k, def = true) => { try { const v = localStorage.getItem(k); return v == null ? def : v === "1"; } catch (e) { return def; } };
+const prefSet = (k, on) => { try { localStorage.setItem(k, on ? "1" : "0"); } catch (e) {} };
 try { CART = JSON.parse(sessionStorage.getItem("schedine_cart") || "[]") || []; } catch (e) { CART = []; }
 let AUTH = null, ME = null, authMode = "login", authColor = AV_COLORS[0], authEdit = false;
 let authAvatar = "", authAvatarBlob = null, authAvatarPreview = "";
@@ -1434,7 +1437,7 @@ function storyTick(now) {
   const el = st.paused ? st.elapsed : st.elapsed + (now - st.t0);
   const bar = $("storyBars").children[st.ii]?.firstElementChild;
   if (bar) bar.style.width = Math.min(100, el / STORY_MS * 100) + "%";
-  if (!st.paused && el >= STORY_MS) { storyNext(); return; }
+  if (!st.paused && el >= STORY_MS && prefOn("combibet_story_auto")) { storyNext(); return; }
   st.raf = requestAnimationFrame(storyTick);
 }
 function storyPause(on) {
@@ -2125,6 +2128,17 @@ async function syncPushState() {
 }
 async function toggleDeviceNotify() {
   if (!ME) { openAuthModal("login"); return; }
+  if (IS_NATIVE_APP && PUSH_ON) {
+    // spegnere dall'app: l'iscrizione vive in Chrome su questo telefono, si toglie lato server
+    try {
+      const tok = await ensureSession();
+      await sbRpc("delete_my_push_devices", { p_platform: "android" }, tok);
+      try { localStorage.removeItem("combibet_app_push"); } catch (e) {}
+      PUSH_ON = false;
+    } catch (err) { alert(err.message || "Non riesco a spegnere gli avvisi, riprova."); }
+    updateNotifyBtn();
+    return;
+  }
   if (IS_NATIVE_APP) {
     // Le finestre dell'app Android non hanno le notifiche web: l'iscrizione si fa una volta in Chrome
     if (!window.CombiBetNative?.openExternal) {
@@ -2723,6 +2737,10 @@ async function submitUserSlip() {
   if (!ME || !AUTH) { openAuthModal("login"); return; }
   const token = await ensureSession();
   if (!token) { openAuthModal("login"); return; }
+  if (prefOn("combibet_confirm_play", false)) {
+    const st = Number(String(stakeVal).replace(",", "."));
+    if (!confirm(`Giochi questa schedina con ${eur(st)}? I soldi vengono scalati subito dal saldo.`)) return;
+  }
   const btn = $("bsSubmit");
   btn.disabled = true; btn.textContent = "Invio…"; slipMsg = null;
   try {
@@ -4216,7 +4234,7 @@ function notifPlainText(n) {
 }
 function showToast(n) {
   const stack = $("toastStack");
-  if (!stack) return;
+  if (!stack || !prefOn("combibet_toasts")) return;
   const cp = notifCopy(n);
   const el = document.createElement("button");
   el.type = "button";
@@ -4258,11 +4276,8 @@ function renderNotifPerm() {
     return;
   }
   if (!ME) { show("🔔 Accedi per ricevere gli avvisi su gol, vincite, commenti e reazioni anche ad app chiusa", "Accedi"); return; }
-  if (PUSH_ON) {
-    show(`🔔 Avvisi attivi su questo ${IS_NATIVE_APP ? "telefono" : "dispositivo"}: gol, vincite, commenti e reazioni`,
-         IS_NATIVE_APP ? "Riattiva" : "Disattiva", "ghost");
-    return;
-  }
+  // avvisi gia' attivi: niente riquadro (si gestiscono da Impostazioni → Avvisi)
+  if (PUSH_ON) { box.hidden = true; box.innerHTML = ""; return; }
   if (!IS_NATIVE_APP && Notification.permission === "denied") {
     show(isAppleMobile() ? "Notifiche bloccate: abilitale da Impostazioni → Notifiche → CombiBet"
                          : "Notifiche bloccate: consentile per questo sito dalle impostazioni del browser (icona accanto all'indirizzo), poi riprova", "Riprova");
@@ -4377,7 +4392,7 @@ function renderNotifModal() {
   renderNotifAppPromo();
   renderNotifPerm();
   const all = allNotifications();
-  if (readBtn) readBtn.hidden = !all.some(x => x.unread);
+  if (readBtn) { readBtn.hidden = !all.length; readBtn.disabled = !all.some(x => x.unread); }
   flt.innerHTML = [["", "Tutte"], ["goal", "⚽ Gol"], ["comment", "💬 Commenti"], ["reaction", "🔥 Reazioni"], ["follow", "👥 Seguaci"]]
     .map(([v, l]) => `<button type="button" class="seg ${notifFilter === v ? "on" : ""}" data-nf="${v}">${l}</button>`).join("");
   flt.querySelectorAll("[data-nf]").forEach(b => b.onclick = () => { notifFilter = b.dataset.nf; renderNotifModal(); });
@@ -4690,13 +4705,69 @@ function renderSettingsAccount() {
   if ($("setLogoutBtn")) $("setLogoutBtn").onclick = () => { closeSettings(); doLogout(); };
   if ($("setLoginBtn")) $("setLoginBtn").onclick = () => swapOverlay(closeSettings, () => openAuthModal("login"));
 }
+/* ---------- Impostazioni: avvisi per tipo e preferenze di gioco ---------- */
+let NOTIF_PREFS = {};
+const PREF_ROWS = [["goal", "⚽ Gol nelle mie schedine"], ["result", "🏆 Schedine vinte o perse"], ["comment", "💬 Commenti e risposte"],
+  ["reaction", "🔥 Reazioni e condivisioni"], ["follow", "👋 Nuovi seguaci"], ["system", "📣 Annunci di CombiBet"]];
+async function loadNotifPrefs() {
+  if (!ME) { NOTIF_PREFS = {}; return; }
+  try { const tok = await ensureSession(); NOTIF_PREFS = (await sbRpc("get_my_notif_prefs", {}, tok)) || {}; } catch (e) {}
+}
+const togHTML = (id, label, on, note = "", extra = "") =>
+  `<label class="set-tog ${extra}"><span>${label}${note ? `<small>${note}</small>` : ""}</span><input type="checkbox" id="${id}" ${on ? "checked" : ""}></label>`;
+function renderSettingsPush() {
+  const el = $("setPushBody");
+  if (!el) return;
+  if (!ME) {
+    el.innerHTML = `<button type="button" class="set-row" id="setPushLogin"><span>🔔 Accedi per ricevere gli avvisi</span><span aria-hidden="true">›</span></button>`;
+    $("setPushLogin").onclick = () => swapOverlay(closeSettings, () => openAuthModal("login"));
+    return;
+  }
+  const canPush = IS_NATIVE_APP || pushSupported();
+  const devNote = !canPush ? (iosNotifyHint() || "Questo browser non può ricevere avvisi: prova con Chrome, Edge, Firefox o Safari aggiornati.")
+    : IS_NATIVE_APP && !PUSH_ON ? "Si attivano con un tocco tramite Chrome, anche ad app chiusa"
+    : PUSH_ON ? "Arrivano anche ad app chiusa" : "Gol, vincite, commenti e reazioni anche ad app chiusa";
+  el.innerHTML = togHTML("setPushDev", `🔔 Avvisi su questo ${/Android|iPhone|iPad/i.test(navigator.userAgent || "") ? "telefono" : "dispositivo"}`, PUSH_ON, devNote)
+    + `<p class="set-note">Quali avvisi ricevere (restano comunque tutti nell'elenco delle notifiche):</p>`
+    + PREF_ROWS.map(([k, l]) => togHTML(`setPref_${k}`, l, NOTIF_PREFS[k] !== false, "", "sub")).join("")
+    + togHTML("setToasts", "💬 Avvisi a comparsa dentro l'app", prefOn("combibet_toasts"), "Il riquadro che compare in basso mentre usi CombiBet");
+  const dev = $("setPushDev");
+  dev.disabled = !canPush;
+  dev.onchange = async () => { dev.disabled = true; await toggleDeviceNotify(); renderSettingsPush(); };
+  for (const [k] of PREF_ROWS) {
+    $(`setPref_${k}`).onchange = async e => {
+      const prev = { ...NOTIF_PREFS };
+      NOTIF_PREFS[k] = e.target.checked;
+      try { const tok = await ensureSession(); NOTIF_PREFS = (await sbRpc("set_my_notif_prefs", { p_prefs: NOTIF_PREFS }, tok)) || NOTIF_PREFS; }
+      catch (err) { NOTIF_PREFS = prev; e.target.checked = prev[k] !== false; alert(err.message || "Non salvato, riprova."); }
+    };
+  }
+  $("setToasts").onchange = e => prefSet("combibet_toasts", e.target.checked);
+}
+function renderSettingsPlay() {
+  const el = $("setPlayBody");
+  if (!el) return;
+  const cur = String(stakeVal || "10");
+  el.innerHTML = `<div class="set-stake"><span>💶 Importo proposto per ogni schedina</span>
+      ${["5", "10", "20", "50", "100"].map(v => `<button type="button" class="seg ${cur === v ? "on" : ""}" data-def-stake="${v}">${v} €</button>`).join("")}</div>`
+    + togHTML("setConfirm", "✋ Chiedi conferma prima di giocare", prefOn("combibet_confirm_play", false), "Evita di giocare una schedina per sbaglio")
+    + togHTML("setStoriesAuto", "▶️ Storie: passa da sola alla successiva", prefOn("combibet_story_auto"), "Se la spegni, le storie avanzano solo toccando");
+  el.querySelectorAll("[data-def-stake]").forEach(b => b.onclick = () => {
+    stakeVal = b.dataset.defStake;
+    try { localStorage.setItem("combibet_default_stake", stakeVal); } catch (e) {}
+    renderSettingsPlay(); renderSlipBox();
+  });
+  $("setConfirm").onchange = e => prefSet("combibet_confirm_play", e.target.checked);
+  $("setStoriesAuto").onchange = e => prefSet("combibet_story_auto", e.target.checked);
+}
 function openSettings() {
   const m = $("settingsModal");
   if (!m) return;
   if (m.hidden) overlayOpened();
   m.hidden = false;
   document.body.classList.add("lock");
-  renderThemeOpts(); renderSettingsAccount();
+  renderThemeOpts(); renderSettingsAccount(); renderSettingsPush(); renderSettingsPlay();
+  if (ME) loadNotifPrefs().then(() => { if (!$("settingsModal").hidden) renderSettingsPush(); });
   if ($("setAppBtn")) $("setAppBtn").hidden = IS_NATIVE_APP;
 }
 function closeSettings(fromPop = false) {

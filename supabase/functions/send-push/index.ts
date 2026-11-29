@@ -27,6 +27,7 @@ function message(n: any): { title: string; body: string } {
     case "reaction": return { title: `${who} ha reagito ${EMOJI[n.emoji] || "🔥"}`, body: "Sul tuo post su CombiBet" };
     case "share": return { title: `🔁 ${who} ha ricondiviso il tuo post`, body: cut(n.preview, 160) || "Apri per vedere" };
     case "follow": return { title: `👋 ${who} ha iniziato a seguirti`, body: "Guarda le sue schedine su CombiBet" };
+    case "system": return { title: n.actor_name || "📣 CombiBet", body: cut(n.preview, 180) || "Novità per te" };
     default: return { title: "CombiBet", body: cut(n.preview, 160) || "Novità per te" };
   }
 }
@@ -51,6 +52,11 @@ Deno.serve(async (req: Request) => {
 
   const { data: n } = await admin.from("user_notifications").select("*").eq("id", id).maybeSingle();
   if (!n) return Response.json({ ok: true, sent: 0 });
+  // Impostazioni → Avvisi: i tipi spenti restano nell'elenco notifiche ma non suonano sul telefono
+  const GROUP: Record<string, string> = { goal: "goal", won: "result", lost: "result", comment: "comment", reply: "comment",
+    reaction: "reaction", share: "reaction", follow: "follow", system: "system" };
+  const { data: prof } = await admin.from("profiles").select("notif_prefs").eq("id", n.user_id).maybeSingle();
+  if (prof?.notif_prefs?.[GROUP[n.kind] || ""] === false) return Response.json({ ok: true, sent: 0, muted: true });
   const { data: subs } = await admin.from("push_subscriptions").select("id, endpoint, p256dh, auth").eq("user_id", n.user_id);
   if (!subs?.length) return Response.json({ ok: true, sent: 0 });
 
