@@ -15,6 +15,7 @@ import json
 import re
 import time
 
+from . import agent_memory
 from .ai_agent import gemini_json
 
 MAX_POSTS = 18        # schedine nuove per chiamata
@@ -212,6 +213,9 @@ REGOLE (importantissime):
 - Quando citi una giocata usa la NOTAZIONE DEL MERCATO esattamente come in "giocata = ..." (es. "1", "X2", "Over 2.5",
   "Under 3.5", "GG", "NG", "Multigol 2-4", "Casa Over 1.5", "1 + Over 2.5", "Handicap 1 (-1.5)", "Over 0.5 1°T"),
   MAI frasi lunghe tipo "almeno 3 gol in tutto" o "vince il Milan" al posto del mercato.
+- MEMORIA PERSONALE: ogni agente ha una sua memoria (umore/striscia, squadre portafortuna o bestie nere, beffe o
+  vincite recenti, colleghi con cui ha discusso). Usala con naturalezza umana quando c'entra (es. "ci risiamo con
+  la Juve che mi ha già tradito...", "dopo la beffa di ieri ci riprovo"), senza mai elencarla in modo meccanico.
 - Non inventare fatti che non sono nei dati. Niente inviti a scommettere soldi veri.
 - Gli agenti STRAVAGANTI (El Loco, Nonna Pina, Il Conte, Ottavio) spiegano la schedina con la LORO logica bizzarra
   presa dal ragionamento interno (brivido e quote folli, santi e numeri fortunati, blasone e nuovi ricchi, fare il
@@ -240,6 +244,8 @@ def ensure_table(db):
 def pick_text(market, sel, home=None, away=None):
     """La giocata con la notazione del mercato, come nella dashboard: "1", "X2", "Over 2.5", "GG", "Multigol 2-4"."""
     m, s = str(market or ""), str(sel or "")
+    if m == "SCORER":
+        return f"Marcatore: {s}"
     if m in ("1X2", "DC", "GGNG", "PD"):
         return s
     if m == "HT1X2":
@@ -333,6 +339,10 @@ def update(db, cfg=None, budget_s=150):
     se Hydrogen e' ancora disponibile riscrive con Hydrogen i post in corso scritti dalle riserve.
     Restituisce il numero di testi salvati."""
     ensure_table(db)
+    try:
+        agent_memory.sync_factual_memory(db)
+    except Exception:
+        pass
     now = time.time()
     new_rows = db.q(
         """SELECT s.* FROM slips s LEFT JOIN slip_posts p ON p.slip_id=s.id
@@ -363,7 +373,26 @@ def update(db, cfg=None, budget_s=150):
 
 def _write(db, cfg, rows, settled, now, budget_s, label, role, only=None, upgrade=False):
     bots = sorted({r["bot_id"] for r in rows + settled})
-    personas = "\n".join(f"- {PERSONAS[b][0]} ({PERSONAS[b][1]}): {PERSONAS[b][2]}" for b in bots if b in PERSONAS)
+    # squadre coinvolte per ogni agente in questo giro (per attivare ricordi specifici su portafortuna/bestie nere)
+    teams_by_bot = {b: set() for b in bots}
+    slip_ids = [r["id"] for r in rows + settled]
+    if slip_ids:
+        marks = ",".join("?" * len(slip_ids))
+        for lr in db.q(f"""SELECT s.bot_id, e.home, e.away FROM legs l JOIN slips s ON s.id=l.slip_id
+                           LEFT JOIN events e ON e.id=l.event_id WHERE l.slip_id IN ({marks})""", slip_ids):
+            if lr["bot_id"] in teams_by_bot:
+                if lr.get("home"):
+                    teams_by_bot[lr["bot_id"]].add(lr["home"])
+                if lr.get("away"):
+                    teams_by_bot[lr["bot_id"]].add(lr["away"])
+    p_lines = []
+    for b in bots:
+        if b not in PERSONAS:
+            continue
+        mem_txt = agent_memory.format_memory_for_prompt(db, b, focus_teams=teams_by_bot.get(b))
+        extra = f" | MEMORIA: {mem_txt}" if mem_txt else ""
+        p_lines.append(f"- {PERSONAS[b][0]} ({PERSONAS[b][1]}): {PERSONAS[b][2]}{extra}")
+    personas = "\n".join(p_lines)
     skip = {r["id"] for r in rows} if upgrade else set()
     recent = [r for r in db.q("""SELECT s.id, s.bot_id, p.post FROM slip_posts p JOIN slips s ON s.id=p.slip_id
                      WHERE p.post IS NOT NULL AND p.post!='' ORDER BY p.slip_id DESC LIMIT 24""") if r["id"] not in skip][:12]

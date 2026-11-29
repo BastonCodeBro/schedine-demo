@@ -467,8 +467,16 @@ EXTRA_PER_EVENT = 11
 
 
 def _track_record(db, bot_id="ia"):
+    from . import agent_memory
     from .learning import summary_for_ai
-    return summary_for_ai(db, bot_id)
+    base = summary_for_ai(db, bot_id)
+    try:
+        mem = agent_memory.format_memory_for_prompt(db, bot_id)
+        if mem:
+            return f"{base}\nMemoria personale recente: {mem}"
+    except Exception:
+        pass
+    return base
 
 
 def _fmt_side_dossier(lbl, st, rank, inj):

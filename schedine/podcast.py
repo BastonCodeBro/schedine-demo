@@ -16,6 +16,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime
 
+from . import agent_memory
 from .ai_agent import gemini_json
 from .markets import EST_BOOK, market_label
 from .posts import PERSONAS, pick_text
@@ -224,6 +225,7 @@ def update(db, cfg=None):
     if need_bots:
         req_lines = "\n".join(
             f"- {bid} ({BOT_VOICES[bid]['name']}, carattere: {BOT_VOICES[bid]['persona']})\n"
+            f"  Memoria recente: {agent_memory.format_memory_for_prompt(db, bid) or 'nessuna nota'}\n"
             f"  Schedina #{info['slip_id']} (quota {info['total_odds']}): {info['legs']}\n"
             f"  Post scritto GIA' PUBBLICATO (VIETATO ripeterlo o parafrasarlo!): \"{info['written_post']}\""
             for bid, info in need_bots.items()
@@ -371,7 +373,9 @@ def _generate_daily_audio_posts(db, cfg, key, today_utc):
     if not menu_txt:
         return []
     chars = "\n".join(
-        f"- {bid} ({BOT_VOICES[bid]['name']} — {BOT_VOICES[bid]['persona']})"
+        f"- {bid} ({BOT_VOICES[bid]['name']} — {BOT_VOICES[bid]['persona']}"
+        + (f" | Memoria: {agent_memory.format_memory_for_prompt(db, bid)}" if agent_memory.format_memory_for_prompt(db, bid) else "")
+        + ")"
         for bid in BOT_VOICES
     )
     prompt = (

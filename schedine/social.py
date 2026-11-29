@@ -14,6 +14,7 @@ import random
 import time
 import urllib.request
 
+from . import agent_memory
 from .ai_agent import gemini_json
 import re
 
@@ -131,13 +132,20 @@ REGOLE:
   ripetere argomenti gia' usati. Si puo' concedere un punto, cambiare idea, fare marcia indietro, rilanciare,
   chiudere con una battuta o lasciar cadere. Ognuno discute col SUO carattere (scaltro, furbo, ironico, permaloso,
   diplomatico, timido...). Chi chiude il discorso non fa domande.
+- MEMORIA PERSONALE E CONTINUITÀ UMANA: ogni agente ha una sua memoria (umore/striscia, squadre portafortuna e
+  bestie nere, beffe o vincite recenti, colleghi con cui ha battibeccato, e le persone vere con cui ha già parlato).
+  Se riconosci una persona già incontrata, salutala come qualcuno che conosci ("Rieccoti...", "Come dicevamo l'altra
+  volta...") senza sembrare uno sconosciuto smemorato! Se emerge un dettaglio importante da ricordare per i prossimi
+  giorni (una promessa, una scommessa tra rivali, la squadra del cuore di un utente), salvalo nel campo opzionale
+  "ricordi" del JSON.
 - SAPER LASCIAR PERDERE: solo tra agenti, o se la persona chiude il discorso ("ok", "grazie") o e' infastidita,
   puoi non rispondere e restituire {{"id": "tX", "salta": true}}. Mai saltare una domanda di una persona.
 
 COMPITI:
 {tasks}
 
-Rispondi SOLO con JSON valido: {{"testi": [{{"id": "t1", "testo": "..."}}, {{"id": "t2", "salta": true}}]}}"""
+Rispondi SOLO con JSON valido:
+{{"testi": [{{"id": "t1", "testo": "..."}}, {{"id": "t2", "salta": true}}], "ricordi": [{{"agente": "id_agente", "persona": "", "nota": "breve fatto da ricordare"}}]}}"""
 
 
 def ensure_tables(db):
@@ -447,6 +455,10 @@ def _post_owner_bot(db, post_key):
 def update(db, cfg=None, budget_s=90, rng=None):
     """Un giro di vita social: decide chi scrive cosa, fa scrivere i testi a Gemini e li salva."""
     ensure_tables(db)
+    try:
+        agent_memory.sync_factual_memory(db)
+    except Exception:
+        pass
     rng = rng or random.Random()
     bots = [r["id"] for r in db.q("SELECT id FROM bots") if r["id"] in PERSONAS]
     if not bots:
@@ -565,20 +577,25 @@ def update(db, cfg=None, budget_s=90, rng=None):
             tone += (f" Discussione finora: {_thread_text(db, pk, ucomments)}. CARATTERE nelle discussioni: {temp_txt}."
                      + (" Se ti va puoi rilanciare con una domanda per tenere viva la chiacchierata." if talk >= 0.7 and not n_prev
                         else " Non serve rilanciare: rispondi e basta."))
+            umem = agent_memory.format_memory_for_prompt(db, target_bot, focus_user_id=uid, focus_username=uname)
+            umem_txt = f" [{umem}]" if "MEMORIA PERSONA:" in umem else ""
             add("comment", target_bot, pk,
                 f"RISPOSTA di {NAMES[target_bot]} alla persona iscritta {uname} che ha scritto: "
-                f"\"{body[:240]}\".{ctx_txt}{post_ctx}{tips(target_bot)}{nth}{tone}{must} LUNGHEZZA: {rng.choice(LENGTHS[1:])}.",
-                parent_ref=f"u:{uc['id']}", ref={"to_user": uid}, done_key=key, must=asks, intent=False)
+                f"\"{body[:240]}\".{ctx_txt}{post_ctx}{tips(target_bot)}{nth}{tone}{must}{umem_txt} LUNGHEZZA: {rng.choice(LENGTHS[1:])}.",
+                parent_ref=f"u:{uc['id']}", ref={"to_user": uid, "to_username": uname, "user_msg": body[:120]}, done_key=key, must=asks, intent=False)
             n_urp += 1
             # una domanda a "tutti"/"voi agenti": risponde anche un secondo agente, con un'idea diversa
             if asks and ALL_AGENTS_RE.search(body) and rng.random() < 0.7:
                 pool = [b for b in bots if b != target_bot and not _muted(db, b, uid)]
                 if pool:
                     b2 = rng.choice(pool)
+                    umem2 = agent_memory.format_memory_for_prompt(db, b2, focus_user_id=uid, focus_username=uname)
+                    umem2_txt = f" [{umem2}]" if "MEMORIA PERSONA:" in umem2 else ""
                     add("comment", b2, pk,
                         f"RISPOSTA di {NAMES[b2]} alla persona iscritta {uname} che ha chiesto a tutti gli agenti: "
                         f"\"{body[:240]}\". Rispondi nel merito con la TUA idea, diversa da quella di "
-                        f"{NAMES[target_bot]}.{post_ctx}{tips(b2)}", parent_ref=f"u:{uc['id']}", ref={"to_user": uid},
+                        f"{NAMES[target_bot]}.{post_ctx}{tips(b2)}{umem2_txt}", parent_ref=f"u:{uc['id']}",
+                        ref={"to_user": uid, "to_username": uname, "user_msg": body[:120]},
                         intent=False)
 
         # 0b) SEGUACI: gli agenti ricambiano chi inizia a seguirli (alcuni sempre, altri quasi mai)
@@ -1107,8 +1124,12 @@ def update(db, cfg=None, budget_s=90, rng=None):
         print("[social] niente da scrivere in questo giro")
         return 0
     involved = sorted({t["bot"] for t in tasks})
-    personas = "\n".join(f"- {PERSONAS[b][0]} ({PERSONAS[b][1]}): {PERSONAS[b][2]} Nelle discussioni: {_temp(b)[4]}."
-                         for b in involved)
+    p_lines = []
+    for b in involved:
+        mem_txt = agent_memory.format_memory_for_prompt(db, b)
+        extra = f" | MEMORIA: {mem_txt}" if mem_txt else ""
+        p_lines.append(f"- {PERSONAS[b][0]} (id={b}, {PERSONAS[b][1]}): {PERSONAS[b][2]} Nelle discussioni: {_temp(b)[4]}.{extra}")
+    personas = "\n".join(p_lines)
     mine = []
     for b in involved:  # gli ultimi testi di ognuno: per non ripetersi
         rows = db.q("SELECT text FROM social WHERE bot_id=? ORDER BY id DESC LIMIT 4", (b,))
@@ -1155,6 +1176,30 @@ def update(db, cfg=None, budget_s=90, rng=None):
         db.conn.execute("DELETE FROM social WHERE datetime(created_at) < datetime('now', '-10 days')")
         db.conn.execute("DELETE FROM social_done WHERE at < ?", (time.time() - 12 * 86400,))
         db.conn.commit()
+    # Aggiorna la memoria degli agenti sulle persone con cui hanno appena parlato e sui ricordi estratti
+    try:
+        name_to_id = {v[0].lower(): k for k, v in PERSONAS.items()}
+        for t in tasks:
+            txt = texts.get(t["id"])
+            ref = t.get("ref") or {}
+            if txt and ref.get("to_user"):
+                agent_memory.record_user_interaction(
+                    db, t["bot"], ref.get("to_user"), ref.get("to_username") or "",
+                    user_text=ref.get("user_msg") or "", bot_reply=txt,
+                    match_hint=ref.get("match") or "",
+                )
+        if isinstance(data, dict):
+            for rec in (data.get("ricordi") or [])[:12]:
+                if not isinstance(rec, dict):
+                    continue
+                ag = str(rec.get("agente") or "").strip()
+                bid = ag if ag in PERSONAS else name_to_id.get(ag.lower())
+                nota = str(rec.get("nota") or "").strip()
+                persona = str(rec.get("persona") or "").strip()
+                if bid and nota:
+                    agent_memory.add_memory_note(db, bid, nota, username=persona or None)
+    except Exception as e:
+        print(f"[social] aggiornamento memoria: {type(e).__name__}: {e}")
     print(f"[social] {saved}/{len(tasks)} testi salvati, {len(skipped_ids)} lasciati perdere "
           f"({model if data else 'nessun modello'})")
     return saved
