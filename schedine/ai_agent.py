@@ -242,7 +242,13 @@ def _fallback_openai_compat(prompt):
             "openrouter",
             os.environ.get("OPENROUTER_API_KEY", ""),
             "https://openrouter.ai/api/v1/chat/completions",
-            "meta-llama/llama-3.3-70b-instruct:free",
+            "nvidia/nemotron-3-ultra-550b-a55b:free",  # modelli ":free" disponibili a novembre 2026
+        ),
+        (
+            "openrouter",
+            os.environ.get("OPENROUTER_API_KEY", ""),
+            "https://openrouter.ai/api/v1/chat/completions",
+            "google/gemma-4-31b-it:free",
         ),
     ]
     for pname, pkey, url, model in providers:
