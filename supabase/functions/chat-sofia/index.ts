@@ -483,7 +483,7 @@ async function synthesizeSofiaSpeech(apiKey: string, text: string): Promise<{ au
 
 // --- Capire cosa chiede la persona: squadre, campionati, giocatori, mercati, giorno ---------------
 const norm = (t: string) =>
-  String(t || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9.]+/g, " ").trim();
+  String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9.]+/g, " ").trim();
 
 const STOP = new Set(("che per una uno con del della delle dei degli nel nella sul sulla tra fra come cosa quale quali " +
   "partita partite gioco giocare gioca giocata giocate oggi domani dopodomani stasera stanotte settimana weekend quota " +
