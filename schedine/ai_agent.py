@@ -230,6 +230,12 @@ def _fallback_openai_compat(prompt):
             "groq",
             os.environ.get("GROQ_API_KEY", ""),
             "https://api.groq.com/openai/v1/chat/completions",
+            "openai/gpt-oss-120b",  # gratis: circa 1000 richieste al giorno, senza carta
+        ),
+        (
+            "groq",
+            os.environ.get("GROQ_API_KEY", ""),
+            "https://api.groq.com/openai/v1/chat/completions",
             "llama-3.3-70b-versatile",
         ),
         (
