@@ -2,12 +2,16 @@ package com.bastoncodebro.combibet;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.Manifest;
+import android.app.NotificationManager;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Message;
+import android.util.Base64;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
@@ -22,7 +26,16 @@ import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
 import androidx.browser.customtabs.CustomTabsIntent;
+import androidx.core.content.FileProvider;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
+
+import com.google.firebase.messaging.FirebaseMessaging;
+
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
 
 public class MainActivity extends Activity {
     private static final String HOME_URL = "https://bastoncodebro.github.io/schedine-demo/";
@@ -37,6 +50,7 @@ public class MainActivity extends Activity {
     private WebView webView;
     private SwipeRefreshLayout swipeRefresh;
     private volatile boolean pullRefreshAllowed = true;
+    private static final int REQ_NOTIF = 4107;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -125,6 +139,55 @@ public class MainActivity extends Activity {
                 if (!"https".equals(uri.getScheme()) || !HOME_HOST.equals(uri.getHost()) || !path.startsWith(HOME_PREFIX)) return;
                 runOnUiThread(() -> openInBrowser(uri));
             }
+
+            /** Condivide la card PNG della schedina con il menu nativo di Android (WhatsApp, Instagram, Telegram...). */
+            @JavascriptInterface
+            public void shareImage(String dataUrl, String fileName) {
+                if (dataUrl == null || !dataUrl.startsWith("data:image/png;base64,") || dataUrl.length() > 12_000_000) return;
+                String safeName = (fileName == null ? "combibet-schedina.png" : fileName).replaceAll("[^A-Za-z0-9._-]", "_");
+                if (!safeName.endsWith(".png")) safeName += ".png";
+                final String name = safeName;
+                runOnUiThread(() -> shareImageFile(dataUrl, name));
+            }
+
+            /** Avvisi nativi: "granted" se l'app puo' mostrare notifiche, altrimenti "denied" o "default" (mai chiesto). */
+            @JavascriptInterface
+            public String pushStatus() {
+                return notifPermission();
+            }
+
+            /** Chiede il permesso (Android 13+) e poi restituisce il token FCM al sito con window.__cbNativePush({...}). */
+            @JavascriptInterface
+            public void enablePush() {
+                runOnUiThread(() -> {
+                    if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                        getSharedPreferences("combibet", MODE_PRIVATE).edit().putBoolean("notif_asked", true).apply();
+                        requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
+                    } else {
+                        sendPushToken(false);
+                    }
+                });
+            }
+
+            /** Token attuale senza chiedere nulla (per ricollegarlo all'account a ogni apertura). */
+            @JavascriptInterface
+            public void refreshPushToken() {
+                runOnUiThread(() -> sendPushToken(true));
+            }
+
+            /** Apre le impostazioni di notifica di CombiBet (quando l'utente le ha bloccate). */
+            @JavascriptInterface
+            public void openNotifSettings() {
+                runOnUiThread(() -> {
+                    try {
+                        Intent i = new Intent("android.settings.APP_NOTIFICATION_SETTINGS");
+                        i.putExtra("android.provider.extra.APP_PACKAGE", getPackageName());
+                        startActivity(i);
+                    } catch (Exception e) {
+                        Toast.makeText(MainActivity.this, "Apri Impostazioni > App > CombiBet > Notifiche", Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
         }, "CombiBetNative");
         swipeRefresh.setOnChildScrollUpCallback((parent, child) -> !pullRefreshAllowed || webView.getScrollY() > 0);
         swipeRefresh.addView(webView);
@@ -165,10 +228,67 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Link di avvio: login con Google oppure "apri nell'app" dal sito nel browser. */
+    /** Link di avvio: login con Google, "apri nell'app" dal sito nel browser, oppure tocco su un avviso. */
     private static String startUrl(Intent intent) {
         String url = authReturnUrl(intent);
-        return url != null ? url : openInAppUrl(intent);
+        if (url == null) url = openInAppUrl(intent);
+        if (url == null && intent != null && intent.getStringExtra(PushService.EXTRA_URL) != null) {
+            intent.removeExtra(PushService.EXTRA_URL);
+            url = HOME_URL + "?notif=1";
+        }
+        return url;
+    }
+
+    private String notifPermission() {
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        boolean enabled = nm == null || nm.areNotificationsEnabled();
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            boolean asked = getSharedPreferences("combibet", MODE_PRIVATE).getBoolean("notif_asked", false);
+            return asked && !shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) ? "denied" : "default";
+        }
+        return enabled ? "granted" : "denied";
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_NOTIF) return;
+        if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) sendPushToken(false);
+        else pushToJs(false, null, "denied", false);
+    }
+
+    private void sendPushToken(boolean silent) {
+        String perm = notifPermission();
+        if (!"granted".equals(perm)) {
+            pushToJs(false, null, perm, silent);
+            return;
+        }
+        try {
+            CombiBetApp.initFirebase(this);
+            FirebaseMessaging.getInstance().getToken().addOnCompleteListener(task -> {
+                if (task.isSuccessful() && task.getResult() != null) {
+                    getSharedPreferences("combibet", MODE_PRIVATE).edit().remove("fcm_token_new").apply();
+                    pushToJs(true, task.getResult(), "granted", silent);
+                } else {
+                    pushToJs(false, null, "error", silent);
+                }
+            });
+        } catch (Exception e) {
+            pushToJs(false, null, "error", silent);
+        }
+    }
+
+    private void pushToJs(boolean ok, String token, String state, boolean silent) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("ok", ok);
+            o.put("token", token == null ? JSONObject.NULL : token);
+            o.put("state", state);
+            o.put("silent", silent);
+            String js = "window.__cbNativePush && window.__cbNativePush(" + o + ")";
+            runOnUiThread(() -> { if (webView != null) webView.evaluateJavascript(js, null); });
+        } catch (Exception ignored) {
+        }
     }
 
     /** combibet://open?u=/schedine-demo/... (dal sito aperto nel browser) -> stessa pagina CombiBet dentro l'app. */
@@ -201,6 +321,31 @@ public class MainActivity extends Activity {
             }
         }
         return any ? out.build().toString() : HOME_URL;
+    }
+
+    private void shareImageFile(String dataUrl, String fileName) {
+        try {
+            byte[] bytes = Base64.decode(dataUrl.substring(dataUrl.indexOf(',') + 1), Base64.DEFAULT);
+            File dir = new File(getCacheDir(), "shared");
+            if (!dir.exists() && !dir.mkdirs()) throw new IOException("cartella non creata");
+            File[] old = dir.listFiles();
+            if (old != null) for (File f : old) f.delete();
+            File out = new File(dir, fileName);
+            try (FileOutputStream fos = new FileOutputStream(out)) {
+                fos.write(bytes);
+            }
+            Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", out);
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("image/png");
+            send.putExtra(Intent.EXTRA_STREAM, uri);
+            send.putExtra(Intent.EXTRA_TEXT, "La mia schedina su CombiBet: " + HOME_URL);
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            Intent chooser = Intent.createChooser(send, "Condividi la schedina");
+            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(chooser);
+        } catch (Exception e) {
+            Toast.makeText(this, "Impossibile condividere l'immagine", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void openInBrowser(Uri uri) {

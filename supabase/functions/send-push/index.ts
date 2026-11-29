@@ -10,6 +10,51 @@ async function sha256Hex(text: string): Promise<string> {
   return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+// App Android: avvisi nativi con Firebase Cloud Messaging (HTTP v1). Il secret FCM_SERVICE_ACCOUNT_B64 (JSON in base64) contiene
+// {project_id, client_email, private_key, private_key_id}; il token OAuth dura un'ora e si riusa fra le chiamate.
+let fcmCache: { token: string; exp: number } | null = null;
+const b64url = (b: Uint8Array | string) => {
+  const bytes = typeof b === "string" ? new TextEncoder().encode(b) : b;
+  let s = "";
+  for (const x of bytes) s += String.fromCharCode(x);
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+};
+async function fcmAccess(sa: any): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  if (fcmCache && fcmCache.exp - 120 > now) return fcmCache.token;
+  const pem = String(sa.private_key || "").replace(/-----[^-]+-----/g, "").replace(/\s+/g, "");
+  const der = Uint8Array.from(atob(pem), (c) => c.charCodeAt(0));
+  const key = await crypto.subtle.importKey("pkcs8", der, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
+  const head = b64url(JSON.stringify({ alg: "RS256", typ: "JWT", kid: sa.private_key_id }));
+  const claim = b64url(JSON.stringify({
+    iss: sa.client_email, scope: "https://www.googleapis.com/auth/firebase.messaging",
+    aud: "https://oauth2.googleapis.com/token", iat: now, exp: now + 3600,
+  }));
+  const sig = new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(`${head}.${claim}`)));
+  const r = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: `${head}.${claim}.${b64url(sig)}` }),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || !d.access_token) throw new Error(`token FCM non ottenuto: ${r.status}`);
+  fcmCache = { token: d.access_token, exp: now + Number(d.expires_in || 3600) };
+  return fcmCache.token;
+}
+// 200 = inviata, "gone" = token non piu' valido (app disinstallata), altrimenti errore
+async function sendFcm(sa: any, token: string, data: Record<string, string>, ttlSec: number): Promise<"ok" | "gone"> {
+  const access = await fcmAccess(sa);
+  const r = await fetch(`https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${access}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ message: { token, data, android: { priority: "HIGH", ttl: `${ttlSec}s` } } }),
+  });
+  if (r.ok) return "ok";
+  const t = await r.text();
+  if (r.status === 404 || /UNREGISTERED|registration token is not a valid/i.test(t)) return "gone";
+  throw new Error(`FCM ${r.status}: ${t.slice(0, 200)}`);
+}
+
 const EMOJI: Record<string, string> = { fire: "🔥", clap: "👏", clown: "🤡" };
 const cut = (s: unknown, n: number) => {
   const t = String(s ?? "").trim();
@@ -43,8 +88,12 @@ Deno.serve(async (req: Request) => {
 
   const pub = Deno.env.get("VAPID_PUBLIC_KEY") ?? "";
   const priv = Deno.env.get("VAPID_PRIVATE_KEY") ?? "";
-  if (!pub || !priv) return Response.json({ error: "Chiavi VAPID mancanti" }, { status: 500 });
-  webpush.setVapidDetails(SITE, pub, priv);
+  if (pub && priv) webpush.setVapidDetails(SITE, pub, priv);
+  let fcmSa: any = null;
+  try {
+    const b64 = Deno.env.get("FCM_SERVICE_ACCOUNT_B64") ?? "";
+    fcmSa = b64 ? JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)))) : null;
+  } catch (e) { console.error("FCM_SERVICE_ACCOUNT_B64 non valido:", String(e).slice(0, 120)); fcmSa = null; }
 
   const body = await req.json().catch(() => ({}));
   const id = Number(body?.id);
@@ -65,12 +114,25 @@ Deno.serve(async (req: Request) => {
   const payload = JSON.stringify({ title, body: text, tag, url: `${SITE}?notif=1`, kind: n.kind });
 
   let sent = 0, gone = 0;
+  const ttl = n.kind === "goal" ? 900 : 86400;
   await Promise.all(subs.map(async (s: any) => {
+    // dispositivo con l'app Android: notifica nativa
+    if (String(s.endpoint).startsWith("fcm:")) {
+      if (!fcmSa) return;
+      try {
+        const res = await sendFcm(fcmSa, String(s.endpoint).slice(4), { title, body: text, tag, kind: String(n.kind || "") }, ttl);
+        if (res === "gone") { await admin.from("push_subscriptions").delete().eq("id", s.id); gone++; } else sent++;
+      } catch (e: any) {
+        console.error("fcm non riuscita:", String(e?.message || e).slice(0, 200));
+      }
+      return;
+    }
+    if (!pub || !priv) return;
     try {
       await webpush.sendNotification(
         { endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } },
         payload,
-        { TTL: n.kind === "goal" ? 900 : 86400, urgency: "high" },
+        { TTL: ttl, urgency: "high" },
       );
       sent++;
     } catch (e: any) {

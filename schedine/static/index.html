@@ -756,14 +756,34 @@ ul.press li { font-style: italic; }
 @media (max-width: 980px) { .play-grid { grid-template-columns: 1fr; } }
 .play-tools { display: grid; gap: 10px; margin-bottom: 12px; }
 .play-search-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
-.match-card { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 14px 16px; margin-bottom: 10px; display: grid; gap: 10px; }
-.match-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.match-teams { font-weight: 800; font-size: 15.5px; line-height: 1.25; }
-.match-meta { font-size: 12px; color: var(--muted); margin-bottom: 3px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.qrow { display: grid; grid-template-columns: repeat(3, minmax(64px, 1fr)) auto; gap: 6px; align-items: stretch; }
+.match-card { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 12px 14px 14px; margin-bottom: 10px; display: grid; gap: 10px;
+  transition: border-color .15s, box-shadow .15s; }
+.match-card.picked { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.mc-hd { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; color: var(--muted); }
+.mc-time { flex: none; font-weight: 800; color: var(--ink); background: var(--chip); border-radius: 6px; padding: 2px 7px; font-variant-numeric: tabular-nums; }
+.mc-lg { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+.mc-cty { font-weight: 500; }
+.mc-hd .weather-pill, .mc-tag { flex: none; }
+.mc-tag { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: var(--chip); color: var(--ink2); }
+.mc-body { display: flex; align-items: center; gap: 10px; }
+.mc-teams { flex: 1; min-width: 0; display: grid; gap: 6px; }
+.mc-team { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.mc-team .crest { width: 22px; height: 22px; }
+.mc-name { font-weight: 800; font-size: 15px; line-height: 1.2; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-rk { flex: none; font-size: 11px; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; }
+.mc-form { margin-left: auto; flex: none; }
+.mc-dos { flex: none; align-self: stretch; display: grid; place-items: center; align-content: center; gap: 2px; width: 58px; border: 1px solid var(--line); border-radius: var(--r-sm);
+  background: var(--bg); color: var(--ink2); font: inherit; font-size: 10.5px; font-weight: 700; cursor: pointer; }
+.mc-dos:hover { border-color: var(--ink2); color: var(--ink); }
+.mc-dos .ic { width: 18px; height: 18px; }
+.qrow { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) 58px; gap: 6px; align-items: stretch; }
 .qbtn { border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: var(--r-sm); min-height: 48px; padding: 6px 10px;
         cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.15; min-width: 0; }
 .qbtn:hover { border-color: var(--ink2); }
+.more-btn { border: 1px dashed var(--line); background: transparent; color: var(--ink2); border-radius: var(--r-sm); font: inherit; font-size: 13px; font-weight: 800;
+  cursor: pointer; min-width: 0; padding: 0 4px; }
+.more-btn:hover { border-color: var(--ink2); color: var(--ink); }
+.more-btn.on { border-style: solid; background: var(--chip); color: var(--ink); font-size: 11.5px; }
 .qbtn.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .qbtn span { font-size: 11px; font-weight: 700; opacity: .75; }
 .qbtn b { font-size: 15px; font-weight: 800; font-variant-numeric: tabular-nums; margin-top: 1px; }
@@ -907,8 +927,7 @@ footer a, footer .link-btn { color: var(--ink2); font-weight: 600; }
   .lv-doc { display: none; }
   .lg-head { padding: 0 12px; gap: 8px; }
   .play-search-row { grid-template-columns: 1fr; }
-  .qrow { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .qrow .more-btn { grid-column: 1 / -1; }
+  .qrow { grid-template-columns: repeat(3, minmax(0, 1fr)) 52px; }
   .stake-row { grid-template-columns: 1fr; }
   .drawer { top: auto; left: 0; right: 0; bottom: 0; width: 100%; height: 92vh; border-radius: var(--r-xl) var(--r-xl) 0 0; transform: translateY(105%); }
   .drawer-bar { padding: 10px 14px; } .drawer-intro { padding: 12px 16px 14px; } .drawer .db { padding: 14px 16px 28px; }
@@ -1030,15 +1049,30 @@ a.set-row { text-decoration: none; }
 .trophy-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: var(--card); border: 1px solid var(--line); color: var(--ink); }
 .reload-notice { justify-content: space-between; align-items: center; flex-wrap: wrap; background: var(--pend-bg); border-color: transparent; }
 
-.chat-card { display: grid; grid-template-rows: auto auto 1fr auto; gap: 12px; padding: 18px; min-height: calc(100vh - 210px); max-height: calc(100vh - 150px); }
+.chat-card { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; gap: 12px; padding: 18px; min-height: calc(100vh - 210px); max-height: calc(100vh - 150px); }
 .chat-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
 .chat-head-id { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .chat-head-id img { width: 42px; height: 42px; border-radius: 50%; background: var(--chip); flex: none; }
 .chat-head h1 { margin: 0; font-size: 19px; line-height: 1.2; }
 .sofia-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.sofia-log { display: grid; gap: 10px; overflow-y: auto; padding: 6px 2px; align-content: start; min-height: 220px; }
+.sofia-log { display: grid; gap: 10px; overflow-y: auto; overscroll-behavior: contain; padding: 6px 2px; align-content: start; min-height: 0; }
+.smsg.bot.pending { color: var(--muted); font-style: italic; }
+/* Su telefono la chat occupa lo spazio fra intestazione e barra in basso: il campo di testo resta sempre visibile
+   e niente footer o carrello che ci finiscono sopra mentre la conversazione si allunga. */
 @media (max-width: 760px) {
-  .chat-card { min-height: calc(100dvh - 160px); max-height: calc(100dvh - 140px); padding: 14px; }
+  body[data-view="chat"] { padding-bottom: 0; }
+  body[data-view="chat"] footer { display: none; }
+  body[data-view="chat"] .chat-card { position: fixed; left: 0; right: 0; top: var(--top-h, 65px); bottom: var(--tabbar-h); z-index: 5;
+    min-height: 0; max-height: none; border: 0; border-radius: 0; box-shadow: none; padding: 12px 14px 10px; gap: 10px; }
+  body.has-cart[data-view="chat"] .chat-card { bottom: calc(var(--tabbar-h) + 72px); }
+  body[data-view="chat"] .chat-head { padding-bottom: 8px; }
+  body[data-view="chat"] .chat-head-id img { width: 36px; height: 36px; }
+  body[data-view="chat"] .chat-head h1 { font-size: 17px; }
+  body[data-view="chat"] .chat-head .help { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; font-size: 12px; }
+  body[data-view="chat"] .sofia-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 -14px; padding: 0 14px; }
+  body[data-view="chat"] .sofia-chips::-webkit-scrollbar { display: none; }
+  body[data-view="chat"] .sofia-chips .seg { flex: none; }
+  body[data-view="chat"] .sofia-form { padding-top: 8px; border-top: 1px solid var(--line); }
 }
 .smsg { padding: 10px 12px; border-radius: 14px; font-size: 13.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .smsg.user { background: var(--accent); color: var(--on-accent); justify-self: end; max-width: 86%; }
@@ -1534,6 +1568,14 @@ a.set-row { text-decoration: none; }
     <div class="help" style="margin:0;text-align:center">
       Puoi verificare firma e impronte SHA-256 nella <a href="https://github.com/BastonCodeBro/schedine-demo/releases/tag/app-latest" target="_blank" rel="noopener noreferrer" style="font-weight:700">pagina delle Release GitHub</a>.
     </div>
+  </div>
+</div>
+
+<div class="modal-bg" id="shareCardModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="shareCardTitle" style="width:min(460px,100%)">
+    <button class="close" id="shareCardClose" aria-label="Chiudi"><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    <h3 id="shareCardTitle">Card schedina</h3>
+    <div id="shareCardBody" style="display:grid;gap:12px"></div>
   </div>
 </div>
 

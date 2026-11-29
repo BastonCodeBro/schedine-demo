@@ -459,11 +459,18 @@ const TOP_SET = new Set(["730", "3931", "700", "740", "720", "710", "775", "776"
                          "3914", "3921", "3927", "3918", "3954", "3901", "3955", "745", "770", "735", "3946"]);
 const TOP_ORDER = ["730", "775", "700", "740", "720", "710", "776", "20296", "3931", "3914", "725", "715", "3946", "3901", "630", "745", "770"];
 
+// Altezza reale dell'intestazione (serve alla chat a schermo intero su telefono)
+function syncTopH() {
+  const t = document.querySelector(".top");
+  if (t) document.documentElement.style.setProperty("--top-h", `${Math.round(t.getBoundingClientRect().bottom) || 65}px`);
+}
+window.addEventListener("resize", () => { if (activeView === "chat") syncTopH(); });
 function switchView(v, { scroll = true } = {}) {
   if (!$(`view-${v}`)) v = "dash";
   if (activeView === "chat" && v !== "chat") stopSofiaChatAudio();
   activeView = v;
   document.body.dataset.view = v;
+  syncTopH();
   document.querySelectorAll(".view").forEach(el => el.hidden = el.id !== `view-${v}`);
   document.querySelectorAll("#mainNav .nav-tab, #tabBar button").forEach(b => {
     const on = b.dataset.view === v;
@@ -2366,10 +2373,46 @@ async function savePushSub(sub, code = null) {
   if (!tok) throw new Error("Accedi per attivare gli avvisi");
   return sbRpc("save_push_subscription", args, tok);
 }
+/* App Android 1.5+: avvisi nativi (Firebase Cloud Messaging) con l'icona di CombiBet, anche ad app chiusa.
+   Le versioni vecchie dell'app restano sul giro via Chrome. */
+const NATIVE_PUSH = IS_NATIVE_APP && typeof window.CombiBetNative?.enablePush === "function";
+const NATIVE_PUSH_KEY = "combibet_native_push";
+let nativePushWaiter = null;
+window.__cbNativePush = r => { const w = nativePushWaiter; nativePushWaiter = null; if (w) w(r || {}); };
+function nativePushCall(fn) {
+  return new Promise(res => {
+    if (nativePushWaiter) nativePushWaiter({ ok: false, state: "busy" });
+    nativePushWaiter = res;
+    try { window.CombiBetNative[fn](); } catch (e) { nativePushWaiter = null; res({ ok: false, state: "error" }); return; }
+    setTimeout(() => { if (nativePushWaiter === res) { nativePushWaiter = null; res({ ok: false, state: "timeout" }); } }, 25000);
+  });
+}
+function nativePushPerm() {
+  try { return window.CombiBetNative.pushStatus() || "default"; } catch (e) { return "default"; }
+}
+async function saveNativeToken(token) {
+  const tok = await ensureSession();
+  if (!tok) throw new Error("Accedi per attivare gli avvisi");
+  await sbRpc("save_app_push_token", { p_token: token }, tok);
+  try { localStorage.setItem(NATIVE_PUSH_KEY, token); localStorage.removeItem("combibet_app_push"); } catch (e) {}
+}
+async function syncNativePush() {
+  let want = "";
+  try { want = localStorage.getItem(NATIVE_PUSH_KEY) || ""; } catch (e) {}
+  // chi aveva gia' attivato gli avvisi tramite Chrome passa da solo a quelli dell'app
+  let legacy = false;
+  try { legacy = localStorage.getItem("combibet_app_push") === "1"; } catch (e) {}
+  if ((!want && !legacy) || nativePushPerm() !== "granted") return false;
+  const r = await nativePushCall("refreshPushToken");
+  if (!r.ok || !r.token) return false;
+  if (r.token !== want || legacy) await saveNativeToken(r.token);
+  return true;
+}
 /* Questo dispositivo riceve gia' gli avvisi? (e li ricollega all'account con cui sei entrato) */
 async function syncPushState() {
   try {
     if (!ME) PUSH_ON = false;
+    else if (NATIVE_PUSH) PUSH_ON = await syncNativePush();
     else if (IS_NATIVE_APP) {
       let asked = false;
       try { asked = localStorage.getItem("combibet_app_push") === "1"; } catch (e) {}
@@ -2385,6 +2428,29 @@ async function syncPushState() {
 }
 async function toggleDeviceNotify() {
   if (!ME) { openAuthModal("login"); return; }
+  if (NATIVE_PUSH) {
+    try {
+      if (PUSH_ON) {
+        let t = "";
+        try { t = localStorage.getItem(NATIVE_PUSH_KEY) || ""; localStorage.removeItem(NATIVE_PUSH_KEY); } catch (e) {}
+        const tok = await ensureSession();
+        if (t && tok) await sbRpc("delete_app_push_token", { p_token: t }, tok).catch(() => {});
+        PUSH_ON = false;
+      } else {
+        const r = await nativePushCall("enablePush");
+        if (r.ok && r.token) {
+          await saveNativeToken(r.token);
+          PUSH_ON = true;
+        } else if (r.state === "denied") {
+          if (confirm("Le notifiche di CombiBet sono bloccate sul telefono. Apro le impostazioni per consentirle?")) window.CombiBetNative.openNotifSettings?.();
+        } else if (r.state !== "default") {
+          alert("Non riesco ad attivare gli avvisi in questo momento, riprova tra poco.");
+        }
+      }
+    } catch (err) { alert(err.message || "Non riesco ad attivare gli avvisi, riprova."); }
+    updateNotifyBtn();
+    return;
+  }
   if (IS_NATIVE_APP && PUSH_ON) {
     // spegnere dall'app: l'iscrizione vive in Chrome su questo telefono, si toglie lato server
     try {
@@ -2895,23 +2961,27 @@ function renderEvents() {
           <span>${esc(sel)}${pk.e ? " · stima" : ""}</span><b>${odd(pk.o)}</b></button>`;
       }).join("")}</div></div>`
     ).join("") : "";
-    const rk = (ev.home_rank || ev.away_rank) ? ` · ${ev.home_rank || "?"}° vs ${ev.away_rank || "?"}°` : "";
     const wBadge = weatherPill(ev.weather);
     const cns = CONSENSUS[ev.id];
-    const cnsPill = cns && cns.total ? `<span class="chip" title="Scelte degli utenti">${cns.total} utenti</span>` : "";
-    html += `<article class="match-card">
-      <div class="match-top">
-        <div style="min-width:0">
-          <div class="match-meta"><span>${esc(ev.country)} · ${esc(ev.league)} · ${esc(when(ev.kickoff))}${rk}</span>${wBadge}${cnsPill}
-            ${(ev.has_dossier || ev.has_intel) ? `<button type="button" class="dos-btn" data-dos="${esc(ev.id)}" data-espn="${esc(ev.espn_id || "")}">${IC_DOC}Notizie</button>` : ""}
-          </div>
-          <div class="match-teams">${legCrest(ev, "home")}${esc(ev.home)} – ${legCrest(ev, "away")}${esc(ev.away)}</div>
-          ${(ev.home_form || ev.away_form) ? `<div style="margin-top:4px;font-size:11px;color:var(--muted);display:flex;gap:8px;flex-wrap:wrap">Casa ${formBoxes(ev.home_form)} · Ospite ${formBoxes(ev.away_form)}</div>` : ""}
-        </div>
-        <div class="qrow">
-          ${qbtn("1X2", "1", "1")}${qbtn("1X2", "X", "X")}${qbtn("1X2", "2", "2")}
-          <button type="button" class="seg more-btn" data-more="${esc(ev.id)}">${open ? "Chiudi" : "+ Mercati"}</button>
-        </div>
+    const cnsPill = cns && cns.total ? `<span class="mc-tag" title="Scelte degli utenti">👥 ${cns.total}</span>` : "";
+    const nMore = Object.entries(ev.odds || {}).filter(([m]) => m !== "1X2").reduce((n, [, sels]) => n + Object.keys(sels || {}).length, 0);
+    const teamRow = side => `<div class="mc-team">${legCrest(ev, side)}<span class="mc-name">${esc(ev[side])}</span>
+        ${ev[side + "_rank"] ? `<span class="mc-rk">${esc(ev[side + "_rank"])}°</span>` : ""}
+        ${ev[side + "_form"] ? `<span class="mc-form">${formBoxes(ev[side + "_form"])}</span>` : ""}</div>`;
+    const hasDos = ev.has_dossier || ev.has_intel;
+    html += `<article class="match-card${p ? " picked" : ""}">
+      <div class="mc-hd">
+        <span class="mc-time">${esc(hm(ev.kickoff))}</span>
+        <span class="mc-lg">${esc(ev.league)}${ev.country ? ` <span class="mc-cty">· ${esc(ev.country)}</span>` : ""}</span>
+        ${wBadge}${cnsPill}
+      </div>
+      <div class="mc-body">
+        <div class="mc-teams">${teamRow("home")}${teamRow("away")}</div>
+        ${hasDos ? `<button type="button" class="mc-dos" data-dos="${esc(ev.id)}" data-espn="${esc(ev.espn_id || "")}" title="Notizie e analisi della partita">${IC_DOC}<span>Notizie</span></button>` : ""}
+      </div>
+      <div class="qrow">
+        ${qbtn("1X2", "1", "1")}${qbtn("1X2", "X", "X")}${qbtn("1X2", "2", "2")}
+        <button type="button" class="more-btn ${open ? "on" : ""}" data-more="${esc(ev.id)}" aria-expanded="${open}" title="${open ? "Chiudi gli altri mercati" : "Altri mercati"}">${open ? "Chiudi" : nMore ? `+${nMore}` : "+"}</button>
       </div>
       ${open ? `<div class="more-mkts">${extraMkts || `<div class="help">Solo 1X2 disponibile.</div>`}</div>` : ""}
     </article>`;
@@ -3035,7 +3105,7 @@ function renderSlipBox() {
           <option value="">Multipla classica (${CART.length} partite)</option>
           ${sysOpts.map(([c, l]) => `<option value="${c}" ${sysCode === c ? "selected" : ""}>${esc(l)}</option>`).join("")}
         </select>
-        ${sysPrev ? `<div class="help" style="margin:0">${sysPrev.columns} colonne da ${eur(sysPrev.unitStake)} ciascuna</div>` : ""}
+        ${sysPrev ? `<div class="help" id="bsSysHelp" style="margin:0">${sysPrev.columns} colonne da ${eur(sysPrev.unitStake)} ciascuna</div>` : ""}
       </div>` : ""}
       ${aiCheck ? `<div class="ai-check-box">
         <div class="ai-check-hd"><span>🚦 Check IA</span><span class="st ${aiCheck.cls}">${esc(aiCheck.badge)} · ~${aiCheck.probPct}%</span></div>
@@ -3043,14 +3113,14 @@ function renderSlipBox() {
           : `<div class="help" style="margin:0">Nessun segnale critico rilevato dai dossier su queste partite.</div>`}
       </div>` : ""}
       <div class="stake-row">
-        <div class="field"><label for="bsStake">Importo (€)</label><input class="inp" id="bsStake" type="number" min="1" step="0.5" value="${esc(stakeVal)}"></div>
-        <div class="quick-stakes">${[5, 10, 25, 50].map(v => `<button type="button" class="seg" data-qs="${v}">${v} €</button>`).join("")}</div>
+        <div class="field"><label for="bsStake">Importo (€)</label><input class="inp" id="bsStake" type="text" inputmode="decimal" autocomplete="off" value="${esc(stakeVal)}"></div>
+        <div class="quick-stakes">${[5, 10, 25, 50].map(v => `<button type="button" class="seg ${String(stakeVal) === String(v) ? "on" : ""}" data-qs="${v}">${v} €</button>`).join("")}</div>
       </div>
       <input class="inp" id="bsNote" maxlength="200" placeholder="Motivazione (facoltativa)" value="${esc(noteVal)}">
       <div class="slip-ft" style="padding:8px 0 4px;background:transparent">
-        <div class="fcol"><div class="fk">Importo</div><div class="fv">${eur(stake)}</div></div>
+        <div class="fcol"><div class="fk">Importo</div><div class="fv" id="bsFvStake">${eur(stake)}</div></div>
         <div class="fcol c"><div class="fk">${sysPrev ? "Quota media" : "Quota totale"}</div><div class="fv">${CART.length ? odd(dispOdds) : "—"}</div></div>
-        <div class="fcol r"><div class="fk">${sysPrev ? "Vincita max" : "Vincita pot."}</div><div class="fv pot">${eur(pot)}</div></div>
+        <div class="fcol r"><div class="fk">${sysPrev ? "Vincita max" : "Vincita pot."}</div><div class="fv pot" id="bsFvPot">${eur(pot)}</div></div>
       </div>
       ${slipMsg ? `<div class="msg ${slipMsg.err ? "err" : "ok"}">${esc(slipMsg.text)}</div>` : ""}
       <button type="button" class="btn primary" id="bsSubmit" style="padding:11px 16px" ${CART.length ? "" : "disabled"}>
@@ -3065,13 +3135,26 @@ function renderSlipBox() {
   if ($("bsSys")) $("bsSys").onchange = e => { sysCode = e.target.value; renderSlipBox(); };
   $("betslip").querySelectorAll("[data-del]").forEach(b => b.onclick = () => { CART.splice(+b.dataset.del, 1); saveCart(); renderEvents(); renderSlipBox(); });
   $("betslip").querySelectorAll("[data-qs]").forEach(b => b.onclick = () => { stakeVal = b.dataset.qs; renderSlipBox(); });
-  $("bsStake").oninput = e => { stakeVal = e.target.value; renderSlipBox(); const i = $("bsStake"); i.focus(); i.setSelectionRange?.(i.value.length, i.value.length); };
+  // Aggiorna solo i totali: ridisegnare tutta la schedina a ogni tasto spostava il cursore e invertiva le cifre.
+  $("bsStake").oninput = e => {
+    const clean = e.target.value.replace(/[^\d.,]/g, "");
+    if (clean !== e.target.value) e.target.value = clean;
+    stakeVal = clean;
+    const st = Math.max(0, Number(clean.replace(",", ".")) || 0);
+    const sp = sysCode ? calcSystemPreview(sysCode, CART, st) : null;
+    const tot = CART.reduce((a, x) => a * x.odds, 1);
+    $("bsFvStake").textContent = eur(st);
+    $("bsFvPot").textContent = eur(sp ? sp.maxPayout : st * (CART.length ? tot : 0));
+    if (sp && $("bsSysHelp")) $("bsSysHelp").textContent = `${sp.columns} colonne da ${eur(sp.unitStake)} ciascuna`;
+    $("betslip").querySelectorAll("[data-qs]").forEach(b => b.classList.toggle("on", b.dataset.qs === clean));
+    renderCartBar();
+  };
   $("bsNote").oninput = e => { noteVal = e.target.value; };
   $("bsSubmit").onclick = submitUserSlip;
   if ($("bsWhatsapp")) $("bsWhatsapp").onclick = () => openWhatsApp(formatCartWhatsApp());
   if ($("bsCardImg")) $("bsCardImg").onclick = () => shareSlipImage({
     id: 0, bot_id: ME?.id || "bozza", bot_name: ME?.username || "La mia schedina",
-    created_at: new Date().toISOString(), stake, total_odds: dispOdds, status: "pending", payout: 0,
+    created_at: new Date().toISOString(), stake: Math.max(0, Number(String(stakeVal).replace(",", ".")) || 0), total_odds: dispOdds, status: "pending", payout: 0,
     note: noteVal.trim(), legs: CART.map(x => ({ ...x, status: "pending" })),
   });
   renderCartBar();
@@ -3693,81 +3776,141 @@ function copySlip(s) {
   renderEvents(); renderSlipBox();
   goToSlip();
 }
+function _rrect(g, x, y, w, h, r) {
+  if (typeof g.roundRect === "function") { g.beginPath(); g.roundRect(x, y, w, h, r); return; }
+  const rr = Math.min(r, w / 2, h / 2);
+  g.beginPath();
+  g.moveTo(x + rr, y);
+  g.arcTo(x + w, y, x + w, y + h, rr);
+  g.arcTo(x + w, y + h, x, y + h, rr);
+  g.arcTo(x, y + h, x, y, rr);
+  g.arcTo(x, y, x + w, y, rr);
+  g.closePath();
+}
+function closeShareCardModal() {
+  const m = $("shareCardModal");
+  if (!m || m.hidden) return;
+  m.hidden = true;
+  if (!drawerBot && !mmState && $("authModal").hidden && $("appModal").hidden) document.body.classList.remove("lock");
+}
+if ($("shareCardClose")) $("shareCardClose").onclick = closeShareCardModal;
+if ($("shareCardModal")) $("shareCardModal").onclick = e => { if (e.target === $("shareCardModal")) closeShareCardModal(); };
+
+function openShareCardPreview(dataUrl, fileName, slip) {
+  const m = $("shareCardModal"), body = $("shareCardBody");
+  if (!m || !body) return;
+  body.innerHTML = `
+    <img src="${dataUrl}" alt="Card schedina CombiBet" style="width:100%;height:auto;border-radius:14px;border:1px solid var(--line);display:block">
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button type="button" class="btn primary sm" id="scWaBtn" style="flex:1">💬 Invia su WhatsApp</button>
+      <button type="button" class="btn sm" id="scCopyBtn">📋 Copia testo</button>
+      ${IS_NATIVE_APP ? "" : `<a class="btn sm" id="scDlBtn" href="${dataUrl}" download="${esc(fileName)}">⬇ Scarica PNG</a>`}
+    </div>
+    ${IS_NATIVE_APP ? `<div class="help" style="margin:0;text-align:center">Tieni premuta l'immagine o usa WhatsApp per condividerla subito.</div>` : ""}`;
+  if ($("scWaBtn")) $("scWaBtn").onclick = () => openWhatsApp(formatSlipWhatsApp(slip));
+  if ($("scCopyBtn")) $("scCopyBtn").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(formatSlipWhatsApp(slip));
+      $("scCopyBtn").textContent = "✓ Copiato!";
+      setTimeout(() => { if ($("scCopyBtn")) $("scCopyBtn").textContent = "📋 Copia testo"; }, 1800);
+    } catch (e) {
+      $("scCopyBtn").textContent = "Copia non supportata";
+    }
+  };
+  m.hidden = false;
+  document.body.classList.add("lock");
+}
+
 async function shareSlipImage(s) {
-  const legs = (s.legs || []).slice(0, 8);
-  const W = 1080, rowH = 108, Hh = 330 + Math.max(1, legs.length) * rowH + 170;
-  const cv = document.createElement("canvas");
-  cv.width = W; cv.height = Hh;
-  const g = cv.getContext("2d");
-  const grad = g.createLinearGradient(0, 0, W, Hh);
-  grad.addColorStop(0, "#0f141c"); grad.addColorStop(1, "#181f2c");
-  g.fillStyle = grad; g.fillRect(0, 0, W, Hh);
+  try {
+    const legs = (s.legs || []).slice(0, 8);
+    const W = 1080, rowH = 108, Hh = 330 + Math.max(1, legs.length) * rowH + 170;
+    const cv = document.createElement("canvas");
+    cv.width = W; cv.height = Hh;
+    const g = cv.getContext("2d");
+    const grad = g.createLinearGradient(0, 0, W, Hh);
+    grad.addColorStop(0, "#0f141c"); grad.addColorStop(1, "#181f2c");
+    g.fillStyle = grad; g.fillRect(0, 0, W, Hh);
 
-  // Header brand
-  const hdr = g.createLinearGradient(56, 46, W - 56, 190);
-  hdr.addColorStop(0, "#4f46e5"); hdr.addColorStop(0.6, "#7c3aed"); hdr.addColorStop(1, "#10b981");
-  g.fillStyle = hdr;
-  g.beginPath(); g.roundRect(56, 48, W - 112, 150, 28); g.fill();
+    // Header brand
+    const hdr = g.createLinearGradient(56, 46, W - 56, 190);
+    hdr.addColorStop(0, "#4f46e5"); hdr.addColorStop(0.6, "#7c3aed"); hdr.addColorStop(1, "#10b981");
+    g.fillStyle = hdr;
+    _rrect(g, 56, 48, W - 112, 150, 28); g.fill();
 
-  g.fillStyle = "#ffffff";
-  g.font = "800 42px system-ui, sans-serif";
-  g.fillText("CombiBet", 92, 114);
-  g.font = "600 24px system-ui, sans-serif";
-  g.fillStyle = "rgba(255,255,255,0.88)";
-  const who = `${s.bot_name || "Giocatore"}${s.id ? " · " + ticketNo(s.id) : ""}`;
-  g.fillText(who, 92, 156);
+    g.fillStyle = "#ffffff";
+    g.font = "800 42px system-ui, sans-serif";
+    g.fillText("CombiBet", 92, 114);
+    g.font = "600 24px system-ui, sans-serif";
+    g.fillStyle = "rgba(255,255,255,0.88)";
+    const who = `${s.bot_name || "Giocatore"}${s.id ? " · " + ticketNo(s.id) : ""}`;
+    g.fillText(who, 92, 156);
 
-  const stKey = safeStatus(s.status);
-  const stLbl = stKey === "won" ? "VINTA" : stKey === "lost" ? "PERSA" : stKey === "void" ? "RIMBORSATA" : "IN CORSO";
-  g.fillStyle = stKey === "won" ? "#059669" : stKey === "lost" ? "#dc2626" : "#111827";
-  g.beginPath(); g.roundRect(W - 280, 86, 188, 56, 28); g.fill();
-  g.fillStyle = "#ffffff"; g.font = "800 24px system-ui, sans-serif"; g.textAlign = "center";
-  g.fillText(stLbl, W - 186, 122); g.textAlign = "left";
+    const stKey = safeStatus(s.status);
+    const stLbl = stKey === "won" ? "VINTA" : stKey === "lost" ? "PERSA" : stKey === "void" ? "RIMBORSATA" : "IN CORSO";
+    g.fillStyle = stKey === "won" ? "#059669" : stKey === "lost" ? "#dc2626" : "#111827";
+    _rrect(g, W - 280, 86, 188, 56, 28); g.fill();
+    g.fillStyle = "#ffffff"; g.font = "800 24px system-ui, sans-serif"; g.textAlign = "center";
+    g.fillText(stLbl, W - 186, 122); g.textAlign = "left";
 
-  // Legs
-  let y = 246;
-  for (const l of legs) {
-    g.fillStyle = "#1f2634";
-    g.beginPath(); g.roundRect(56, y, W - 112, 92, 18); g.fill();
-    g.fillStyle = l.status === "won" ? "#34d399" : l.status === "lost" ? "#f87171" : "#94a3b8";
-    g.beginPath(); g.arc(88, y + 46, 8, 0, Math.PI * 2); g.fill();
-    g.fillStyle = "#ffffff"; g.font = "700 26px system-ui, sans-serif";
-    g.fillText(`${l.home} – ${l.away}`.slice(0, 44), 114, y + 38);
-    g.fillStyle = "#a5b4fc"; g.font = "600 22px system-ui, sans-serif";
-    g.fillText(pickText(l).slice(0, 52), 114, y + 72);
-    g.fillStyle = "#6ee7b7"; g.font = "800 28px system-ui, sans-serif"; g.textAlign = "right";
-    g.fillText(`@${odd(l.odds)}`, W - 86, y + 54); g.textAlign = "left";
-    y += rowH;
+    // Legs
+    let y = 246;
+    for (const l of legs) {
+      g.fillStyle = "#1f2634";
+      _rrect(g, 56, y, W - 112, 92, 18); g.fill();
+      g.fillStyle = l.status === "won" ? "#34d399" : l.status === "lost" ? "#f87171" : "#94a3b8";
+      g.beginPath(); g.arc(88, y + 46, 8, 0, Math.PI * 2); g.fill();
+      g.fillStyle = "#ffffff"; g.font = "700 26px system-ui, sans-serif";
+      g.fillText(`${l.home} – ${l.away}`.slice(0, 44), 114, y + 38);
+      g.fillStyle = "#a5b4fc"; g.font = "600 22px system-ui, sans-serif";
+      g.fillText(pickText(l).slice(0, 52), 114, y + 72);
+      g.fillStyle = "#6ee7b7"; g.font = "800 28px system-ui, sans-serif"; g.textAlign = "right";
+      g.fillText(`@${odd(l.odds)}`, W - 86, y + 54); g.textAlign = "left";
+      y += rowH;
+    }
+
+    // Footer riepilogo
+    y += 18;
+    g.fillStyle = "#151b26";
+    _rrect(g, 56, y, W - 112, 118, 22); g.fill();
+    g.fillStyle = "#94a3b8"; g.font = "600 20px system-ui, sans-serif";
+    g.fillText("IMPORTO", 92, y + 44);
+    g.fillText("QUOTA TOT.", 420, y + 44);
+    g.fillText(stKey === "won" ? "VINCITA" : "VINCITA POT.", 730, y + 44);
+    g.fillStyle = "#ffffff"; g.font = "800 32px system-ui, sans-serif";
+    const stakeN = Number(s.stake || 0), oddsN = Number(s.total_odds || 1);
+    g.fillText(eur(stakeN), 92, y + 88);
+    g.fillText(odd(oddsN), 420, y + 88);
+    g.fillStyle = stKey === "lost" ? "#f87171" : "#34d399";
+    g.fillText(stKey === "won" ? eur(s.payout || 0) : stKey === "lost" ? "€ 0,00" : eur(stakeN * oddsN), 730, y + 88);
+
+    g.fillStyle = "#64748b"; g.font = "600 20px system-ui, sans-serif"; g.textAlign = "center";
+    g.fillText("Gioca gratis con 1.000 € virtuali · bastoncodebro.github.io/schedine-demo", W / 2, Hh - 32);
+
+    const fileName = `combibet-schedina-${s.id || "bozza"}.png`;
+    const dataUrl = cv.toDataURL("image/png");
+
+    // 1) Bridge nativo Android (se disponibile nell'APK)
+    if (window.CombiBetNative && typeof window.CombiBetNative.shareImage === "function") {
+      try { window.CombiBetNative.shareImage(dataUrl, fileName); return; } catch (e) {}
+    }
+
+    // 2) Web Share API con file PNG (Chrome Android, Safari iOS, PWA)
+    const blob = await new Promise(res => cv.toBlob(res, "image/png"));
+    if (blob && typeof File !== "undefined" && navigator.canShare) {
+      const file = new File([blob], fileName, { type: "image/png" });
+      if (navigator.canShare({ files: [file] })) {
+        try { await navigator.share({ files: [file], title: "CombiBet" }); return; } catch (e) {
+          if (e && e.name === "AbortError") return;
+        }
+      }
+    }
+
+    // 3) Fallback universale (WebView Android / Desktop): modale anteprima con WhatsApp, copia e download
+    openShareCardPreview(dataUrl, fileName, s);
+  } catch (e) {
+    openWhatsApp(formatSlipWhatsApp(s));
   }
-
-  // Footer riepilogo
-  y += 18;
-  g.fillStyle = "#151b26";
-  g.beginPath(); g.roundRect(56, y, W - 112, 118, 22); g.fill();
-  g.fillStyle = "#94a3b8"; g.font = "600 20px system-ui, sans-serif";
-  g.fillText("IMPORTO", 92, y + 44);
-  g.fillText("QUOTA TOT.", 420, y + 44);
-  g.fillText(stKey === "won" ? "VINCITA" : "VINCITA POT.", 730, y + 44);
-  g.fillStyle = "#ffffff"; g.font = "800 32px system-ui, sans-serif";
-  g.fillText(eur(s.stake), 92, y + 88);
-  g.fillText(odd(s.total_odds), 420, y + 88);
-  g.fillStyle = stKey === "lost" ? "#f87171" : "#34d399";
-  g.fillText(stKey === "won" ? eur(s.payout) : stKey === "lost" ? "€ 0,00" : eur(s.stake * s.total_odds), 730, y + 88);
-
-  g.fillStyle = "#64748b"; g.font = "600 20px system-ui, sans-serif"; g.textAlign = "center";
-  g.fillText("Gioca gratis con 1.000 € virtuali · bastoncodebro.github.io/schedine-demo", W / 2, Hh - 32);
-
-  const blob = await new Promise(res => cv.toBlob(res, "image/png"));
-  if (!blob) return;
-  const file = new File([blob], `combibet-schedina-${s.id || "bozza"}.png`, { type: "image/png" });
-  if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: "CombiBet" }); return; } catch (e) {}
-  }
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url; a.download = file.name;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 function wireDossierButtons(root) {
   root.querySelectorAll("[data-open-match]").forEach(btn => btn.onclick = e => {
@@ -4708,7 +4851,12 @@ function renderNotifPerm() {
                          : "Notifiche bloccate: consentile per questo sito dalle impostazioni del browser (icona accanto all'indirizzo), poi riprova", "Riprova");
     return;
   }
-  show(IS_NATIVE_APP ? "🔔 Ricevi gli avvisi anche ad app chiusa: si attivano con un tocco tramite Chrome"
+  if (NATIVE_PUSH && nativePushPerm() === "denied") {
+    show("🔕 Le notifiche di CombiBet sono bloccate sul telefono: consentile dalle impostazioni", "Apri impostazioni");
+    $("notifPushToggle").onclick = () => window.CombiBetNative.openNotifSettings?.();
+    return;
+  }
+  show(IS_NATIVE_APP && !NATIVE_PUSH ? "🔔 Ricevi gli avvisi anche ad app chiusa: si attivano con un tocco tramite Chrome"
                      : "🔔 Ricevi gli avvisi anche ad app chiusa: gol, vincite, commenti e reazioni", "Attiva avvisi");
 }
 
@@ -5150,7 +5298,8 @@ function renderSettingsPush() {
   }
   const canPush = IS_NATIVE_APP || pushSupported();
   const devNote = !canPush ? (iosNotifyHint() || "Questo browser non può ricevere avvisi: prova con Chrome, Edge, Firefox o Safari aggiornati.")
-    : IS_NATIVE_APP && !PUSH_ON ? "Si attivano con un tocco tramite Chrome, anche ad app chiusa"
+    : IS_NATIVE_APP && !NATIVE_PUSH && !PUSH_ON ? "Si attivano con un tocco tramite Chrome, anche ad app chiusa"
+    : NATIVE_PUSH && !PUSH_ON && nativePushPerm() === "denied" ? "Bloccate nelle impostazioni del telefono: tocca per consentirle"
     : PUSH_ON ? "Arrivano anche ad app chiusa" : "Gol, vincite, commenti e reazioni anche ad app chiusa";
   el.innerHTML = togHTML("setPushDev", `🔔 Avvisi su questo ${/Android|iPhone|iPad/i.test(navigator.userAgent || "") ? "telefono" : "dispositivo"}`, PUSH_ON, devNote)
     + `<p class="set-note">Quali avvisi ricevere (restano comunque tutti nell'elenco delle notifiche):</p>`
@@ -5356,48 +5505,6 @@ function addPicksToCart(picks, fromWho = "Sofia") {
 function loadSofiaPicks(picks) {
   addPicksToCart(picks, "Sofia");
 }
-async function speakSofiaChat(idx, btn) {
-  const txt = SOFIA_CHAT[idx]?.text || "";
-  if (!txt) return;
-  if (sofiaChatAudio && sofiaChatBtn === btn && !sofiaChatAudio.paused) {
-    stopAllAudio();
-    return;
-  }
-  stopAllAudio();
-
-  try {
-    let url = SOFIA_TTS_CACHE.get(txt);
-    if (!url) {
-      btn.disabled = true;
-      btn.textContent = "⏳ Voce di Sofia...";
-      const r = await fetch(`${SB_URL}/functions/v1/chat-sofia`, {
-        method: "POST",
-        headers: { ...sbHeaders(), "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "tts", text: txt }),
-      });
-      const d = await r.json().catch(() => ({}));
-      if (!r.ok || !d?.audio_b64) throw new Error(d?.error || "TTS non disponibile");
-      const bin = atob(d.audio_b64);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      const blob = new Blob([bytes], { type: d.mime || "audio/wav" });
-      url = URL.createObjectURL(blob);
-      SOFIA_TTS_CACHE.set(txt, url);
-    }
-    const aud = new Audio(url);
-    sofiaChatAudio = aud;
-    sofiaChatBtn = btn;
-    btn.disabled = false;
-    btn.textContent = "❚❚ Pausa";
-    aud.onended = () => { if (sofiaChatBtn === btn) { btn.textContent = "🔊 Ascolta Sofia"; sofiaChatBtn = null; } };
-    aud.onerror = () => { if (sofiaChatBtn === btn) { btn.textContent = "🔊 Ascolta Sofia"; sofiaChatBtn = null; } };
-    await aud.play();
-  } catch (e) {
-    btn.disabled = false;
-    btn.textContent = "⚠️ Voce non disponibile";
-    setTimeout(() => { if (btn.isConnected && sofiaChatBtn !== btn) btn.textContent = "🔊 Ascolta Sofia"; }, 2200);
-  }
-}
 function renderSofiaChat() {
   if (!$("sofiaLog")) return;
   const chips = [
@@ -5425,10 +5532,8 @@ function renderSofiaChat() {
       }).join("");
       picksBox = `<div class="smsg-picks">${rows}<div class="smsg-picks-ft"><span>Quota tot: <b>${odd(tot)}</b></span><button type="button" class="btn primary sm" data-load-picks="${idx}">➕ Carica nella mia schedina</button></div></div>`;
     }
-    const tools = m.pending ? "" : `<div class="smsg-tools"><button type="button" class="seg" data-speak="${idx}" style="min-height:28px;font-size:11.5px">🔊 Ascolta Sofia</button></div>`;
-    return `<div class="smsg bot"><div>${formatSofiaText(m.text)}</div>${picksBox}${tools}</div>`;
+    return `<div class="smsg bot${m.pending ? " pending" : ""}"><div>${formatSofiaText(m.text)}</div>${picksBox}</div>`;
   }).join("");
-  $("sofiaLog").querySelectorAll("[data-speak]").forEach(b => b.onclick = () => speakSofiaChat(+b.dataset.speak, b));
   $("sofiaLog").querySelectorAll("[data-load-picks]").forEach(b => b.onclick = () => loadSofiaPicks(SOFIA_CHAT[+b.dataset.loadPicks]?.picks));
   $("sofiaLog").scrollTop = $("sofiaLog").scrollHeight;
 }
