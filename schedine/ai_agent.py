@@ -223,53 +223,103 @@ def _call_gemini_model(key, model, prompt, use_search=False, use_url_context=Fal
     return _parse_json_text(text)
 
 
-def _fallback_openai_compat(prompt):
-    """Fallback gratuito opzionale via Groq o OpenRouter (:free) se Gemini e' tutto saturo."""
-    providers = [
-        (
-            "groq",
-            os.environ.get("GROQ_API_KEY", ""),
-            "https://api.groq.com/openai/v1/chat/completions",
-            "openai/gpt-oss-120b",  # gratis: circa 1000 richieste al giorno, senza carta
-        ),
-        (
-            "groq",
-            os.environ.get("GROQ_API_KEY", ""),
-            "https://api.groq.com/openai/v1/chat/completions",
-            "llama-3.3-70b-versatile",
-        ),
-        (
-            "openrouter",
-            os.environ.get("OPENROUTER_API_KEY", ""),
-            "https://openrouter.ai/api/v1/chat/completions",
-            "nvidia/nemotron-3-ultra-550b-a55b:free",  # modelli ":free" disponibili a novembre 2026
-        ),
-        (
-            "openrouter",
-            os.environ.get("OPENROUTER_API_KEY", ""),
-            "https://openrouter.ai/api/v1/chat/completions",
-            "google/gemma-4-31b-it:free",
-        ),
-    ]
-    for pname, pkey, url, model in providers:
+# Riserve gratuite quando Gemini e' saturo: ogni giro chiede a Groq e OpenRouter quali modelli gratuiti
+# offrono in quel momento e prova per primi i piu' forti (i modelli cambiano spesso, i nomi fissi invecchiano).
+FREE_PROVIDERS = (
+    ("groq", "GROQ_API_KEY", "https://api.groq.com/openai/v1"),
+    ("openrouter", "OPENROUTER_API_KEY", "https://openrouter.ai/api/v1"),
+)
+# famiglie note piu' capaci, in ordine (prima vince); i modelli nuovi non in elenco si ordinano per grandezza
+_FREE_PREFERRED = ("gpt-oss-120b", "kimi-k2", "deepseek-r1", "deepseek-v3", "deepseek-chat", "qwen3-235b", "nemotron-3-ultra",
+                   "llama-4-maverick", "glm-4", "qwen3-coder", "gemma-4-31b", "llama-3.3-70b", "llama-3.1-70b",
+                   "qwen3-32b", "llama-4-scout", "gemma-4-26b", "gpt-oss-20b", "mistral-small")
+_FREE_SKIP = ("whisper", "tts", "guard", "orpheus", "playai", "compound", "embed", "audio", "image", "vision-only",
+              "distil", "1.7b", "nano", "lightning", "tiny", "mini-")
+_FREE_KNOWN_SIZE = {"kimi-k2": 1000, "deepseek": 670, "glm-4": 355}
+_free_cache = {}
+
+
+def _free_size(mid):
+    for k, v in _FREE_KNOWN_SIZE.items():
+        if k in mid:
+            return v
+    m = re.search(r"(\d+(?:\.\d+)?)b\b", mid)
+    return float(m.group(1)) if m else 0.0
+
+
+def _rank_free_models(rows):
+    """Ordina i modelli gratuiti dal piu' capace: prima le famiglie note, poi i piu' grandi e recenti."""
+    out = []
+    for r in rows:
+        mid = str(r.get("id") or "")
+        low = mid.lower()
+        if not mid or any(s in low for s in _FREE_SKIP) or r.get("active") is False:
+            continue
+        outs = ((r.get("architecture") or {}).get("output_modalities")) or ["text"]
+        if "text" not in outs:
+            continue
+        pref = next((i for i, p in enumerate(_FREE_PREFERRED) if p in low), len(_FREE_PREFERRED))
+        size = _free_size(low)
+        if pref == len(_FREE_PREFERRED) and 0 < size < 20:
+            continue  # modelli piccoli sconosciuti: meglio niente che testi sgangherati
+        ctx = int(r.get("context_length") or r.get("context_window") or 0)
+        out.append((pref, -size, -ctx, -int(r.get("created") or 0), mid))
+    return [x[-1] for x in sorted(out)]
+
+
+def _free_models(pname, key, base):
+    """I migliori modelli gratuiti che il provider offre adesso (letti una volta per giro)."""
+    if pname in _free_cache:
+        return _free_cache[pname]
+    models = []
+    try:
+        req = urllib.request.Request(f"{base}/models", headers={"Authorization": f"Bearer {key}", "User-Agent": "CombiBet/2.0"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            rows = (json.loads(r.read().decode("utf-8")) or {}).get("data") or []
+        if pname == "openrouter":
+            rows = [x for x in rows if str(x.get("id", "")).endswith(":free")]
+        models = _rank_free_models(rows)[:3]
+    except Exception as e:
+        print(f"[fallback:{pname}] elenco modelli non disponibile: {type(e).__name__}: {e}")
+    if not models:  # elenco non raggiungibile: un nome noto come ultima spiaggia
+        models = ["openai/gpt-oss-120b"] if pname == "groq" else ["google/gemma-4-31b-it:free"]
+    print(f"[fallback:{pname}] migliori modelli gratuiti ora: {', '.join(models)}")
+    _free_cache[pname] = models
+    return models
+
+
+def _fallback_openai_compat(prompt, budget_s=240):
+    """Fallback gratuito via Groq e OpenRouter (:free) se Gemini e' tutto saturo: il miglior modello del momento."""
+    started = time.time()
+    for pname, env, base in FREE_PROVIDERS:
+        pkey = os.environ.get(env, "")
         if not pkey:
             continue
-        try:
-            resp = _post(
-                url,
-                {"Authorization": f"Bearer {pkey}"},
-                {
-                    "model": model,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.2,
-                    "response_format": {"type": "json_object"},
-                },
-                timeout=90,
-            )
-            txt = resp["choices"][0]["message"]["content"]
-            return _parse_json_text(txt), f"{pname}:{model}"
-        except Exception as e:
-            print(f"[fallback:{pname}] scartato: {type(e).__name__}: {e}")
+        for model in _free_models(pname, pkey, base):
+            left = budget_s - (time.time() - started)
+            if left < 15:
+                return None, None
+            body = {"model": model, "messages": [{"role": "user", "content": prompt}], "temperature": 0.7,
+                    "response_format": {"type": "json_object"}}
+            for attempt in range(2):
+                try:
+                    resp = _post(f"{base}/chat/completions", {"Authorization": f"Bearer {pkey}"}, body,
+                                 timeout=max(15, min(75, left)))
+                    txt = resp["choices"][0]["message"]["content"]
+                    data = _parse_json_text(txt)
+                    if data is None:
+                        raise ValueError("risposta non in JSON")
+                    print(f"[fallback] testo scritto da {pname}:{model}")
+                    return data, f"{pname}:{model}"
+                except urllib.error.HTTPError as e:
+                    if e.code == 400 and attempt == 0 and "response_format" in body:
+                        body.pop("response_format")  # modello senza modalita' JSON: si chiede il JSON nel testo
+                        continue
+                    print(f"[fallback:{pname}] {model} scartato: HTTP {e.code}")
+                    break
+                except Exception as e:
+                    print(f"[fallback:{pname}] {model} scartato: {type(e).__name__}: {e}")
+                    break
     return None, None
 
 
