@@ -66,7 +66,8 @@ def _post(url, headers, body, timeout=150):
         url,
         data=json.dumps(body).encode("utf-8"),
         method="POST",
-        headers={"Content-Type": "application/json", **headers},
+        # User-Agent esplicito: Groq (dietro Cloudflare) rifiuta con 403 quello predefinito "Python-urllib"
+        headers={"Content-Type": "application/json", "User-Agent": "CombiBet/2.0", **headers},
     )
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8"))
