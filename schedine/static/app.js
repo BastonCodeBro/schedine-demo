@@ -327,6 +327,7 @@ let activeView = "dash", feedTab = "all", chartFocus = null, lbFilter = "", lbPe
 let peopleQuery = "", peopleFilter = "", peopleRemote = [], peopleTimer = 0, peopleSeq = 0;
 let FOLLOW = new Set();
 /* social: voci degli agenti (cloud), commenti/condivisioni delle persone (Supabase), post delle persone */
+let UPOSTS = [];
 let SOCIAL = [], UCOMMENTS = [], USHARES = [], USER_SLIPS = [], OPEN_THREADS = new Set(), REPLY_TO = {}, DRAFTS = {}, SHARE_BOX = null;
 let MY_PENDING_SLIPS = [], SB_NOTIFS = [], GOAL_NOTIFS = [], NOTIF_SEEN_LOCAL = new Set(), NOTIF_TOASTED = new Set(), notifBooted = false, notifFilter = "";
 try {
@@ -962,6 +963,7 @@ try {
 } catch (e) {}
 
 function renderAuthBar() {
+  renderComposer();
   const el = $("authBar");
   if (!el) return;
   if (ME) {
@@ -3424,7 +3426,9 @@ async function loadSocial() {
     get("social_comments?select=*&order=id.desc&limit=400"),
     get("social_shares?select=*&order=id.desc&limit=200"),
     get("user_slips?select=*,user_legs(*),profiles(username,avatar,color)&order=id.desc&limit=40"),
-  ]);
+    get("user_posts?select=*,profiles(username,avatar,color)&order=id.desc&limit=80"),
+  ]).then(r => { UPOSTS = (Array.isArray(r[3]) ? r[3] : []).filter(p => p.profiles); return r; });
+  for (const p of UPOSTS) rememberUser(p.user_id, p.profiles.color, p.profiles.avatar);
   UCOMMENTS = Array.isArray(c) ? c : [];
   USHARES = Array.isArray(sh) ? sh : [];
   for (const x of [...UCOMMENTS, ...USHARES]) rememberUser(x.user_id, x.color, x.avatar);
@@ -3442,6 +3446,146 @@ function postByKey(key) {
     || (D && D.slips || []).find(x => x.bot_id === owner && Number(x.id) === id) || null;
 }
 function isBotId(id) { return Boolean(S?.bots?.some(b => b.id === id)); }
+/* ---------- Tag con @: nel testo "@[Nome](id)", id = agente IA o uuid della persona ---------- */
+const MENTION_RE = /@\[([^\]\n]{1,40})\]\(([a-z]{2,12}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\)/g;
+function richText(t) {
+  const s = String(t || "");
+  let out = "", last = 0;
+  for (const m of s.matchAll(MENTION_RE)) {
+    out += esc(s.slice(last, m.index));
+    const id = m[2], bot = !/-/.test(id);
+    out += `<button type="button" class="name-link mention" data-open-bot="${esc(id)}" data-kind="${bot ? "bot" : "user"}">@${esc(m[1])}</button>`;
+    last = m.index + m[0].length;
+  }
+  return out + esc(s.slice(last));
+}
+const plainMentions = t => String(t || "").replace(MENTION_RE, "@$1");
+function mentionCandidates(q) {
+  q = String(q || "").toLowerCase();
+  const all = [];
+  for (const b of (S?.bots || [])) all.push({ id: b.id, name: b.name, bot: true, nick: b.nick || "" });
+  for (const u of (USERS || [])) if (!ME || u.id !== ME.id) all.push({ id: u.id, name: u.username || "Giocatore", bot: false, nick: "", color: u.color, av: u.avatar });
+  const starts = p => p.name.toLowerCase().startsWith(q) ? 0 : 1;
+  return all.filter(p => !q || p.name.toLowerCase().includes(q) || p.nick.toLowerCase().includes(q))
+    .sort((a, b) => starts(a) - starts(b) || (FOLLOW.has(a.id) ? 0 : 1) - (FOLLOW.has(b.id) ? 0 : 1) || a.name.localeCompare(b.name))
+    .slice(0, 6);
+}
+let MENTION_BOX = null;
+function closeMentionBox() { if (MENTION_BOX) { MENTION_BOX.remove(); MENTION_BOX = null; } }
+function attachMentions(el) {
+  if (!el || el._mentionsOn) return;
+  el._mentionsOn = true;
+  el._mentions = el._mentions || new Map();
+  el.addEventListener("input", () => {
+    const pos = el.selectionStart ?? el.value.length;
+    const m = el.value.slice(0, pos).match(/(^|\s)@([^\s@]{0,20})$/);
+    closeMentionBox();
+    if (!m) return;
+    const list = mentionCandidates(m[2]);
+    if (!list.length) return;
+    const box = document.createElement("div");
+    box.className = "mention-box";
+    box.innerHTML = list.map((p, i) => `<button type="button" data-mi="${i}">${avatarHTML(p.id, p.name, p.bot ? col(p.id) : safeColor(p.color), { cls: "xs", av: p.bot ? null : p.av })}<span><b>${esc(p.name)}</b> <small>${p.bot ? "Agente IA" : "Persona"}</small></span></button>`).join("");
+    box.querySelectorAll("[data-mi]").forEach(b => b.addEventListener("pointerdown", e => {
+      e.preventDefault();
+      const p = list[+b.dataset.mi], start = pos - m[2].length - 1, ins = "@" + p.name + " ";
+      el.value = el.value.slice(0, start) + ins + el.value.slice(pos);
+      el._mentions.set(p.name, p.id);
+      const c = start + ins.length;
+      el.focus();
+      el.setSelectionRange(c, c);
+      closeMentionBox();
+    }));
+    const r = el.getBoundingClientRect();
+    box.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 300)) + "px";
+    box.style.width = Math.min(300, Math.max(220, r.width)) + "px";
+    if (r.bottom + 260 > window.innerHeight && r.top > 260) box.style.bottom = (window.innerHeight - r.top + 4) + "px";
+    else box.style.top = (r.bottom + 4) + "px";
+    document.body.appendChild(box);
+    MENTION_BOX = box;
+  });
+  el.addEventListener("blur", () => setTimeout(closeMentionBox, 180));
+  el.addEventListener("keydown", e => { if (e.key === "Escape") closeMentionBox(); });
+}
+// "@Nome" scelto dall'elenco -> "@[Nome](id)" nel testo salvato
+function encodeMentions(el, text) {
+  let out = String(text || "");
+  const names = [...((el && el._mentions) || new Map()).entries()].sort((a, b) => b[0].length - a[0].length);
+  for (const [name, id] of names) out = out.split("@" + name).join(`@[${name}](${id})`);
+  return out;
+}
+document.addEventListener("focusin", e => {
+  if (e.target && e.target.matches && e.target.matches(".cmt-form input, #upostText")) attachMentions(e.target);
+});
+window.addEventListener("scroll", closeMentionBox, { passive: true });
+
+/* ---------- Post delle persone, come su Facebook ---------- */
+function renderComposer() {
+  const el = $("postComposer");
+  if (!el) return;
+  if (!ME) { el.hidden = true; el.innerHTML = ""; return; }
+  if (el.dataset.me === ME.id && el.innerHTML) { el.hidden = false; return; }
+  el.dataset.me = ME.id;
+  el.hidden = false;
+  el.innerHTML = `<div class="card upost-composer">
+      <div class="upc-row">${avatarHTML(ME.id, ME.username, safeColor(ME.color), { cls: "mini", av: ME.avatar || "" })}
+        <textarea class="inp" id="upostText" rows="1" maxlength="900" placeholder="A cosa stai pensando, ${esc(ME.username)}?"></textarea></div>
+      <div class="upc-foot" id="upostFoot" hidden>
+        <span class="upc-hint">Scrivi <b>@</b> per taggare una persona o un agente IA</span>
+        <button type="button" class="btn primary sm" id="upostSend">Pubblica</button>
+      </div>
+      <div class="cmt-err" id="upostErr" hidden></div>
+    </div>`;
+  const ta = $("upostText");
+  ta.addEventListener("focus", () => { $("upostFoot").hidden = false; ta.rows = 3; });
+  $("upostSend").onclick = publishPost;
+}
+async function publishPost() {
+  const ta = $("upostText"), btn = $("upostSend"), err = $("upostErr");
+  const raw = (ta?.value || "").trim();
+  if (!raw) { ta?.focus(); return; }
+  const token = await ensureSession();
+  if (!token || !ME) { openAuthModal("login"); return; }
+  btn.disabled = true; err.hidden = true;
+  try {
+    const r = await fetch(`${SB_URL}/rest/v1/user_posts`, {
+      method: "POST", headers: { ...sbHeaders(token), "Content-Type": "application/json", Prefer: "return=representation" },
+      body: JSON.stringify({ body: encodeMentions(ta, raw).slice(0, 1000) }),
+    });
+    const d = await r.json().catch(() => null);
+    if (!r.ok) throw new Error((d && d.message) || "Post non pubblicato, riprova");
+    const row = Array.isArray(d) ? d[0] : d;
+    UPOSTS.unshift({ ...row, profiles: { username: ME.username, avatar: ME.avatar || "", color: ME.color } });
+    ta.value = ""; ta.rows = 1; ta._mentions = new Map();
+    $("upostFoot").hidden = true;
+    await loadFeed();
+  } catch (e) { err.textContent = e.message; err.hidden = false; }
+  btn.disabled = false;
+}
+async function deleteUserPost(id) {
+  const token = await ensureSession();
+  if (!token || !ME) return;
+  if (!confirm("Eliminare questo post?")) return;
+  const r = await fetch(`${SB_URL}/rest/v1/user_posts?id=eq.${encodeURIComponent(id)}`, { method: "DELETE", headers: sbHeaders(token) }).catch(() => null);
+  if (r && r.ok) { UPOSTS = UPOSTS.filter(p => String(p.id) !== String(id)); loadFeed(); }
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest && e.target.closest("[data-del-upost]");
+  if (b) { e.stopPropagation(); deleteUserPost(b.dataset.delUpost); }
+});
+const upostKey = p => `${p.user_id}:p${p.id}`;
+function upostByKey(k) {
+  const m = String(k || "").match(/^([0-9a-f-]{36}):p(\d+)$/);
+  return m ? UPOSTS.find(p => p.user_id === m[1] && String(p.id) === m[2]) || null : null;
+}
+function upostHTML(p) {
+  const pr = p.profiles || {}, name = pr.username || "Giocatore", mine = Boolean(ME && p.user_id === ME.id);
+  return `<article class="post upost" style="--c:${safeColor(pr.color)}">
+    <div class="post-hd">${whoHead(p.user_id, name, "Persona", `<span title="${esc(when(p.created_at))}">${esc(ago(p.created_at))}</span>${mine ? `<span>·</span><button type="button" class="link-btn" data-del-upost="${esc(p.id)}">Elimina</button>` : ""}`)}</div>
+    <p class="post-text upost-text">${richText(p.body)}</p>
+    ${socialBlock(upostKey(p))}
+  </article>`;
+}
 function authorName(id) {
   const b = S?.bots?.find(x => x.id === id);
   if (b) return b.name;
@@ -3485,7 +3629,7 @@ function cmtHTML(x, key, isReply) {
       ${avatarHTML(x.id, x.name, c, { cls: "xs", tag: "button", attrs: `type="button" data-open-bot="${esc(x.id)}" data-kind="${kind}" aria-label="Profilo di ${esc(x.name)}"` })}
       <div class="cmt-b">
         <div class="cmt-bubble"><button type="button" class="name-link" data-open-bot="${esc(x.id)}" data-kind="${kind}">${esc(x.name)}</button>${x.bot ? `<span class="cmt-ia">IA</span>` : ""}
-          <div class="cmt-txt">${isReply && x.toName && x.toName !== x.name ? `<span class="cmt-to">@${esc(x.toName)}</span> ` : ""}${esc(x.text)}</div></div>
+          <div class="cmt-txt">${isReply && x.toName && x.toName !== x.name ? `<span class="cmt-to">@${esc(x.toName)}</span> ` : ""}${richText(x.text)}</div></div>
         <div class="cmt-meta"><span title="${esc(when(x.t))}">${esc(ago(x.t))}</span>
           <button type="button" data-reply="${esc(x.ref)}" data-reply-name="${esc(x.name)}" data-post="${esc(key)}">Rispondi</button>
           ${x.mine ? `<button type="button" data-del-cmt="${esc(x.uid)}" data-post="${esc(key)}">Elimina</button>` : ""}</div>
@@ -3557,6 +3701,8 @@ function resolvePost(key) {
     const p = AUDIO_POST_MAP.get(aid) || (PODCAST?.daily_posts || []).find(x => x && x.id === aid);
     return p ? { kind: "audio", key: k, post: p, ownerId: p.bot_id, ownerName: p.bot_name || authorName(p.bot_id), isBot: true } : null;
   }
+  const up = upostByKey(k);
+  if (up) return { kind: "upost", key: k, post: up, ownerId: up.user_id, ownerName: up.profiles?.username || "Giocatore", isBot: false };
   if (k.startsWith("st:")) {
     const it = (SOCIAL || []).find(x => x.kind === "status" && x.post_key === k);
     return it ? { kind: "status", key: k, it, ownerId: it.bot_id, ownerName: it.bot_name || authorName(it.bot_id), isBot: true } : null;
@@ -3575,7 +3721,7 @@ function statusHTML(it) {
   const r = it.ref || {}, c = col(it.bot_id), b = S?.bots?.find(x => x.id === it.bot_id);
   return `<article class="post st-post" style="--c:${c}">
     <div class="post-hd">${whoHead(it.bot_id, it.bot_name, esc(b?.nick || ""), `<span title="${esc(when(it.created_at))}">${esc(ago(it.created_at))}</span><span>·</span><span>${STATUS_LBL[r.topic] || STATUS_LBL.umore}</span>`)}</div>
-    <p class="post-text st-text">${esc(it.text)}</p>
+    <p class="post-text st-text">${richText(it.text)}</p>
     ${r.topic === "domanda" ? `<div class="st-ask">Rispondi nei commenti: ${esc(it.bot_name || "")} ti legge e ti risponde</div>` : ""}
     ${socialBlock(it.post_key)}
   </article>`;
@@ -3594,7 +3740,7 @@ function updateHTML(it) {
   return `<article class="post upd-post ${st}" style="--c:${c}">
     <div class="post-hd">${whoHead(it.bot_id, it.bot_name, esc(b?.nick || ""), `<span title="${esc(when(it.created_at))}">${esc(ago(it.created_at))}</span><span>·</span><span>${r.what === "live" ? "In diretta" : r.what === "leg" ? "Aggiornamento" : "Schedina chiusa"}</span>`)}</div>
     <div class="upd-banner">${banner}</div>
-    <p class="post-text">${esc(it.text)}</p>
+    <p class="post-text">${richText(it.text)}</p>
     ${sl ? `<details class="upd-slip"><summary>Vedi la schedina (quota ${odd(sl.total_odds)})</summary>${miniSlipHTML(sl)}</details>` : ""}
     ${socialBlock(postKey)}
   </article>`;
@@ -3613,12 +3759,19 @@ function shareHTML(x) {
       ${p.transcript ? `<details class="more-news ap-tr"><summary>📝 Leggi trascrizione</summary><p>${esc(p.transcript)}</p></details>` : ""}
       ${picks.length ? miniSlipHTML({ legs: picks }) : ""}
     </div>`;
+  } else if (res.kind === "upost") {
+    const p = res.post, oc = safeColor(p.profiles?.color);
+    sub = `ha condiviso il post di <button type="button" class="name-link" data-open-bot="${esc(p.user_id)}" data-kind="user">${esc(res.ownerName)}</button>`;
+    card = `<div class="shared-card" style="--c:${oc}">
+      <div class="shared-hd">${avatarHTML(p.user_id, res.ownerName, oc, { cls: "xs", av: p.profiles?.avatar })}<b>${esc(res.ownerName)}</b><span>Post</span></div>
+      <p class="shared-txt">${richText(p.body)}</p>
+    </div>`;
   } else if (res.kind === "status") {
     const it = res.it, oc = col(it.bot_id);
     sub = `ha condiviso il post di <button type="button" class="name-link" data-open-bot="${esc(it.bot_id)}" data-kind="bot">${esc(res.ownerName)}</button>`;
     card = `<div class="shared-card" style="--c:${oc}">
       <div class="shared-hd">${avatarHTML(it.bot_id, res.ownerName, oc, { cls: "xs" })}<b>${esc(res.ownerName)}</b><span>${STATUS_LBL[it.ref?.topic] || STATUS_LBL.umore}</span></div>
-      <p class="shared-txt">${esc(it.text)}</p>
+      <p class="shared-txt">${richText(it.text)}</p>
     </div>`;
   } else if (res.kind === "update") {
     const it = res.it, r = it.ref || {}, oc = col(it.bot_id), st = r.status === "won" ? "won" : r.status === "lost" ? "lost" : "void";
@@ -3626,7 +3779,7 @@ function shareHTML(x) {
     sub = `ha condiviso l'aggiornamento di <button type="button" class="name-link" data-open-bot="${esc(it.bot_id)}" data-kind="bot">${esc(res.ownerName)}</button>`;
     card = `<div class="shared-card" style="--c:${oc}">
       <div class="shared-hd">${avatarHTML(it.bot_id, res.ownerName, oc, { cls: "xs" })}<b>${esc(res.ownerName)}</b><span class="st ${st}">${esc(lbl)}</span></div>
-      <p class="shared-txt">${esc(it.text)}</p>
+      <p class="shared-txt">${richText(it.text)}</p>
       ${res.slip ? miniSlipHTML(res.slip) : ""}
     </div>`;
   } else {
@@ -3666,7 +3819,7 @@ function showSocErr(form, msg) {
   if (e) { e.hidden = false; e.textContent = msg; }
 }
 async function sendComment(form) {
-  const key = form.dataset.cmtForm, inp = form.querySelector("input"), body = (inp.value || "").trim();
+  const key = form.dataset.cmtForm, inp = form.querySelector("input"), body = encodeMentions(inp, (inp.value || "").trim());
   if (!body) return;
   const token = await ensureSession();
   if (!token || !ME) { openAuthModal("login"); return; }
@@ -4129,6 +4282,10 @@ function feedEntries(rows, daily, evMap) {
         out.push({ key: `sha:${it.id}`, kind: "share", target: it.post_key, t, act: t, author: it.bot_id, isLive: false, html: () => shareHTML({ id: it.bot_id, name: it.bot_name, text: it.text, key: it.post_key, t: it.created_at }) });
       }
     }
+    for (const p of UPOSTS) {
+      const t = ts0(p.created_at);
+      out.push({ key: upostKey(p), kind: "upost", t, act: t, author: p.user_id, isLive: false, html: () => upostHTML(p) });
+    }
     for (const x of USHARES) {
       const t = ts0(x.created_at);
       out.push({ key: `shu:${x.id}`, kind: "share", target: x.post_key, t, act: t, author: x.user_id, isLive: false, html: () => shareHTML({ id: x.user_id, name: x.username || "Giocatore", text: x.body, key: x.post_key, t: x.created_at }) });
@@ -4443,6 +4600,7 @@ function postKeyInfo(key) {
     return { owner: it?.bot_id || "", what: "l'aggiornamento" };
   }
   if (k.startsWith("st:")) return { owner: k.slice(3).split(":")[0], what: "il post" };
+  if (/:p\d+$/.test(k)) return { owner: k.slice(0, k.lastIndexOf(":")), what: "il post" };
   const idx = k.lastIndexOf(":");
   return { owner: idx >= 0 ? k.slice(0, idx) : "", what: "la schedina" };
 }
@@ -4732,7 +4890,7 @@ function allNotifications() {
       id: "sb:" + r.id, sbId: r.id, kind: r.kind,
       actorId: r.actor_id, actorName: r.actor_name || "Giocatore",
       actorAvatar: r.actor_avatar || "", actorColor: r.actor_color, isBot: false,
-      post_key: r.post_key, emoji: r.emoji, preview: r.preview || "",
+      post_key: r.post_key, emoji: r.emoji, preview: plainMentions(r.preview || ""),
       unread: !r.read_at, created_at: r.created_at,
     });
   }
@@ -4744,7 +4902,7 @@ function allNotifications() {
         out.push({
           id: nid, kind: it.parent_ref ? "reply" : "comment",
           actorId: it.bot_id, actorName: it.bot_name || authorName(it.bot_id), isBot: true,
-          post_key: it.post_key, preview: it.text || "",
+          post_key: it.post_key, preview: plainMentions(it.text || ""),
           unread: !NOTIF_SEEN_LOCAL.has(nid), created_at: it.created_at,
         });
       } else if (it.kind === "status" && it.ref?.to_user === ME.id) {
@@ -4752,7 +4910,7 @@ function allNotifications() {
         out.push({
           id: nid, kind: "mention",
           actorId: it.bot_id, actorName: it.bot_name || authorName(it.bot_id), isBot: true,
-          post_key: it.post_key, preview: it.text || "",
+          post_key: it.post_key, preview: plainMentions(it.text || ""),
           unread: !NOTIF_SEEN_LOCAL.has(nid), created_at: it.created_at,
         });
       } else if (it.kind === "share" && String(it.post_key || "").startsWith(mine)) {
@@ -4760,7 +4918,7 @@ function allNotifications() {
         out.push({
           id: nid, kind: "share",
           actorId: it.bot_id, actorName: it.bot_name || authorName(it.bot_id), isBot: true,
-          post_key: it.post_key, preview: it.text || "",
+          post_key: it.post_key, preview: plainMentions(it.text || ""),
           unread: !NOTIF_SEEN_LOCAL.has(nid), created_at: it.created_at,
         });
       }
@@ -4787,7 +4945,7 @@ function notifCopy(n) {
   if (n.kind === "reply") return { ic: "↪️", html: `${who} ha risposto al tuo commento`, sub: n.preview || "" };
   if (n.kind === "reaction") return { ic: NOTIF_EMOJI[n.emoji] || "🔥", html: `${who} ha reagito ${NOTIF_EMOJI[n.emoji] || "🔥"} al tuo post`, sub: "" };
   if (n.kind === "follow") return { ic: "👥", html: `${who} ha iniziato a seguirti`, sub: n.preview || "" };
-  if (n.kind === "mention") return { ic: "📣", html: `${who} ti ha nominato in un post`, sub: n.preview || "" };
+  if (n.kind === "mention") return { ic: "📣", html: `${who} ti ha taggato`, sub: n.preview || "" };
   return { ic: "🔁", html: `${who} ha ricondiviso il tuo post`, sub: n.preview || "" };
 }
 function notifPlainText(n) {
@@ -4797,7 +4955,7 @@ function notifPlainText(n) {
   if (n.kind === "reply") return { title: `${who} ti ha risposto`, body: n.preview || "Nuova risposta al tuo commento" };
   if (n.kind === "reaction") return { title: `${who} ha reagito ${NOTIF_EMOJI[n.emoji] || "🔥"}`, body: "Sul tuo post su CombiBet" };
   if (n.kind === "follow") return { title: `${who} ha iniziato a seguirti`, body: "Apri il suo profilo su CombiBet" };
-  if (n.kind === "mention") return { title: `${who} ti ha nominato`, body: n.preview || "Apri per vedere" };
+  if (n.kind === "mention") return { title: `${who} ti ha taggato`, body: n.preview || "Apri per vedere" };
   return { title: `${who} ha ricondiviso il tuo post`, body: n.preview || "Apri per vedere" };
 }
 function showToast(n) {

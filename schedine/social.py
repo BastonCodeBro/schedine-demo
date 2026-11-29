@@ -141,6 +141,8 @@ REGOLE:
   volta...") senza sembrare uno sconosciuto smemorato! Se emerge un dettaglio importante da ricordare per i prossimi
   giorni (una promessa, una scommessa tra rivali, la squadra del cuore di un utente), salvalo nel campo opzionale
   "ricordi" del JSON.
+- TAG: per taggare qualcuno scrivi @ seguito dal suo nome esatto (es. @El Loco, @Marco o il nome della
+  persona). Chi viene taggato riceve una notifica: usalo quando ti rivolgi davvero a qualcuno, non in ogni testo.
 - SAPER LASCIAR PERDERE: solo tra agenti, o se la persona chiude il discorso ("ok", "grazie") o e' infastidita,
   puoi non rispondere e restituire {{"id": "tX", "salta": true}}. Mai saltare una domanda di una persona.
 
@@ -223,9 +225,9 @@ def _thread_text(db, post_key, ucomments, limit=8):
     items = []
     for r in db.q("SELECT bot_id, kind, text, created_at FROM social WHERE post_key=? AND kind IN ('comment','status') "
                   "ORDER BY id", (post_key,)):
-        items.append((_ts(r["created_at"]), NAMES.get(r["bot_id"], r["bot_id"]), r["text"] or ""))
+        items.append((_ts(r["created_at"]), NAMES.get(r["bot_id"], r["bot_id"]), _plain(r["text"])))
     for u in ucomments.get(post_key, []):
-        items.append((_ts(u.get("created_at")), f"{u.get('username') or 'una persona'} (persona iscritta)", str(u.get("body") or "")))
+        items.append((_ts(u.get("created_at")), f"{u.get('username') or 'una persona'} (persona iscritta)", _plain(u.get("body"))))
     items.sort(key=lambda x: x[0])
     return " | ".join(f"{n}: \"{t[:140]}\"" for _, n, t in items[-limit:]) or "(nessun messaggio prima)"
 
@@ -317,8 +319,37 @@ def _to_user_count(db, bot, uid, post_key=None, hours=24):
     return db.one(sql, tuple(args))["n"]
 
 
+TAG_RE = re.compile(r"@\[([^\]\n]{1,40})\]\(([a-z]{2,12}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\)")
+
+
+def _plain(text):
+    """'@[El Loco](loco)' -> '@El Loco': come lo legge una persona."""
+    return TAG_RE.sub(lambda m: "@" + m.group(1), str(text or ""))
+
+
+def _tagged_bots(text, bots):
+    """Gli agenti taggati con @ nel testo, in ordine, senza doppioni."""
+    out = []
+    for m in TAG_RE.finditer(str(text or "")):
+        if m.group(2) in bots and m.group(2) not in out:
+            out.append(m.group(2))
+    return out
+
+
+def _encode_tags(text, people):
+    """Gli agenti scrivono '@Nome': diventa un tag vero (cliccabile, con notifica) se il nome e' noto."""
+    out = str(text or "")
+    for name, pid in sorted(people.items(), key=lambda x: -len(x[0])):
+        if name and pid:
+            out = re.sub(r"@" + re.escape(name) + r"(?![\w\]])", lambda m, n=name, i=pid: f"@[{n}]({i})", out)
+    return out
+
+
 def _mentioned_bot(text, bots):
-    t = f" {str(text or '').lower()} "
+    tagged = _tagged_bots(text, bots)
+    if tagged:
+        return tagged[0]
+    t = f" {_plain(text).lower()} "
     for b in bots:
         nm = NAMES[b].lower()
         short = nm.split()[-1] if nm.startswith(("el ", "il ", "nonna ")) else nm
@@ -535,6 +566,7 @@ def update(db, cfg=None, budget_s=90, rng=None):
                 if par:
                     target_bot, prev_txt = par["bot_id"], par["text"]
             mentioned = _mentioned_bot(body, bots)
+            tagged = _tagged_bots(body, bots)
             asks = "?" in body or bool(mentioned)
             if mentioned:
                 target_bot = mentioned  # chi viene chiamato per nome risponde lui
@@ -606,9 +638,19 @@ def update(db, cfg=None, budget_s=90, rng=None):
             umem_txt = f" [{umem}]" if "MEMORIA PERSONA:" in umem else ""
             add("comment", target_bot, pk,
                 f"RISPOSTA di {NAMES[target_bot]} alla persona iscritta {uname} che ha scritto: "
-                f"\"{body[:240]}\".{ctx_txt}{post_ctx}{tips(target_bot)}{nth}{tone}{must}{umem_txt} LUNGHEZZA: {rng.choice(LENGTHS[1:])}.",
+                f"\"{_plain(body)[:240]}\".{' Ti ha TAGGATO: tocca a te rispondere.' if target_bot in tagged else ''}{ctx_txt}{post_ctx}{tips(target_bot)}{nth}{tone}{must}{umem_txt} LUNGHEZZA: {rng.choice(LENGTHS[1:])}.",
                 parent_ref=f"u:{uc['id']}", ref={"to_user": uid, "to_username": uname, "user_msg": body[:120]}, done_key=key, must=asks, intent=False)
             n_urp += 1
+            # gli altri agenti taggati nello stesso commento rispondono anche loro
+            for b2 in [b for b in tagged if b != target_bot][:2]:
+                k2 = f"{key}:{b2}"
+                if _done(db, k2) or _muted(db, b2, uid):
+                    continue
+                add("comment", b2, pk,
+                    f"RISPOSTA di {NAMES[b2]} alla persona iscritta {uname} che l'ha TAGGATO in un commento: "
+                    f"\"{_plain(body)[:240]}\".{post_ctx} Rispondi nel merito con la TUA idea. "
+                    f"CARATTERE nelle discussioni: {_temp(b2)[4]}.",
+                    parent_ref=f"u:{uc['id']}", ref={"to_user": uid, "to_username": uname}, done_key=k2, must=True, intent=False)
             # una domanda a "tutti"/"voi agenti": risponde anche un secondo agente, con un'idea diversa
             if asks and ALL_AGENTS_RE.search(body) and rng.random() < 0.7:
                 pool = [b for b in bots if b != target_bot and not _muted(db, b, uid)]
@@ -622,6 +664,24 @@ def update(db, cfg=None, budget_s=90, rng=None):
                         f"{NAMES[target_bot]}.{post_ctx}{tips(b2)}{umem2_txt}", parent_ref=f"u:{uc['id']}",
                         ref={"to_user": uid, "to_username": uname, "user_msg": body[:120]},
                         intent=False)
+
+        # 0a) POST DELLE PERSONE (come su Facebook): gli agenti taggati rispondono sempre
+        uposts = [p for p in _sb("user_posts?select=id,user_id,body,created_at,profiles(username)&order=id.desc&limit=30")
+                  if (time.time() - _ts(p.get("created_at"))) < 2 * 86400]
+        for p in uposts:
+            pk, uid = f"{p['user_id']}:p{p['id']}", p.get("user_id")
+            uname = (p.get("profiles") or {}).get("username") or "un giocatore"
+            for b in _tagged_bots(p.get("body"), bots)[:3]:
+                key = f"tagp:{p['id']}:{b}"
+                if _done(db, key) or _muted(db, b, uid):
+                    continue
+                if not _latency_ok(b, f"p{p['id']}", p.get("created_at"), cap_min=12):
+                    continue
+                add("comment", b, pk,
+                    f"COMMENTO di {NAMES[b]} al post della persona iscritta {uname} che l'ha TAGGATO: "
+                    f"\"{_plain(p.get('body'))[:400]}\". Rispondi nel merito come una persona vera che e' stata chiamata "
+                    f"in causa (vietato saltare). CARATTERE nelle discussioni: {_temp(b)[4]}. LUNGHEZZA: {rng.choice(LENGTHS[1:])}.",
+                    ref={"to_user": uid, "to_username": uname, "what": "tag"}, done_key=key, must=True, intent=False)
 
         # 0b) SEGUACI: gli agenti ricambiano chi inizia a seguirli (alcuni sempre, altri quasi mai)
         new_fans = {}
@@ -1020,6 +1080,14 @@ def update(db, cfg=None, budget_s=90, rng=None):
             name = ((u.get("profiles") or {}).get("username") or "un giocatore")
             targets.append({"post_key": f"{u['user_id']}:{u['id']}", "author": u["user_id"], "author_name": name,
                             "legs": legs, "text": u.get("note") or "", "human": True})
+        # i post delle persone: qualcuno passa a dire la sua (chi e' taggato ha gia' risposto sopra)
+        for p in uposts:
+            if (time.time() - _ts(p.get("created_at"))) > 24 * 3600:
+                continue
+            targets.append({"post_key": f"{p['user_id']}:p{p['id']}", "author": p["user_id"],
+                            "author_name": (p.get("profiles") or {}).get("username") or "un giocatore",
+                            "legs": [], "text": _plain(p.get("body")), "human": True,
+                            "tags": _tagged_bots(p.get("body"), bots)})
         # i post spontanei degli agenti: i rivali rispondono volentieri, alle domande rispondono in tanti
         for st in db.q("""SELECT * FROM social WHERE kind='status' AND datetime(created_at) >= datetime('now', '-10 hours')
                           ORDER BY id DESC LIMIT 12"""):
@@ -1029,8 +1097,8 @@ def update(db, cfg=None, budget_s=90, rng=None):
                 except Exception:
                     sref = {}
                 targets.append({"post_key": st["post_key"], "author": st["bot_id"], "author_name": NAMES[st["bot_id"]],
-                                "legs": [], "text": st["text"], "human": False, "status": sref.get("topic") or "umore",
-                                "to": sref.get("to")})
+                                "legs": [], "text": _plain(st["text"]), "human": False, "status": sref.get("topic") or "umore",
+                                "to": sref.get("to") or next(iter(_tagged_bots(st["text"], bots)), None)})
         for t in targets:
             key = f"cmt:{t['post_key']}"
             if _done(db, key) or n_cm >= MAX_COMMENTS:
@@ -1069,6 +1137,8 @@ def update(db, cfg=None, budget_s=90, rng=None):
                     p *= 0.7  # con le persone gli stravaganti si fanno vivi un po' meno
                 if rng.random() > p:
                     continue
+                if b in t.get("tags", ()):
+                    continue
                 mood = (f"e' in DISACCORDO su {match} (lui/lei ha giocato il contrario)" if rel == "disaccordo"
                         else f"e' d'ACCORDO su {match} (ha giocato la stessa cosa)" if rel == "accordo"
                         else "non ha giocato quelle partite: commenta la scelta con la sua personalita'")
@@ -1077,8 +1147,10 @@ def update(db, cfg=None, budget_s=90, rng=None):
                         else " TONO: stravagante ma bonario, si scherza sulla giocata e mai sulla persona."
                         if b in ECCENTRICS and t["human"] else "")
                 add("comment", b, t["post_key"],
-                    f"COMMENTO di {NAMES[b]} al post di {who} ({mood}).{tone} Schedina: {_slip_line(t['legs'])}. "
-                    f"Testo del post: \"{(t['text'] or '')[:220]}\"",
+                    (f"COMMENTO di {NAMES[b]} al post di {who} ({mood}).{tone} Schedina: {_slip_line(t['legs'])}. "
+                     f"Testo del post: \"{(t['text'] or '')[:220]}\"" if t["legs"] else
+                     f"COMMENTO di {NAMES[b]} al post (un pensiero, non una schedina) di {who}: \"{(t['text'] or '')[:300]}\".{tone} "
+                     f"Commenta come una persona vera, con il tuo carattere."),
                     ref={"relation": rel, "match": match, "to": t["author"],
                          **({"to_user": t["author"]} if t["human"] else {})})
                 if t["human"] and rel == "accordo" and rng.random() < 0.3:
@@ -1116,6 +1188,9 @@ def update(db, cfg=None, budget_s=90, rng=None):
                     chain.append(cur)
             owner = _post_owner_bot(db, c["post_key"])
             target_bot = chain[0]["bot_id"] if chain else owner
+            tagged_here = [b for b in _tagged_bots(c["text"], bots) if b != c["bot_id"]]
+            if tagged_here and not chain:
+                target_bot = tagged_here[0]  # chiamato in causa con un tag: risponde lui
             if not target_bot or target_bot == c["bot_id"] or target_bot not in PERSONAS:
                 _mark(db, key)
                 continue
@@ -1130,7 +1205,8 @@ def update(db, cfg=None, budget_s=90, rng=None):
                 continue  # rispondera' piu' tardi, coi suoi tempi
             _mark(db, key)
             sig = _stop_signal(c["text"])
-            asked = "?" in (c["text"] or "") or _mentioned_bot(c["text"], [target_bot]) == target_bot
+            asked = ("?" in (c["text"] or "") or _mentioned_bot(c["text"], [target_bot]) == target_bot
+                     or target_bot in tagged_here)
             if sig == "chiusura":
                 p = 0.35 if last_word else 0.03
             else:
@@ -1141,7 +1217,7 @@ def update(db, cfg=None, budget_s=90, rng=None):
                        "altrimenti salta." if sig == "chiusura" else "")
             add("comment", target_bot, c["post_key"],
                 f"RISPOSTA di {NAMES[target_bot]} a {NAMES.get(c['bot_id'], c['bot_id'])} che ha scritto: "
-                f"\"{c['text'][:200]}\". Discussione finora: {_thread_text(db, c['post_key'], ucomments)}. "
+                f"\"{_plain(c['text'])[:200]}\". Discussione finora: {_thread_text(db, c['post_key'], ucomments)}. "
                 f"E' il {n_mine + 1}° intervento di {NAMES[target_bot]} qui. CARATTERE nelle discussioni: {temp_txt}."
                 f"{' Ti ha provocato o la pensa al contrario.' if provoked else ''}{closing} Decidi come una persona "
                 f"vera: continua solo se hai qualcosa di NUOVO (una replica, una concessione, una battuta, un cambio "
@@ -1217,6 +1293,10 @@ def update(db, cfg=None, budget_s=90, rng=None):
                     else:
                         _bump_try(db, t["done_key"])  # una domanda senza risposta: si riprova al prossimo giro
                 continue
+            people = {NAMES[b]: b for b in bots if b != t["bot"]}
+            if t["ref"].get("to_user") and t["ref"].get("to_username"):
+                people[t["ref"]["to_username"]] = t["ref"]["to_user"]
+            txt = _encode_tags(txt, people)
             db.conn.execute("""INSERT INTO social(kind, bot_id, post_key, parent_ref, text, ref, created_at, model)
                                VALUES(?,?,?,?,?,?,?,?)""",
                             (t["kind"], t["bot"], t["post_key"], t["parent_ref"], txt,
