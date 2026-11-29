@@ -4972,10 +4972,49 @@ function showToast(n) {
   el.type = "button";
   el.className = "toast";
   el.innerHTML = `<span class="n-ic">${cp.ic}</span><span class="n-body"><span>${cp.html}</span>${cp.sub ? `<span class="n-prev">${esc(cp.sub)}</span>` : ""}</span>`;
-  el.onclick = () => { el.remove(); handleNotifClick(n); };
+  el.onclick = () => { if (el.dataset.swiped) return; el.remove(); handleNotifClick(n); };
   stack.prepend(el);
   while (stack.children.length > 3) stack.lastElementChild.remove();
-  setTimeout(() => el.remove(), 6500);
+  let timer = setTimeout(() => dismissToast(el), 6500);
+  // Trascinandolo a destra o a sinistra (o verso l'alto) l'avviso se ne va, come le notifiche del telefono
+  let x0 = 0, y0 = 0, dx = 0, dy = 0, drag = false, pid = null;
+  el.addEventListener("pointerdown", e => {
+    pid = e.pointerId; x0 = e.clientX; y0 = e.clientY; dx = dy = 0; drag = false;
+    clearTimeout(timer);
+  });
+  el.addEventListener("pointermove", e => {
+    if (e.pointerId !== pid) return;
+    dx = e.clientX - x0; dy = e.clientY - y0;
+    if (!drag && (Math.abs(dx) > 8 || dy < -8)) { drag = true; el.classList.add("dragging"); try { el.setPointerCapture(pid); } catch (er) {} }
+    if (!drag) return;
+    const up = Math.min(0, dy);
+    const horiz = Math.abs(dx) >= Math.abs(up);
+    el.style.transform = horiz ? `translateX(${dx}px)` : `translateY(${up}px)`;
+    el.style.opacity = String(Math.max(0.15, 1 - (horiz ? Math.abs(dx) / 220 : Math.abs(up) / 90)));
+  });
+  const end = e => {
+    if (e.pointerId !== pid) return;
+    pid = null;
+    el.classList.remove("dragging");
+    if (!drag) { timer = setTimeout(() => dismissToast(el), 4000); return; }
+    el.dataset.swiped = "1";
+    setTimeout(() => { delete el.dataset.swiped; }, 60);
+    if (Math.abs(dx) > 70 || dy < -40) {
+      dismissToast(el, Math.abs(dx) >= Math.abs(Math.min(0, dy)) ? (dx > 0 ? "right" : "left") : "up");
+    } else {
+      el.style.transform = ""; el.style.opacity = "";
+      timer = setTimeout(() => dismissToast(el), 4000);
+    }
+  };
+  el.addEventListener("pointerup", end);
+  el.addEventListener("pointercancel", end);
+}
+function dismissToast(el, dir = "up") {
+  if (!el?.isConnected || el.classList.contains("out")) return;
+  el.classList.add("out");
+  el.style.transform = dir === "right" ? "translateX(120%)" : dir === "left" ? "translateX(-120%)" : "translateY(-140%)";
+  el.style.opacity = "0";
+  setTimeout(() => el.remove(), 220);
 }
 // Come sui social: aprendo la campanella il pallino rosso sparisce; nell'elenco le notifiche non lette
 // restano evidenziate finche' non le apri o premi "Segna lette".
