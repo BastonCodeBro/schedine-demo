@@ -50,9 +50,12 @@ def _service(host):
 
 
 def _gemini_model(url, data):
-    m = re.search(r"/models/([\w.\-]+?)(?::|$)", url)
+    path = urllib.parse.urlsplit(url).path
+    m = re.search(r"/models/([\w.\-]+?)(?::|$)", path)
     if m:
         return m.group(1)
+    if path.rstrip("/").endswith("/models"):
+        return "elenco-modelli"
     if data:
         try:
             raw = data if isinstance(data, (bytes, bytearray)) else str(data).encode()
