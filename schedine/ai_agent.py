@@ -176,7 +176,7 @@ def _retry_delay_seconds(detail):
 
 
 def _call_gemini_model(key, model, prompt, use_search=False, use_url_context=False, thinking_level="medium",
-                       temperature=0.3):
+                       temperature=0.3, timeout=150):
     """Chiama v1/interactions per Gemini 4 / 3.8 (fallback a v1beta generateContent)."""
     headers = {"x-goog-api-key": key}
     use_interactions = model.startswith("gemini-4-") or model.startswith("gemini-3.8-")
@@ -195,7 +195,7 @@ def _call_gemini_model(key, model, prompt, use_search=False, use_url_context=Fal
         if tools:
             body["tools"] = tools
         try:
-            resp = _post(f"{API_V1}/interactions", headers, body)
+            resp = _post(f"{API_V1}/interactions", headers, body, timeout=timeout)
             txt = _extract_interaction_text(resp)
             if txt:
                 return _parse_json_text(txt)
@@ -217,7 +217,7 @@ def _call_gemini_model(key, model, prompt, use_search=False, use_url_context=Fal
         body["generationConfig"] = gen
     if tools_beta:
         body["tools"] = tools_beta
-    resp = _post(f"{API_BETA}/models/{model}:generateContent", headers, body)
+    resp = _post(f"{API_BETA}/models/{model}:generateContent", headers, body, timeout=timeout)
     parts = resp["candidates"][0]["content"]["parts"]
     text = "".join(p.get("text", "") for p in parts if not p.get("thought")) or "".join(p.get("text", "") for p in parts)
     return _parse_json_text(text)
@@ -316,6 +316,8 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                     use_url_context=use_url,
                     thinking_level=thinking_level,
                     temperature=0.95 if role == "posts" else 0.3,  # testi social piu' vari e umani
+                    # mai aspettare un modello lento oltre il tempo rimasto: meglio passare al successivo
+                    timeout=max(25, min(150, budget_s - (time.time() - started))),
                 )
                 used_search, used_url = use_search, use_url
                 break
