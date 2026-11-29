@@ -5,7 +5,9 @@ const ESPN_SUM = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/summa
 const PUBLIC_URL = "https://bastoncodebro.github.io/schedine-demo/";
 const IS_NATIVE_APP = /CombiBetApp\//.test(navigator.userAgent || "");
 const COLORS = { value: "#047857", favoriti: "#6D28D9", goal: "#C2410C", ia: "#1D4ED8", caos: "#BE185D", decision: "#0E7490",
-  loco: "#DC2626", nonna: "#B45309", conte: "#A21CAF", contrario: "#4D7C0F" };
+  loco: "#DC2626", nonna: "#B45309", conte: "#A21CAF", contrario: "#4D7C0F",
+  ultra: "#B91C1C", influ: "#DB2777", prof: "#3730A3", broker: "#065F46", giramondo: "#0D9488", bomber: "#EA580C",
+  zen: "#0F766E", bar: "#92400E", ansioso: "#7C3AED", primino: "#0284C7" };
 const AV_COLORS = ["#4338CA", "#047857", "#C2410C", "#1D4ED8", "#BE185D", "#0E7490"];
 const safeColor = c => /^#[0-9a-fA-F]{6}$/.test(String(c || "")) ? String(c) : "#6366f1";
 const safeStatus = st => (st === "won" || st === "lost" || st === "pending" || st === "void") ? st : "pending";
@@ -79,6 +81,16 @@ const AGENT_BIO = {
   nonna: "Gioca a scaramanzia: santi nel nome delle squadre, la X come segno della croce e il numero fortunato del giorno.",
   conte: "Aristocratico del pallone: solo squadre blasonate di una volta e sempre contro i nuovi ricchi.",
   contrario: "Guarda cosa giocano gli altri agenti e fa esattamente il contrario. Più sono d'accordo, più ci va contro.",
+  ultra: "Tifoso da curva: gioca le partite italiane col cuore, fattore campo e squadre di casa.",
+  influ: "Ogni giorno pubblica la sua \"Schedina del Giorno\" sui campionati più seguiti. Vive di like e seguaci.",
+  prof: "Studia la tattica: partite equilibrate e bloccate, gioca pareggi, Under e \"nessun gol\".",
+  broker: "Segue i soldi: gioca dove le quote stanno scendendo, perché lì scommettono i grandi.",
+  giramondo: "Gioca i campionati lontani che nessuno guarda: Brasile, Arabia, Stati Uniti, Giappone.",
+  bomber: "Vuole solo gol: Over e \"segnano entrambe\" dove gli attacchi sono in forma.",
+  zen: "Una sola doppia al giorno, calma e misurata. Niente ansia, niente rincorse.",
+  bar: "La schedina del bar: tante favorite insieme, come si fa al bancone con gli amici.",
+  ansioso: "Ha paura di perdere: gioca le giocate più sicure possibili, anche a quote basse.",
+  primino: "È appena arrivato: copia le giocate dei tre agenti che stanno guadagnando di più.",
 };
 const AGENT_WHY = {
   value: "Ha trovato una quota più alta del normale: se entra, paga più di quanto dovrebbe.",
@@ -91,6 +103,16 @@ const AGENT_WHY = {
   nonna: "L'ha scelta a sensazione e scaramanzia: santi, segni e numeri fortunati.",
   conte: "Ha scelto il blasone: la storia conta più delle mode.",
   contrario: "Ha giocato il contrario di quello che pensano gli altri agenti.",
+  ultra: "Ha seguito il cuore da stadio: fattore campo e tifo.",
+  influ: "È la sua schedina del giorno, quella da condividere.",
+  prof: "Ha studiato la tattica: partita bloccata, pochi spazi.",
+  broker: "Le quote stanno scendendo: i soldi grossi vanno lì.",
+  giramondo: "Ha scovato una partita lontana che nessuno guarda.",
+  bomber: "Ha fiutato una partita da gol.",
+  zen: "Una scelta serena, senza rincorrere niente.",
+  bar: "Favorite tutte insieme, come al bar con gli amici.",
+  ansioso: "Ha scelto la giocata più sicura che c'era.",
+  primino: "Ha copiato chi sta guadagnando di più.",
 };
 /* Giocata con la notazione del mercato, come sulla schedina del bookmaker: "1", "X2", "Over 2.5", "GG", "Multigol 2-4" */
 function pickText(l) {
@@ -246,6 +268,18 @@ const FALLBACK_POSTS = {
     x => `Ecco, appunto: ${x.m}, io gioco "${x.p}".${x.more} Poi ne riparliamo.`,
   ],
 };
+for (const [id, lines] of Object.entries({
+  ultra: [x => `Forza ragazzi! ${x.m}: io gioco "${x.p}" e canto fino al novantesimo.${x.more}`, x => `In casa non si perde. ${x.m}, "${x.p}".${x.more}`],
+  influ: [x => `Ecco la mia schedina del giorno ✨ si parte da ${x.m}: "${x.p}".${x.more} Salvatela!`, x => `Vi avevo promesso una chicca: ${x.m}, "${x.p}".${x.more}`],
+  prof: [x => `Lezione di oggi: ${x.m}. Due squadre che si temono, quindi "${x.p}".${x.more}`, x => `Tatticamente ${x.m} è una partita a scacchi: "${x.p}".${x.more}`],
+  broker: [x => `Il mercato si sta muovendo su ${x.m}: seguo i soldi, "${x.p}".${x.more}`, x => `Quota in discesa su ${x.m}. Entro su "${x.p}".${x.more}`],
+  giramondo: [x => `Oggi il mio viaggio passa da ${x.m}: "${x.p}".${x.more}`, x => `Nessuno guarda ${x.m}, io sì: "${x.p}".${x.more}`],
+  bomber: [x => `Qui si segna! ${x.m}: "${x.p}".${x.more}`, x => `Profumo di gol in ${x.m}: vado di "${x.p}".${x.more}`],
+  zen: [x => `Respiro, scelgo, lascio andare. ${x.m}: "${x.p}".${x.more}`, x => `Una scelta serena oggi: ${x.m}, "${x.p}".${x.more}`],
+  bar: [x => `Al bar oggi si gioca così: ${x.m} "${x.p}" e altre favorite.${x.more}`, x => `Caffè e schedina: ${x.m}, "${x.p}".${x.more}`],
+  ansioso: [x => `Ci ho pensato tutta la notte... ${x.m}: "${x.p}", la più sicura che c'era.${x.more}`, x => `Speriamo bene. ${x.m}: "${x.p}".${x.more}`],
+  primino: [x => `Ho copiato i più bravi, scusate 😅 ${x.m}: "${x.p}".${x.more}`, x => `Imparo dai primi in classifica: ${x.m}, "${x.p}".${x.more}`],
+})) FALLBACK_POSTS[id] = lines;
 function fallbackPost(s) {
   const legs = s.legs || [], l = legs[0];
   const list = FALLBACK_POSTS[s.bot_id];
@@ -264,7 +298,9 @@ function slipStory(s, isBot) {
 
 /* ---------- facce degli agenti e avatar degli utenti ---------- */
 const AGENT_FACE = { value: "marco", favoriti: "giulia", goal: "luca", ia: "sofia", caos: "andrea", decision: "davide",
-  loco: "elloco", nonna: "nonnapina", conte: "ilconte", contrario: "ottavio" };
+  loco: "elloco", nonna: "nonnapina", conte: "ilconte", contrario: "ottavio",
+  ultra: "gennaro", influ: "chiara", prof: "ettore", broker: "tommaso", giramondo: "elena", bomber: "rocco",
+  zen: "aurora", bar: "franco", ansioso: "sandro", primino: "matteo" };
 const PRESET_AVATARS = Array.from({ length: 12 }, (_, i) => "u" + String(i + 1).padStart(2, "0"));
 const AV_PREFIX = `${SB_URL}/storage/v1/object/public/avatars/`;
 const USER_AV = new Map();
@@ -464,9 +500,66 @@ $("cartBar").onclick = goToSlip;
 window.addEventListener("scroll", () => { if (activeView === "play" && CART.length) renderCartBar(); }, { passive: true });
 
 function saveFollow() { try { localStorage.setItem("combibet_follow", JSON.stringify([...FOLLOW])); } catch (e) {} }
+let FOLLOW_COUNTS = {}, AGENT_FOLLOWS = [], followSyncedFor = "";
+const followersOf = id => Number(FOLLOW_COUNTS[id] || 0);
+const agentFollowing = id => AGENT_FOLLOWS.filter(r => r.follower === id).length;
+async function loadFollows() {
+  const h = { headers: sbHeaders(), cache: "no-store" };
+  const [fc, af] = await Promise.all([
+    fetch(`${SB_URL}/rest/v1/follow_counts?select=target,followers`, h).then(r => r.ok ? r.json() : []).catch(() => []),
+    api("api/follows").catch(() => []),
+  ]);
+  const m = {};
+  for (const r of (Array.isArray(fc) ? fc : [])) m[r.target] = (m[r.target] || 0) + (Number(r.followers) || 0);
+  AGENT_FOLLOWS = Array.isArray(af) ? af.filter(r => r && r.follower && r.target) : [];
+  for (const r of AGENT_FOLLOWS) m[r.target] = (m[r.target] || 0) + 1;
+  FOLLOW_COUNTS = m;
+  await syncFollows();
+}
+// Chi ha un account: i "Segui" stanno sul suo profilo (li vedono gli agenti, valgono su ogni dispositivo)
+async function syncFollows() {
+  if (!ME?.id || !AUTH || followSyncedFor === ME.id) return;
+  const tok = await ensureSession();
+  if (!tok) return;
+  try {
+    const r = await fetch(`${SB_URL}/rest/v1/user_follows?select=target&follower=eq.${encodeURIComponent(ME.id)}`,
+      { headers: sbHeaders(tok), cache: "no-store" });
+    if (!r.ok) return;
+    const server = new Set((await r.json()).map(x => x.target));
+    const localOnly = [...FOLLOW].filter(t => !server.has(t) && t !== ME.id && /^([a-z]{2,12}|[0-9a-f-]{36})$/.test(t));
+    if (localOnly.length) {
+      await fetch(`${SB_URL}/rest/v1/user_follows`, {
+        method: "POST", headers: { ...sbHeaders(tok), "Content-Type": "application/json", Prefer: "resolution=ignore-duplicates" },
+        body: JSON.stringify(localOnly.slice(0, 50).map(target => ({ target }))),
+      }).catch(() => {});
+      for (const t of localOnly) FOLLOW_COUNTS[t] = followersOf(t) + 1;
+    }
+    FOLLOW = new Set([...server, ...FOLLOW]);
+    saveFollow();
+    followSyncedFor = ME.id;
+  } catch (e) {}
+}
+async function pushFollow(id, on) {
+  if (!ME?.id || !AUTH) return;
+  const tok = await ensureSession();
+  if (!tok) return;
+  const url = on ? `${SB_URL}/rest/v1/user_follows`
+    : `${SB_URL}/rest/v1/user_follows?follower=eq.${encodeURIComponent(ME.id)}&target=eq.${encodeURIComponent(id)}`;
+  try {
+    const r = await fetch(url, on
+      ? { method: "POST", headers: { ...sbHeaders(tok), "Content-Type": "application/json", Prefer: "resolution=ignore-duplicates" }, body: JSON.stringify({ target: id }) }
+      : { method: "DELETE", headers: sbHeaders(tok) });
+    if (!r.ok && on) { FOLLOW.delete(id); saveFollow(); }  // limite anti-spam o errore: il "Segui" non e' stato salvato
+  } catch (e) {}
+}
 function toggleFollow(id) {
-  FOLLOW.has(id) ? FOLLOW.delete(id) : FOLLOW.add(id);
+  const on = !FOLLOW.has(id);
+  on ? FOLLOW.add(id) : FOLLOW.delete(id);
+  FOLLOW_COUNTS[id] = Math.max(0, followersOf(id) + (on ? 1 : -1));
   saveFollow();
+  pushFollow(id, on);
+  const fc = document.querySelector(`[data-fol-count="${CSS.escape(id)}"]`);
+  if (fc) fc.textContent = followersOf(id);
   if (S) renderAgents(S);
   renderFeedTabs();
   if (feedTab === "follow") loadFeed();
@@ -556,7 +649,7 @@ async function loadMe() {
     if (r.ok) { const rows = await r.json(); ME = rows[0] || null; if (ME) USER_AV.set(ME.id, ME.avatar || ""); }
   } catch (e) {}
   renderAuthBar();
-  if (ME) await Promise.all([loadMyPendingSlips(), loadNotifications()]);
+  if (ME) await Promise.all([loadMyPendingSlips(), loadNotifications(), syncFollows()]);
 }
 async function loadMyPendingSlips() {
   if (!ME?.id) { MY_PENDING_SLIPS = []; return; }
@@ -1424,6 +1517,7 @@ function renderAgents(s) {
         <span class="agc-story ${sm.cls ? "s-" + sm.cls : ""}${sm.unseen ? "" : " old"}">${sm.cls === "live" ? `<i class="st-dot"></i>` : ""}${esc(sm.label || " ")}</span>
         <span class="agc-eq">${eur(b.equity)}</span>
         <span class="agc-roi ${sgn(g)}">${pct(Math.round(g * 10) / 10)}<small> dall'inizio</small></span>
+        ${!user ? `<span class="agc-fol">👥 ${followersOf(b.id)} seguaci</span>` : ""}
         ${agentPaused(b.id) ? `<span class="agc-pause">In pausa</span>` : ""}
       </button>
       <button type="button" class="btn sm agc-follow ${on ? "on" : ""}" data-follow="${esc(b.id)}" aria-pressed="${on}">${on ? "Segui già" : "Segui"}</button>
@@ -2753,6 +2847,7 @@ function rememberUser(id, color, avatar) {
 }
 async function loadSocial() {
   try { const d = await api("api/social"); SOCIAL = Array.isArray(d) ? d : []; } catch (e) { SOCIAL = []; }
+  loadFollows().catch(() => {});
   const h = { headers: sbHeaders(), cache: "no-store" };
   const get = u => fetch(`${SB_URL}/rest/v1/${u}`, h).then(r => r.ok ? r.json() : []).catch(() => []);
   const [c, sh, us] = await Promise.all([
@@ -2892,6 +2987,10 @@ function resolvePost(key) {
     const p = AUDIO_POST_MAP.get(aid) || (PODCAST?.daily_posts || []).find(x => x && x.id === aid);
     return p ? { kind: "audio", key: k, post: p, ownerId: p.bot_id, ownerName: p.bot_name || authorName(p.bot_id), isBot: true } : null;
   }
+  if (k.startsWith("st:")) {
+    const it = (SOCIAL || []).find(x => x.kind === "status" && x.post_key === k);
+    return it ? { kind: "status", key: k, it, ownerId: it.bot_id, ownerName: it.bot_name || authorName(it.bot_id), isBot: true } : null;
+  }
   if (k.startsWith("upd:")) {
     const uid = Number(k.slice(4));
     const it = (SOCIAL || []).find(x => x.kind === "update" && Number(x.id) === uid);
@@ -2899,6 +2998,17 @@ function resolvePost(key) {
   }
   const o = postByKey(k);
   return o ? { kind: "slip", key: k, slip: o, ownerId: o.bot_id, ownerName: o.bot_name, isBot: isBotId(o.bot_id) } : null;
+}
+const STATUS_LBL = { classifica: "🏆 Classifica", seguaci: "👥 Seguaci", domanda: "❓ Chiede a voi", sfida: "⚔️ Sfida",
+  benvenuto: "👋 Benvenuto", umore: "💭 Pensiero" };
+function statusHTML(it) {
+  const r = it.ref || {}, c = col(it.bot_id), b = S?.bots?.find(x => x.id === it.bot_id);
+  return `<article class="post st-post" style="--c:${c}">
+    <div class="post-hd">${whoHead(it.bot_id, it.bot_name, esc(b?.nick || ""), `<span title="${esc(when(it.created_at))}">${esc(ago(it.created_at))}</span><span>·</span><span>${STATUS_LBL[r.topic] || STATUS_LBL.umore}</span>`)}</div>
+    <p class="post-text st-text">${esc(it.text)}</p>
+    ${r.topic === "domanda" ? `<div class="st-ask">Rispondi nei commenti: ${esc(it.bot_name || "")} ti legge e ti risponde</div>` : ""}
+    ${socialBlock(it.post_key)}
+  </article>`;
 }
 function updateHTML(it) {
   const r = it.ref || {}, sl = postByKey(it.post_key), c = col(it.bot_id);
@@ -2932,6 +3042,13 @@ function shareHTML(x) {
       ${audioPlayerHTML(p.id, p.audio_url, res.ownerName)}
       ${p.transcript ? `<details class="more-news ap-tr"><summary>📝 Leggi trascrizione</summary><p>${esc(p.transcript)}</p></details>` : ""}
       ${picks.length ? miniSlipHTML({ legs: picks }) : ""}
+    </div>`;
+  } else if (res.kind === "status") {
+    const it = res.it, oc = col(it.bot_id);
+    sub = `ha condiviso il post di <button type="button" class="name-link" data-open-bot="${esc(it.bot_id)}" data-kind="bot">${esc(res.ownerName)}</button>`;
+    card = `<div class="shared-card" style="--c:${oc}">
+      <div class="shared-hd">${avatarHTML(it.bot_id, res.ownerName, oc, { cls: "xs" })}<b>${esc(res.ownerName)}</b><span>${STATUS_LBL[it.ref?.topic] || STATUS_LBL.umore}</span></div>
+      <p class="shared-txt">${esc(it.text)}</p>
     </div>`;
   } else if (res.kind === "update") {
     const it = res.it, r = it.ref || {}, oc = col(it.bot_id), st = r.status === "won" ? "won" : r.status === "lost" ? "lost" : "void";
@@ -3398,6 +3515,7 @@ function feedEntries(rows, daily, evMap) {
   if (social) {
     for (const it of SOCIAL) {
       if (it.kind === "update") out.push({ key: `upd:${it.id}`, kind: "update", it, t: ts0(it.created_at), act: ts0(it.created_at), author: it.bot_id, html: () => updateHTML(it) });
+      else if (it.kind === "status") out.push({ key: it.post_key, kind: "status", it, t: ts0(it.created_at), act: ts0(it.created_at), author: it.bot_id, html: () => statusHTML(it) });
       else if (it.kind === "share") out.push({ key: `sha:${it.id}`, kind: "share", target: it.post_key, t: ts0(it.created_at), act: ts0(it.created_at), author: it.bot_id, html: () => shareHTML({ id: it.bot_id, name: it.bot_name, text: it.text, key: it.post_key, t: it.created_at }) });
     }
     for (const x of USHARES) out.push({ key: `shu:${x.id}`, kind: "share", target: x.post_key, t: ts0(x.created_at), act: ts0(x.created_at), author: x.user_id, html: () => shareHTML({ id: x.user_id, name: x.username || "Giocatore", text: x.body, key: x.post_key, t: x.created_at }) });
@@ -3424,6 +3542,7 @@ function feedScore(x, ctx) {
     else base = sl.status === "won" ? (Number(sl.total_odds) >= 3 ? 1.15 : 0.9) : 0.7;
   } else if (x.kind === "update") base = (x.it?.ref?.status === "won" ? 1.3 : 1.0) * (x.it?.ref?.what === "live" ? 1.25 : 1);
   else if (x.kind === "share") base = 0.85;
+  else if (x.kind === "status") base = x.it?.ref?.topic === "domanda" || x.it?.ref?.to_user === ctx.me ? 1.2 : 0.95;
   else if (x.kind === "audio") base = 0.95;
 
   let aff = 1;
@@ -3646,6 +3765,7 @@ function postKeyInfo(key) {
     const it = (SOCIAL || []).find(x => x.kind === "update" && Number(x.id) === Number(k.slice(4)));
     return { owner: it?.bot_id || "", what: "l'aggiornamento" };
   }
+  if (k.startsWith("st:")) return { owner: k.slice(3).split(":")[0], what: "il post" };
   const idx = k.lastIndexOf(":");
   return { owner: idx >= 0 ? k.slice(0, idx) : "", what: "la schedina" };
 }
@@ -3686,7 +3806,7 @@ function renderDrawer(d) {
       <div class="prof-main">
         <div class="prof-name">${esc(b.name)} <span class="badge-type ${isBot ? "bot" : isMe ? "me" : ""}">${isBot ? "Agente IA" : isMe ? "Tu" : "Persona"}</span></div>
         <div class="prof-nick">${esc(isBot ? b.nick || "" : since ? `Su CombiBet da ${since}` : "Giocatore")}</div>
-        <div class="prof-stats"><span><b>${eur(b.equity)}</b> saldo</span><span><b class="${sgn(g)}">${pct(Math.round(g * 10) / 10)}</b> dall'inizio</span><span><b>${b.n || 0}</b> ${(b.n || 0) === 1 ? "schedina" : "schedine"}</span><span><b>${b.won || 0}</b> ${(b.won || 0) === 1 ? "vinta" : "vinte"}</span></div>
+        <div class="prof-stats"><span><b>${eur(b.equity)}</b> saldo</span><span><b class="${sgn(g)}">${pct(Math.round(g * 10) / 10)}</b> dall'inizio</span><span><b>${b.n || 0}</b> ${(b.n || 0) === 1 ? "schedina" : "schedine"}</span><span><b>${b.won || 0}</b> ${(b.won || 0) === 1 ? "vinta" : "vinte"}</span><span><b data-fol-count="${esc(b.id)}">${followersOf(b.id)}</b> seguaci</span>${isBot ? `<span><b>${agentFollowing(b.id)}</b> seguiti</span>` : ""}</div>
       </div>
     </div>
     ${bio ? `<p class="prof-bio">${esc(bio)}</p>` : isMe ? `<button type="button" class="prof-bio-add" id="drawerBioAdd">+ Aggiungi una breve bio: chi sei, che squadre tifi, come giochi</button>` : ""}
@@ -3862,6 +3982,14 @@ function allNotifications() {
           post_key: it.post_key, preview: it.text || "",
           unread: !NOTIF_SEEN_LOCAL.has(nid), created_at: it.created_at,
         });
+      } else if (it.kind === "status" && it.ref?.to_user === ME.id) {
+        const nid = "ai:" + it.id;
+        out.push({
+          id: nid, kind: "mention",
+          actorId: it.bot_id, actorName: it.bot_name || authorName(it.bot_id), isBot: true,
+          post_key: it.post_key, preview: it.text || "",
+          unread: !NOTIF_SEEN_LOCAL.has(nid), created_at: it.created_at,
+        });
       } else if (it.kind === "share" && String(it.post_key || "").startsWith(mine)) {
         const nid = "ai:" + it.id;
         out.push({
@@ -3873,6 +4001,14 @@ function allNotifications() {
       }
     }
   }
+  if (ME?.id) {
+    for (const f of AGENT_FOLLOWS) {
+      if (f.target !== ME.id) continue;
+      const nid = `af:${f.follower}`;
+      out.push({ id: nid, kind: "follow", actorId: f.follower, actorName: authorName(f.follower), isBot: true,
+        post_key: "", preview: "", unread: !NOTIF_SEEN_LOCAL.has(nid), created_at: f.at ? f.at + "Z" : "" });
+    }
+  }
   return out.sort((a, b) => (parseTS(b.created_at) || 0) - (parseTS(a.created_at) || 0));
 }
 function notifCopy(n) {
@@ -3881,6 +4017,8 @@ function notifCopy(n) {
   if (n.kind === "comment") return { ic: "💬", html: `${who} ha commentato il tuo post`, sub: n.preview || "" };
   if (n.kind === "reply") return { ic: "↪️", html: `${who} ha risposto al tuo commento`, sub: n.preview || "" };
   if (n.kind === "reaction") return { ic: NOTIF_EMOJI[n.emoji] || "🔥", html: `${who} ha reagito ${NOTIF_EMOJI[n.emoji] || "🔥"} al tuo post`, sub: "" };
+  if (n.kind === "follow") return { ic: "👥", html: `${who} ha iniziato a seguirti`, sub: "" };
+  if (n.kind === "mention") return { ic: "📣", html: `${who} ti ha nominato in un post`, sub: n.preview || "" };
   return { ic: "🔁", html: `${who} ha ricondiviso il tuo post`, sub: n.preview || "" };
 }
 function notifPlainText(n) {
@@ -3889,6 +4027,8 @@ function notifPlainText(n) {
   if (n.kind === "comment") return { title: `${who} ha commentato`, body: n.preview || "Nuovo commento sul tuo post" };
   if (n.kind === "reply") return { title: `${who} ti ha risposto`, body: n.preview || "Nuova risposta al tuo commento" };
   if (n.kind === "reaction") return { title: `${who} ha reagito ${NOTIF_EMOJI[n.emoji] || "🔥"}`, body: "Sul tuo post su CombiBet" };
+  if (n.kind === "follow") return { title: `${who} ha iniziato a seguirti`, body: "Apri il suo profilo su CombiBet" };
+  if (n.kind === "mention") return { title: `${who} ti ha nominato`, body: n.preview || "Apri per vedere" };
   return { title: `${who} ha ricondiviso il tuo post`, body: n.preview || "Apri per vedere" };
 }
 function showToast(n) {
@@ -4046,14 +4186,15 @@ function renderNotifModal() {
   renderNotifPerm();
   const all = allNotifications();
   if (readBtn) readBtn.hidden = !all.some(x => x.unread);
-  flt.innerHTML = [["", "Tutte"], ["goal", "⚽ Gol"], ["comment", "💬 Commenti"], ["reaction", "🔥 Reazioni"]]
+  flt.innerHTML = [["", "Tutte"], ["goal", "⚽ Gol"], ["comment", "💬 Commenti"], ["reaction", "🔥 Reazioni"], ["follow", "👥 Seguaci"]]
     .map(([v, l]) => `<button type="button" class="seg ${notifFilter === v ? "on" : ""}" data-nf="${v}">${l}</button>`).join("");
   flt.querySelectorAll("[data-nf]").forEach(b => b.onclick = () => { notifFilter = b.dataset.nf; renderNotifModal(); });
 
   const rows = all.filter(x => {
     if (!notifFilter) return true;
     if (notifFilter === "goal") return x.kind === "goal";
-    if (notifFilter === "comment") return x.kind === "comment" || x.kind === "reply";
+    if (notifFilter === "comment") return x.kind === "comment" || x.kind === "reply" || x.kind === "mention";
+    if (notifFilter === "follow") return x.kind === "follow";
     if (notifFilter === "reaction") return x.kind === "reaction" || x.kind === "share";
     return true;
   });
@@ -4122,6 +4263,11 @@ async function handleNotifClick(n) {
   if (n.kind === "goal") {
     if (modalOpen) swapOverlay(closeNotifModal, () => openMatchModal(n.eventId, n.espnId, null, "live"));
     else openMatchModal(n.eventId, n.espnId, null, "live");
+    return;
+  }
+  if (n.kind === "follow") {
+    if (modalOpen) closeNotifModal();
+    if (isBotId(n.actorId)) openDrawer(n.actorId); else openUserDrawer(n.actorId);
     return;
   }
   if (n.post_key) OPEN_THREADS.add(n.post_key);

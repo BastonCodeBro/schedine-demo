@@ -175,7 +175,8 @@ def _retry_delay_seconds(detail):
     return 35
 
 
-def _call_gemini_model(key, model, prompt, use_search=False, use_url_context=False, thinking_level="medium"):
+def _call_gemini_model(key, model, prompt, use_search=False, use_url_context=False, thinking_level="medium",
+                       temperature=0.3):
     """Chiama v1/interactions per Gemini 4 / 3.8 (fallback a v1beta generateContent)."""
     headers = {"x-goog-api-key": key}
     use_interactions = model.startswith("gemini-4-") or model.startswith("gemini-3.8-")
@@ -203,7 +204,7 @@ def _call_gemini_model(key, model, prompt, use_search=False, use_url_context=Fal
                 raise
             # Se interactions non accetta qualcosa (es. schema/tool), prova generateContent sotto
 
-    gen = {} if model.startswith("gemini-4-") else {"temperature": 0.3}
+    gen = {} if model.startswith("gemini-4-") else {"temperature": temperature}
     tools_beta = []
     if use_url_context and not model.startswith("gemma"):
         tools_beta.append({"url_context": {}})
@@ -314,6 +315,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                     use_search=use_search,
                     use_url_context=use_url,
                     thinking_level=thinking_level,
+                    temperature=0.95 if role == "posts" else 0.3,  # testi social piu' vari e umani
                 )
                 used_search, used_url = use_search, use_url
                 break

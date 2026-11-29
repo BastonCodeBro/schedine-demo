@@ -98,7 +98,8 @@ def make_handler(engine):
                 routes = {"/api/social": api.social_feed, "/api/state": api.state, "/api/history": api.history,
                           "/api/markets": api.markets, "/api/leagues": api.leagues,
                           "/api/intel": api.intel_feed, "/api/events": api.events_catalog,
-                          "/api/dossiers": api.dossiers_map, "/api/podcast": api.podcast}
+                          "/api/dossiers": api.dossiers_map, "/api/podcast": api.podcast,
+                          "/api/follows": api.agent_follows}
                 if u.path in routes:
                     return self._send(200, routes[u.path](engine))
                 if u.path == "/api/bot":

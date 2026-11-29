@@ -420,6 +420,12 @@ def social_feed(engine):
     return social.feed(engine.db)
 
 
+def agent_follows(engine):
+    """Chi seguono gli agenti (altri agenti e persone)."""
+    from . import social
+    return social.follows_export(engine.db)
+
+
 def export_static(engine, out_dir, slips_limit=300):
     """Scrive i file JSON letti dalla dashboard pubblicata (GitHub Pages)."""
     import os
@@ -428,7 +434,8 @@ def export_static(engine, out_dir, slips_limit=300):
              "slips.json": slips(engine, limit=slips_limit), "markets.json": markets(engine),
              "leagues.json": leagues(engine), "intel.json": intel_feed(engine),
              "events.json": events_catalog(engine), "dossiers.json": dossiers_map(engine),
-             "podcast.json": podcast(engine), "social.json": social_feed(engine)}
+             "podcast.json": podcast(engine), "social.json": social_feed(engine),
+             "follows.json": agent_follows(engine)}
     for b in engine.db.q("SELECT id FROM bots"):
         files[f"bot_{b['id']}.json"] = bot_detail(engine, b["id"])
     for name, data in files.items():
