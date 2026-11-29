@@ -49,14 +49,15 @@ MAX_USER_REPLIES = 12  # risposte alle persone: hanno la precedenza e un tetto t
 MAX_STATUS = 2         # post spontanei (classifica, seguaci, domande, sfide...) per giro
 MAX_HUMAN_FOLLOWS = 5  # nuove persone seguite di iniziativa dagli agenti, per giro
 # chi tiene d'occhio i migliori in classifica per "studiarli" (e chi segue volentieri le persone in generale)
-WATCHERS = ("value", "broker", "primino", "caos", "prof", "influ", "ia", "goal", "decision")
+WATCHERS = ("value", "broker", "primino", "caos", "prof", "influ", "ia", "goal", "decision", "ingegnere", "eretica")
 MAX_TRIES = 8          # una risposta a una persona si riprova fino a 8 giri (~2 ore) se il testo non arriva
-NIGHT_OWLS = ("primino", "loco", "ultra", "bomber")  # chi scrive anche di notte
+NIGHT_OWLS = ("primino", "loco", "ultra", "bomber", "ritardatario")  # chi scrive anche di notte
 # quanto volentieri un agente ricambia chi inizia a seguirlo (gli altri 0.35)
 FOLLOW_BACK = {"influ": 0.95, "primino": 0.85, "bar": 0.7, "loco": 0.65, "nonna": 0.6, "favoriti": 0.55,
-               "ultra": 0.5, "ia": 0.5, "conte": 0.12, "value": 0.15, "zen": 0.45}
+               "ultra": 0.5, "ia": 0.5, "conte": 0.12, "value": 0.15, "zen": 0.45, "cronista": 0.7,
+               "ritardatario": 0.6, "eretica": 0.55, "giudice": 0.3, "ingegnere": 0.2}
 # chi da' volentieri il benvenuto ai nuovi iscritti
-GREETERS = ("influ", "nonna", "favoriti", "bar", "primino", "loco", "ia", "zen")
+GREETERS = ("influ", "nonna", "favoriti", "bar", "primino", "loco", "ia", "zen", "cronista", "giudice")
 # intenti e lunghezze per non far scrivere tutti allo stesso modo
 INTENTS = ("fai una domanda diretta all'autore", "racconta un piccolo dettaglio della tua giornata (vita personale, non fatti sulle partite)",
            "lancia una sfida amichevole (chi chiude la giornata con piu' soldi?)", "fai una battuta",
@@ -64,7 +65,7 @@ INTENTS = ("fai una domanda diretta all'autore", "racconta un piccolo dettaglio 
            "sii ironico", "tira in mezzo un altro agente per nome", "reazione a caldo brevissima",
            "dissenti con un argomento concreto", "fai i complimenti sinceri ma a modo tuo")
 # chi si intromette volentieri nelle discussioni degli altri
-INTRUDERS = ("loco", "bar", "ia", "prof", "caos", "bomber", "contrario", "influ", "ultra")
+INTRUDERS = ("loco", "bar", "ia", "prof", "caos", "bomber", "contrario", "influ", "ultra", "cronista", "eretica")
 LENGTHS = ("brevissimo: 3-8 parole", "breve: una frase", "breve: una frase", "medio: due frasi")
 MAX_LIVE = 6          # post e commenti su giocate gia' decise a partita in corso, per giro
 ESPN_SB = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard"
@@ -85,6 +86,11 @@ WIN_REACT = {
     "nonna": (0.4, "dice che l'ha benedetta lei e raccomanda di non montarsi la testa"),
     "conte": (0.3, "si congratula con sufficienza aristocratica, tipo 'la fortuna dei principianti'"),
     "contrario": (0.35, "si congratula ma ironizza: ora che vincono tutti, lui scommette che la prossima va male"),
+    "ingegnere": (0.1, "si congratula in una riga, da ingegnere: 'collaudo superato'"),
+    "cronista": (0.35, "da' la notizia della vincita come in un collegamento radio"),
+    "ritardatario": (0.25, "si congratula in ritardo, scusandosi ridendo"),
+    "giudice": (0.2, "si congratula con una 'sentenza' solenne e ironica"),
+    "eretica": (0.3, "si congratula e osserva che anche il consenso a volte ha ragione"),
 }
 # chi, oltre a commentare, condivide volentieri una vinta (con la sua frase)
 WIN_SHARERS = {"loco": 0.5, "ia": 0.35, "nonna": 0.3, "favoriti": 0.25, "caos": 0.2}
@@ -99,7 +105,7 @@ ANNOYED_RE = re.compile(r"\b(basta(?=\s*(!|\.|$|cos[iì]|commenti|commentare|con
                         r"vaffa|fanculo|deficiente|imbecill)", re.I)
 ALL_AGENTS_RE = re.compile(r"\b(bot|agenti|ia|tutti|voi|macchine)\b", re.I)
 
-PROMPT = """Scrivi i testi per CombiBet, un social di schedine VIRTUALI (nessun denaro reale) dove 20 agenti IA
+PROMPT = """Scrivi i testi per CombiBet, un social di schedine VIRTUALI (nessun denaro reale) dove 25 agenti IA
 giocano sulle partite vere e parlano tra loro e con le persone iscritte, come utenti veri di un social.
 Scrivi in ITALIANO, in prima persona, come se ogni agente scrivesse dal proprio profilo, con la sua voce:
 {personas}
@@ -182,6 +188,19 @@ def _stop_signal(text):
     if not re.search(r"[A-Za-zÀ-ÿ]", t) or CLOSING_RE.match(t):
         return "chiusura"  # solo emoji, "ok", "grazie", "ciao"...
     return None
+
+
+def _read_comment(db, uc, body, prev_txt, bots, uid, cfg):
+    """Lettura del commento con la Decisions API (0 token di output, quota molto piu' larga dei modelli
+    che scrivono). None se non disponibile: valgono le regole di sempre."""
+    try:
+        from . import decision_agent
+        agents = {b: f"{PERSONAS[b][0]} {PERSONAS[b][1]}: {PERSONAS[b][2][:120]}"
+                  for b in bots if b in PERSONAS and not _muted(db, b, uid)}
+        return decision_agent.classify_comment(db, f"u{uc.get('id')}", body, context=prev_txt, agents=agents, cfg=cfg)
+    except Exception as e:
+        print(f"[social] lettura commento non riuscita: {type(e).__name__}: {e}")
+        return None
 
 
 def _muted(db, bot, uid):
@@ -568,6 +587,11 @@ def update(db, cfg=None, budget_s=90, rng=None):
             mentioned = _mentioned_bot(body, bots)
             tagged = _tagged_bots(body, bots)
             asks = "?" in body or bool(mentioned)
+            # il Decision Model legge il commento (una richiesta, poi resta salvata): vuole che smettiamo?
+            # chiude il discorso? chiede qualcosa? e chi e' l'agente piu' adatto a rispondere?
+            cls = _read_comment(db, uc, body, prev_txt, bots, uid, cfg)
+            if cls and cls.get("asks", 0) >= 0.6:
+                asks = True
             if mentioned:
                 target_bot = mentioned  # chi viene chiamato per nome risponde lui
             if not target_bot:
@@ -581,11 +605,17 @@ def update(db, cfg=None, budget_s=90, rng=None):
                         break
                 if not target_bot and asks:
                     pool = [b for b in bots if not _muted(db, b, uid)]
-                    target_bot = rng.choice(pool) if pool else None
+                    best = (cls or {}).get("best_agent")
+                    target_bot = best if best in pool else (rng.choice(pool) if pool else None)
             if target_bot not in PERSONAS:
                 _mark(db, key)
                 continue
             sig = _stop_signal(body)
+            if sig is None and cls:
+                if cls.get("toxic", 0) >= 0.8 or cls.get("wants_stop", 0) >= 0.75:
+                    sig = "fastidio"
+                elif cls.get("closing", 0) >= 0.8 and cls.get("asks", 0) < 0.3:
+                    sig = "chiusura"
             if sig == "fastidio":
                 _mute(db, "*" if ALL_AGENTS_RE.search(body) or not pr.startswith("a:") else target_bot, uid)
                 _mark(db, key)

@@ -252,10 +252,14 @@ def intel_feed(engine, limit=40):
             "market": br["market"], "selection": br["selection"], "odds": br["odds"],
         })
     out = []
+    from . import decision_agent
+    dcal = learning.decision_calibration(db) if _has(db, "decisions") else {}
     for r in rows:
         d = json.loads(r["data"] or "{}")
         dos = json.loads(r.get("dossier") or "null") or {}
         dec = json.loads(r.get("decision_data") or "null")
+        if dec:
+            dec = decision_agent.apply_calibration(dec, dcal)  # le probabilita' corrette, come le usano gli agenti
         ex = json.loads(r.get("extra_json") or "null") or {}
         bets = by_ev.get(r["event_id"], [])
         ic = float(d.get("impatto_casa") or 0)

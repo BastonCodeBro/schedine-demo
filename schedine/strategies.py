@@ -1,5 +1,5 @@
-"""I 20 portafogli: venti personaggi, venti strategie, ognuna con il suo saldo virtuale
-(6 seri, 4 stravaganti e 10 personaggi presi dalla vita vera).
+"""I 25 portafogli: venticinque personaggi, venticinque strategie, ognuna con il suo saldo virtuale
+(6 seri, 4 stravaganti, 10 personaggi presi dalla vita vera e 5 che leggono il Decision Model ognuno a modo suo).
 Tutti giocano esclusivamente multiple e sistemi (correzione d'errore, fisse, integrali)
 su un orizzonte di 72 ore, condividendo il Dossier Partita completo e `dossier_guardrail`.
 
@@ -10,6 +10,7 @@ Per ogni esito il programma conosce:
   sharp  = probabilita' secondo i bookmaker piu' precisi (Pinnacle, exchange), se disponibili
   real   = True se la quota e' di un bookmaker vero, False se e' una stima del modello
 """
+import calendar
 import math
 import random
 import time
@@ -844,11 +845,69 @@ class Andrea(Bot):
         return out
 
 
+# --- Il Decision Model (Gemini Decision 1) e chi lo usa ------------------------------------------
+# Davide usa la media delle tre letture (completa, solo numeri, solo notizie), calibrata sui risultati;
+# Ugo, Lorenza, Nicola, Gianna e Irene usano ognuno un aspetto diverso delle stesse letture.
+
+DEC_MARKETS = ("1X2", "DNB", "DC", "OU1.5", "OU2.5", "OU3.5", "GGNG", "HOU0.5", "AOU0.5")
+
+
+def _decision_ok(ev, ctx):
+    """Partita valutata dal Decision Model: tutte quelle con un Dossier, non solo le Core League."""
+    if ev.get("provider") == "sim":
+        return True
+    eid = ev["id"]
+    return eid in (ctx.get("dossiers") or {}) and eid in (ctx.get("decisions") or {})
+
+
+def _dec_extra_clarity(ev):
+    """Fuori dalle Core League i dati sono piu' poveri: serve una lettura piu' chiara."""
+    return 0.0 if ev.get("provider") == "sim" or ev.get("league_key") in CORE_LEAGUES else 0.4
+
+
+def _conf_key(market):
+    return "1X2" if market in ("1X2", "DNB", "DC") else market
+
+
+def _dec_p(dec, view, market, sel):
+    """Probabilita' dell'esito secondo una lettura ('ens' = media calibrata, 'full', 'stats', 'news')."""
+    src = dec.get("probs") if view == "ens" else ((dec.get("views") or {}).get(view) or {}).get("probs")
+    p = ((src or {}).get(market) or {}).get(sel)
+    return float(p) if p is not None else None
+
+
+def _dec_checks(dec):
+    ch = dec.get("checks") or {}
+    return (float(ch.get("trap_prob") or 0.5), float(ch.get("data_clarity") or 0.0))
+
+
+def _dec_compose(bankroll, picks, ctx, *, pct, label, reason, cap=0.03, sys_min_odds=1.90):
+    """Schedina dai migliori esiti (uno per partita): sistema 3/4 o yankee con 4, 2/3 o tripla con 3, doppia con 2.
+
+    picks: lista di (punteggio, prob, moltiplicatore puntata, Candidate) gia' ordinata."""
+    picks = _unique_by_event(picks, lambda x: x[3])
+    if len(picks) < 2 or ctx["left"] <= 0:
+        return []
+    grp = picks[:4]
+    legs = [x[3] for x in grp]
+    sm = _avg_sm(grp, lambda x: x[2])
+    avg_o = sum(c.odds for c in legs) / len(legs)
+    if len(legs) == 4:
+        return [_build_combo_slip(bankroll, pct, legs, reason, sys_code="yankee" if avg_o >= 2.0 else "3/4", sm=sm, cap=cap)]
+    if len(legs) == 3:
+        if avg_o >= sys_min_odds:
+            return [_build_combo_slip(bankroll, pct, legs, reason, sys_code="2/3", sm=sm, cap=cap)]
+        return [_build_combo_slip(bankroll, pct * 0.8, legs, reason, sm=sm, cap=cap, kind_label=f"Tripla {label}")]
+    return [_build_combo_slip(bankroll, pct * 0.75, legs, reason, sm=sm, cap=cap, kind_label=f"Doppia {label}")]
+
+
 class Davide(Bot):
     id, name, nick = "decision", "Davide", "il Calibratore"
     description = ("Modello decisionale calibrato Google Gemini Decision 1 (cieco alle quote) su orizzonte 72h: "
-                   "seleziona fisse a bassa trappola e giranti a valore positivo per comporre sistemi con fisse, "
-                   "correzione d'errore e multiple calibrate (1.35-3.60). Niente singole.")
+                   "media di tre letture della partita (completa, solo numeri, solo notizie) corretta con la "
+                   "calibrazione imparata dai risultati, su tutte le partite con un Dossier. Seleziona fisse a bassa "
+                   "trappola e giranti a valore positivo per comporre sistemi con fisse, correzione d'errore e "
+                   "multiple calibrate (1.35-3.60). Niente singole.")
     daily_max = 3
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
@@ -861,12 +920,12 @@ class Davide(Bot):
         mcache = {}
         pool = []
         for c in cands:
-            if not c.real or c.market not in ("1X2", "DNB", "DC", "OU1.5", "OU2.5", "GGNG"):
+            if not c.real or c.market not in DEC_MARKETS:
                 continue
             if not 1.35 <= c.odds <= 3.60:
                 continue
             eid = c.event["id"]
-            if eid in used or eid not in decisions or not _eligible_event(c.event, ctx):
+            if eid in used or not _decision_ok(c.event, ctx):
                 continue
             dec = decisions[eid]
             checks = dec.get("checks") or {}
@@ -876,7 +935,13 @@ class Davide(Bot):
             goal_tempo = float(checks.get("goal_tempo") or 1.5)
             home_risk = float(checks.get("home_risk") or 0.0)
             away_risk = float(checks.get("away_risk") or 0.0)
-            if trap_prob > 0.65 or data_clarity < 1.2:
+            if trap_prob > 0.65 or data_clarity < 1.2 + _dec_extra_clarity(c.event):
+                continue
+            if c.market == "OU3.5" and ((c.sel == "Over" and goal_tempo < 1.9) or (c.sel == "Under" and goal_tempo > 1.6)):
+                continue
+            if c.market == "HOU0.5" and ((c.sel == "Over" and home_edge < 1.7) or (c.sel == "Under" and (home_edge > 1.6 or goal_tempo > 1.3))):
+                continue
+            if c.market == "AOU0.5" and ((c.sel == "Over" and home_edge > 2.3) or (c.sel == "Under" and (home_edge < 2.4 or goal_tempo > 1.3))):
                 continue
             if c.market in ("1X2", "DNB") and c.sel == "1":
                 if home_risk >= 2.2 or home_edge < 2.15:
@@ -897,8 +962,7 @@ class Davide(Bot):
                 if goal_tempo > 1.45:
                     continue
 
-            conf_key = "1X2" if c.market in ("1X2", "DNB", "DC") else c.market
-            conf = float((dec.get("conf") or {}).get(conf_key) or 0.0)
+            conf = float((dec.get("conf") or {}).get(_conf_key(c.market)) or 0.0)
             min_conf = 0.42 if c.market in ("1X2", "DNB", "DC") else 0.56
             if conf < min_conf:
                 continue
@@ -1517,8 +1581,212 @@ class Matteo(Bot):
         return []
 
 
+# --- La squadra del Decision Model: cinque modi diversi di leggere le stesse valutazioni ----------
+
+def _hours_to(ev):
+    try:
+        ko = calendar.timegm(time.strptime(ev["kickoff"][:16], "%Y-%m-%dT%H:%M"))
+    except Exception:
+        return None
+    return (ko - time.time()) / 3600
+
+
+def _dec_scan(cands, used, ctx, markets, odds_rng):
+    """Esiti giocabili con una valutazione del Decision Model: (Candidate, valutazione, trappola, chiarezza)."""
+    decisions = ctx.get("decisions") or {}
+    for c in cands:
+        if not c.real or c.market not in markets or not odds_rng[0] <= c.odds <= odds_rng[1]:
+            continue
+        eid = c.event["id"]
+        if eid in used or not _decision_ok(c.event, ctx) or eid not in decisions:
+            continue
+        dec = decisions[eid]
+        trap, clarity = _dec_checks(dec)
+        yield c, dec, trap, clarity
+
+
+def _dec_value(bot_id, c, p_view, w, ctx, mcache, *, min_ev, item=None, express=None):
+    """Valore atteso di un esito con la lettura p_view mescolata al mercato (peso w), filtri condivisi inclusi.
+    Restituisce (ev, prob, moltiplicatore, Candidate) oppure None."""
+    p_mkt = c.sharp or c.prob
+    p_final = (1.0 - w) * p_mkt + w * p_view
+    ok, ev_pen, sm = _learn(ctx, bot_id, c)
+    if not ok:
+        return None
+    dos = (ctx.get("dossiers") or {}).get(c.event["id"])
+    g_ok, g_pen, _ = dossier_guardrail(dos, item, c.market, c.sel, c.odds, model_p=p_view, market_p=p_mkt)
+    if not g_ok:
+        return None
+    ev = p_final * c.odds - 1
+    if ev < min_ev + ev_pen + g_pen:
+        return None
+    if express:
+        c, p_final, ev, sm = _express(bot_id, c, p_final, ev, sm, ctx, mcache, min_ev=min_ev, **express)
+    return ev, p_final, sm, c
+
+
+class Ugo(Bot):
+    id, name, nick = "ingegnere", "Ugo", "l'Ingegnere"
+    description = ("Ingegnere strutturista in pensione: si fida solo dei numeri. Usa la lettura del Decision Model "
+                   "fatta SOLO sulle statistiche (forma, gol, classifica, H2H, Dixon-Coles, riposo, meteo), senza "
+                   "notizie ne' quote, e gioca dove i numeri danno un margine sul mercato: multiple corte e sistemi 2/3.")
+    daily_max = 2
+
+    def make_slips(self, cands, bankroll, rng, used, ctx):
+        mcache, pool = {}, []
+        for c, dec, trap, clarity in _dec_scan(cands, used, ctx, ("1X2", "DC", "DNB", "OU1.5", "OU2.5", "OU3.5", "GGNG"),
+                                               (1.40, 3.20)):
+            if trap > 0.60 or clarity < 1.5 + _dec_extra_clarity(c.event):
+                continue
+            p_s = _dec_p(dec, "stats", c.market, c.sel)
+            if p_s is None:
+                continue
+            gap = p_s - (c.sharp or c.prob)
+            if not 0.03 <= gap <= 0.14:
+                continue
+            res = _dec_value(self.id, c, p_s, 0.30, ctx, mcache, min_ev=0.02,
+                             express={"odds_rng": (1.40, 3.20), "p_rng": (0.32, 0.90)})
+            if res:
+                pool.append(res)
+        pool.sort(key=lambda x: x[0], reverse=True)
+        return _dec_compose(bankroll, pool, ctx, pct=0.020, label="dei Numeri",
+                            reason="Solo statistiche, niente chiacchiere: i numeri danno margine")
+
+
+class Lorenza(Bot):
+    id, name, nick = "cronista", "Lorenza", "la Cronista"
+    description = ("Cronista radiofonica di bordocampo: gioca solo dove le notizie cambiano la partita. Confronta la "
+                   "lettura completa del Decision Model con quella fatta solo sui numeri: se assenze, formazioni e "
+                   "notizie spostano il pronostico verso un esito che il mercato paga bene, lo gioca.")
+    daily_max = 2
+
+    def make_slips(self, cands, bankroll, rng, used, ctx):
+        mcache, pool = {}, []
+        for c, dec, trap, clarity in _dec_scan(cands, used, ctx, ("1X2", "DC", "DNB", "OU1.5", "OU2.5", "GGNG"),
+                                               (1.45, 3.60)):
+            if "news" not in (dec.get("views") or {}) or trap > 0.65 or clarity < 1.3 + _dec_extra_clarity(c.event):
+                continue
+            p_f, p_s = _dec_p(dec, "full", c.market, c.sel), _dec_p(dec, "stats", c.market, c.sel)
+            p_e = _dec_p(dec, "ens", c.market, c.sel)
+            if p_f is None or p_s is None or p_e is None:
+                continue
+            shift = p_f - p_s  # quanto le notizie spingono verso questo esito
+            if shift < 0.04:
+                continue
+            gap = p_e - (c.sharp or c.prob)
+            if not 0.02 <= gap <= 0.15:
+                continue
+            item = (ctx.get("intel") or {}).get(c.event["id"])
+            res = _dec_value(self.id, c, p_e, 0.40, ctx, mcache, min_ev=0.015, item=item)
+            if res:
+                pool.append((res[0] + shift, res[1], res[2], res[3]))
+        pool.sort(key=lambda x: x[0], reverse=True)
+        return _dec_compose(bankroll, pool, ctx, pct=0.019, label="di Bordocampo",
+                            reason="Le notizie spostano la partita e le quote non se ne sono accorte")
+
+
+class Nicola(Bot):
+    id, name, nick = "ritardatario", "Nicola", "il Ritardatario"
+    description = ("Musicista jazz sempre in ritardo: gioca solo le partite che iniziano entro 3 ore, dopo l'ultimo "
+                   "giro di valutazione del Decision Model (e con le formazioni ufficiali, quando ci sono). "
+                   "Arriva all'ultimo, ma con le informazioni piu' fresche di tutti.")
+    daily_max = 2
+
+    def make_slips(self, cands, bankroll, rng, used, ctx):
+        mcache, pool = {}, []
+        for c, dec, trap, clarity in _dec_scan(cands, used, ctx, ("1X2", "DC", "DNB", "OU1.5", "OU2.5", "OU3.5", "GGNG"),
+                                               (1.40, 3.40)):
+            sim = c.event.get("provider") == "sim"
+            hrs = _hours_to(c.event)
+            if not sim and (hrs is None or hrs > 3.0):
+                continue
+            ev_h = dec.get("eval_h")
+            if not sim and not dec.get("has_lineups") and (ev_h is None or ev_h > 3.25):
+                continue  # aspetta l'ultimo giro di valutazione
+            if trap > 0.60 or clarity < 1.4 + _dec_extra_clarity(c.event):
+                continue
+            p_e = _dec_p(dec, "ens", c.market, c.sel)
+            if p_e is None:
+                continue
+            gap = p_e - (c.sharp or c.prob)
+            if not 0.025 <= gap <= 0.15:
+                continue
+            res = _dec_value(self.id, c, p_e, 0.28, ctx, mcache, min_ev=0.02,
+                             item=(ctx.get("intel") or {}).get(c.event["id"]))
+            if res:
+                pool.append((res[0] + (0.02 if dec.get("has_lineups") else 0.0), res[1], res[2], res[3]))
+        pool.sort(key=lambda x: x[0], reverse=True)
+        return _dec_compose(bankroll, pool, ctx, pct=0.018, label="dell'Ultimo Minuto",
+                            reason="Giocata all'ultimo, con la valutazione piu' fresca prima del fischio d'inizio")
+
+
+class Gianna(Bot):
+    id, name, nick = "giudice", "Gianna", "la Giudice"
+    description = ("Magistrata in pensione: emette la sentenza solo all'unanimita'. Gioca un esito solo se tutte e "
+                   "tre le letture del Decision Model (completa, solo numeri, solo notizie) gli danno piu' probabilita' "
+                   "del mercato, con partita leggibile e senza trappole. Quote basse, doppie e triple secche.")
+    daily_max = 2
+
+    def make_slips(self, cands, bankroll, rng, used, ctx):
+        mcache, pool = {}, []
+        for c, dec, trap, clarity in _dec_scan(cands, used, ctx, ("1X2", "DC", "DNB", "OU1.5", "OU2.5", "GGNG"),
+                                               (1.30, 2.30)):
+            views = dec.get("views") or {}
+            if not all(v in views for v in ("full", "stats", "news")):
+                continue
+            if trap > 0.40 or clarity < 1.8 + 0.75 * _dec_extra_clarity(c.event):
+                continue
+            p_mkt = c.sharp or c.prob
+            ps = [_dec_p(dec, v, c.market, c.sel) for v in ("full", "stats", "news")]
+            p_e = _dec_p(dec, "ens", c.market, c.sel)
+            if any(p is None for p in ps) or p_e is None or min(ps) < p_mkt + 0.015 or min(ps) < 0.50:
+                continue
+            res = _dec_value(self.id, c, p_e, 0.40, ctx, mcache, min_ev=0.005,
+                             item=(ctx.get("intel") or {}).get(c.event["id"]))
+            if res:
+                pool.append((res[0] + 0.5 * (min(ps) - p_mkt), res[1], res[2], res[3]))
+        pool.sort(key=lambda x: x[0], reverse=True)
+        picks = _unique_by_event(pool, lambda x: x[3])[:3]
+        if len(picks) < 2 or ctx["left"] <= 0:
+            return []
+        legs = [x[3] for x in picks]
+        return [_build_combo_slip(bankroll, 0.022 if len(legs) == 2 else 0.018, legs,
+                                  "Tre letture su tre d'accordo: sentenza all'unanimita'",
+                                  sm=_avg_sm(picks, lambda x: x[2]), cap=0.03,
+                                  kind_label=f"{_multi_label(len(legs))} all'Unanimita'")]
+
+
+class Irene(Bot):
+    id, name, nick = "eretica", "Irene", "l'Eretica"
+    description = ("Astrofisica appassionata di Galileo: va contro i bookmaker quando il Decision Model la pensa in "
+                   "modo MOLTO diverso dal mercato (almeno 10 punti di probabilita'). Quote alte (2.10-6.50), "
+                   "puntate piccole, doppie e sistemi 2/3: sbaglia spesso, ma quando ha ragione paga bene.")
+    daily_max = 2
+
+    def make_slips(self, cands, bankroll, rng, used, ctx):
+        mcache, pool = {}, []
+        for c, dec, trap, clarity in _dec_scan(cands, used, ctx, ("1X2", "DNB", "DC", "OU2.5", "OU3.5", "GGNG"),
+                                               (2.10, 6.50)):
+            if trap > 0.75 or clarity < 1.3 + _dec_extra_clarity(c.event):
+                continue
+            p_e = _dec_p(dec, "ens", c.market, c.sel)
+            if p_e is None:
+                continue
+            gap = p_e - (c.sharp or c.prob)
+            if not 0.10 <= gap <= 0.30:
+                continue
+            res = _dec_value(self.id, c, p_e, 0.20, ctx, mcache, min_ev=0.03,
+                             item=(ctx.get("intel") or {}).get(c.event["id"]))
+            if res:
+                pool.append((res[0] + gap, res[1], res[2], res[3]))
+        pool.sort(key=lambda x: x[0], reverse=True)
+        return _dec_compose(bankroll, pool[:3], ctx, pct=0.010, cap=0.015, label="Eretica", sys_min_odds=2.5,
+                            reason="Il Decision Model e i bookmaker la vedono in modo opposto: sto col modello")
+
+
 ALL_BOTS = [Marco(), Giulia(), Luca(), Sofia(), Andrea(), Davide(), ElLoco(), NonnaPina(), IlConte(), BastianContrario(),
-            Gennaro(), Chiara(), Ettore(), Tommaso(), Elena(), Rocco(), Aurora(), Franco(), Sandro(), Matteo()]
+            Gennaro(), Chiara(), Ettore(), Tommaso(), Elena(), Rocco(), Aurora(), Franco(), Sandro(), Matteo(),
+            Ugo(), Lorenza(), Nicola(), Gianna(), Irene()]
 
 
 def make_rng(seed):

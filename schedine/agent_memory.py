@@ -1,4 +1,4 @@
-"""Memoria individuale persistente per tutti i 20 agenti IA.
+"""Memoria individuale persistente per tutti i 25 agenti IA.
 
 Ogni agente mantiene una propria memoria nella tabella `agent_memory` che si aggiorna
 automaticamente dai fatti reali del DB (strisce, umore, squadre portafortuna/bestie nere,

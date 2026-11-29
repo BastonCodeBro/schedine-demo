@@ -276,38 +276,79 @@ def _logloss_1x2(probs, res):
     return -math.log(p)
 
 
+# --- Davide (Gemini Decision 1): benchmark e calibrazione imparata dai risultati -------------------
+
+_DEC_BIN = {"OU1.5": "Over", "OU2.5": "Over", "OU3.5": "Over", "GGNG": "GG",
+            "HOU0.5": "Over", "AOU0.5": "Over", "HTOU0.5": "Over"}
+_DEC_MIN_FIT = 30      # partite refertate necessarie per stimare una correzione
+_DEC_SHRINK = 60       # piu' partite = piu' fiducia nella correzione stimata (n / (n + 60))
+_dec_cache = {}
+
+
+def _dec_outcomes(sc):
+    h, a = int(sc["h"]), int(sc["a"])
+    out = {"1X2": "1" if h > a else ("X" if h == a else "2"),
+           "OU1.5": h + a >= 2, "OU2.5": h + a >= 3, "OU3.5": h + a >= 4, "GGNG": h > 0 and a > 0,
+           "HOU0.5": h > 0, "AOU0.5": a > 0}
+    if sc.get("hth") is not None and sc.get("hta") is not None:
+        out["HTOU0.5"] = int(sc["hth"]) + int(sc["hta"]) >= 1
+    return out
+
+
+def _ll_bin(p, y):
+    p = max(0.01, min(0.99, p))
+    return -math.log(p if y else 1.0 - p)
+
+
+def _fit_decision(samples):
+    """Correzioni per una serie di letture: temperatura sull'1X2, retta sul logit dei binari.
+
+    samples: lista di (probs, esiti). Le correzioni vengono 'ristrette' verso l'identita' quando le
+    partite sono poche, cosi' non si insegue il rumore."""
+    from .decision_agent import _t_bin, _t_multi
+    params = {}
+    rows = [(p["1X2"], o["1X2"]) for p, o in samples
+            if p.get("1X2") and all(k in p["1X2"] for k in ("1", "X", "2"))]
+    if len(rows) >= _DEC_MIN_FIT:
+        best = min((sum(-math.log(max(0.01, _t_multi(p, a / 100)[r])) for p, r in rows), a / 100)
+                   for a in range(35, 166, 5))[1]
+        w = len(rows) / (len(rows) + _DEC_SHRINK)
+        params["1X2"] = {"a": round(1 + w * (best - 1), 3), "n": len(rows)}
+    for mkt, yes in _DEC_BIN.items():
+        rows = [(float(p[mkt][yes]), bool(o[mkt])) for p, o in samples
+                if mkt in o and (p.get(mkt) or {}).get(yes) is not None]
+        if len(rows) < _DEC_MIN_FIT:
+            continue
+        best = min((sum(_ll_bin(_t_bin(p, a / 10, b / 10), y) for p, y in rows), a / 10, b / 10)
+                   for a in range(3, 17) for b in range(-8, 9))
+        w = len(rows) / (len(rows) + _DEC_SHRINK)
+        params[mkt] = {"a": round(1 + w * (best[1] - 1), 3), "b": round(w * best[2], 3), "n": len(rows)}
+    return params
+
+
 def decision_calibration(db):
-    """Benchmark out-of-sample di gemini-decision-1 su tutte le partite valutate e refertate."""
+    """Benchmark out-of-sample di gemini-decision-1 su tutte le partite valutate e refertate,
+    con la calibrazione (per l'ensemble e per ogni lettura) imparata dai risultati."""
+    empty = {
+        "evaluated_total": 0, "samples": 0, "brier_decision": None, "brier_market": None,
+        "brier_dixon": None, "brier_blend": None, "brier_calibrated": None,
+        "logloss_decision": None, "logloss_market": None, "logloss_calibrated": None,
+        "ou25_brier_decision": None, "ou25_brier_market": None,
+        "btts_brier_decision": None, "btts_brier_market": None,
+        "beats_market_pct": None, "blend_weight": 0.32, "bins": [], "views": {}, "calibration": {},
+        "note": "Nessuna partita valutata da Gemini Decision 1 ancora.",
+    }
     has = db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='decisions'")
     if not has:
-        return {
-            "evaluated_total": 0, "samples": 0, "brier_decision": None, "brier_market": None,
-            "brier_dixon": None, "brier_blend": None, "logloss_decision": None, "logloss_market": None,
-            "ou25_brier_decision": None, "ou25_brier_market": None,
-            "btts_brier_decision": None, "btts_brier_market": None,
-            "beats_market_pct": None, "blend_weight": 0.32, "bins": [],
-            "note": "Nessuna partita valutata da Gemini Decision 1 ancora.",
-        }
-    total_eval = db.one("SELECT COUNT(*) AS n FROM decisions")["n"]
+        return empty
+    sig = db.one("SELECT COUNT(*) AS n, COUNT(score_json) AS s, MAX(at) AS m FROM decisions")
+    ck = (id(db), sig["n"], sig["s"], sig["m"])
+    if ck in _dec_cache:
+        return _dec_cache[ck]
+    total_eval = sig["n"]
     rows = db.q("SELECT data, score_json FROM decisions WHERE score_json IS NOT NULL")
 
-    n = 0
-    b_dec = b_mkt = b_bl = 0.0
-    ll_dec = ll_mkt = 0.0
-    dix_n, b_dix = 0, 0.0
-    ou_n, ou_dec, ou_mkt = 0, 0.0, 0.0
-    gg_n, gg_dec, gg_mkt = 0, 0.0, 0.0
-    beats = 0
-
-    bin_specs = [
-        ("<25%", 0.0, 0.25),
-        ("25–40%", 0.25, 0.40),
-        ("40–55%", 0.40, 0.55),
-        ("55–70%", 0.55, 0.70),
-        ("≥70%", 0.70, 1.01),
-    ]
-    bins_acc = [{"label": lbl, "n": 0, "p_sum": 0.0, "hit_sum": 0} for lbl, _, _ in bin_specs]
-
+    samples, view_samples = [], defaultdict(list)
     for r in rows:
         try:
             d = json.loads(r["data"] or "{}")
@@ -316,27 +357,60 @@ def decision_calibration(db):
             continue
         if not sc or sc.get("h") is None or sc.get("a") is None:
             continue
-        h, a = int(sc["h"]), int(sc["a"])
-        res = "1" if h > a else ("X" if h == a else "2")
+        o = _dec_outcomes(sc)
+        samples.append((d, o))
+        for v, vd in (d.get("views") or {}).items():
+            if vd.get("probs"):
+                view_samples[v].append((vd["probs"], o))
 
+    params_ens = _fit_decision([(d.get("probs") or {}, o) for d, o in samples])
+    params_views = {v: _fit_decision(s) for v, s in view_samples.items() if len(s) >= 40}
+    params_views = {v: p for v, p in params_views.items() if p}
+
+    from .decision_agent import calibrate_probs
+    n = 0
+    b_dec = b_mkt = b_bl = b_cal = 0.0
+    ll_dec = ll_mkt = ll_cal = 0.0
+    dix_n, b_dix = 0, 0.0
+    ou_n, ou_dec, ou_mkt = 0, 0.0, 0.0
+    gg_n, gg_dec, gg_mkt = 0, 0.0, 0.0
+    beats = 0
+    bin_specs = [("<25%", 0.0, 0.25), ("25–40%", 0.25, 0.40), ("40–55%", 0.40, 0.55),
+                 ("55–70%", 0.55, 0.70), ("≥70%", 0.70, 1.01)]
+    bins_acc = [{"label": lbl, "n": 0, "p_sum": 0.0, "hit_sum": 0} for lbl, _, _ in bin_specs]
+    view_acc = defaultdict(lambda: [0, 0.0, 0.0])  # n, brier grezzo, brier calibrato
+
+    for d, o in samples:
+        res = o["1X2"]
         p_dec = (d.get("probs") or {}).get("1X2")
         p_mkt = (d.get("market_snap") or {}).get("1X2")
         if not p_dec or not p_mkt:
             continue
         if not all(k in p_dec for k in ("1", "X", "2")) or not all(k in p_mkt for k in ("1", "X", "2")):
             continue
-
         n += 1
+        p_c = (calibrate_probs(d["probs"], params_ens) or {}).get("1X2") or p_dec
         bd = _brier_1x2(p_dec, res)
         bm = _brier_1x2(p_mkt, res)
+        bc = _brier_1x2(p_c, res)
         p_blend = {k: 0.32 * float(p_dec[k]) + 0.68 * float(p_mkt[k]) for k in ("1", "X", "2")}
         b_dec += bd
         b_mkt += bm
+        b_cal += bc
         b_bl += _brier_1x2(p_blend, res)
         ll_dec += _logloss_1x2(p_dec, res)
         ll_mkt += _logloss_1x2(p_mkt, res)
-        if bd < bm:
+        ll_cal += _logloss_1x2(p_c, res)
+        if bc < bm:
             beats += 1
+        for v, vd in (d.get("views") or {}).items():
+            pv = (vd.get("probs") or {}).get("1X2")
+            if pv:
+                acc = view_acc[v]
+                acc[0] += 1
+                acc[1] += _brier_1x2(pv, res)
+                pvc = (calibrate_probs(vd["probs"], params_views.get(v) or params_ens) or {}).get("1X2") or pv
+                acc[2] += _brier_1x2(pvc, res)
 
         p_dix = (d.get("model_snap") or {}).get("1X2")
         if p_dix and all(k in p_dix for k in ("1", "X", "2")):
@@ -356,7 +430,7 @@ def decision_calibration(db):
         ou_d = (d.get("probs") or {}).get("OU2.5")
         ou_m = (d.get("market_snap") or {}).get("OU2.5")
         if ou_d and ou_m and "Over" in ou_d and "Over" in ou_m:
-            y_ov = 1.0 if (h + a) >= 3 else 0.0
+            y_ov = 1.0 if o["OU2.5"] else 0.0
             ou_n += 1
             ou_dec += (float(ou_d["Over"]) - y_ov) ** 2
             ou_mkt += (float(ou_m["Over"]) - y_ov) ** 2
@@ -364,26 +438,25 @@ def decision_calibration(db):
         gg_d = (d.get("probs") or {}).get("GGNG")
         gg_m = (d.get("market_snap") or {}).get("GGNG")
         if gg_d and gg_m and "GG" in gg_d and "GG" in gg_m:
-            y_gg = 1.0 if (h > 0 and a > 0) else 0.0
+            y_gg = 1.0 if o["GGNG"] else 0.0
             gg_n += 1
             gg_dec += (float(gg_d["GG"]) - y_gg) ** 2
             gg_mkt += (float(gg_m["GG"]) - y_gg) ** 2
 
+    calibration = {"ens": params_ens, "views": params_views}
     if not n:
-        return {
-            "evaluated_total": total_eval, "samples": 0,
-            "brier_decision": None, "brier_market": None, "brier_dixon": None, "brier_blend": None,
-            "logloss_decision": None, "logloss_market": None,
-            "ou25_brier_decision": None, "ou25_brier_market": None,
-            "btts_brier_decision": None, "btts_brier_market": None,
-            "beats_market_pct": None, "blend_weight": 0.32, "bins": [],
-            "note": (f"{total_eval} partite valutate finora: in attesa dei risultati finali per calcolare Brier Score e calibrazione."
-                     if total_eval else "In attesa delle prime valutazioni pre-match con gemini-decision-1."),
-        }
+        out = dict(empty, evaluated_total=total_eval, calibration=calibration,
+                   note=(f"{total_eval} partite valutate finora: in attesa dei risultati finali per calcolare Brier Score e calibrazione."
+                         if total_eval else "In attesa delle prime valutazioni pre-match con gemini-decision-1."))
+        _dec_cache.clear()
+        _dec_cache[ck] = out
+        return out
 
     avg_b_dec = b_dec / n
     avg_b_mkt = b_mkt / n
-    blend_w = 0.32 if n < 15 else round(max(0.15, min(0.48, 0.32 + (avg_b_mkt - avg_b_dec) * 2.5)), 3)
+    avg_b_cal = b_cal / n
+    # il peso di Davide nel blend col mercato segue la sua precisione DOPO la calibrazione
+    blend_w = 0.32 if n < 15 else round(max(0.15, min(0.48, 0.32 + (avg_b_mkt - avg_b_cal) * 2.5)), 3)
     bins_out = [
         {
             "label": b["label"],
@@ -393,20 +466,26 @@ def decision_calibration(db):
         }
         for b in bins_acc if b["n"] > 0
     ]
-    diff = avg_b_dec - avg_b_mkt
+    views_out = {v: {"n": a[0], "brier": round(a[1] / a[0], 4), "brier_calibrated": round(a[2] / a[0], 4)}
+                 for v, a in view_acc.items() if a[0]}
+    diff = avg_b_cal - avg_b_mkt
     status_txt = "migliore" if diff < -0.003 else ("in linea con" if abs(diff) <= 0.003 else "più alto del")
+    t1 = (params_ens.get("1X2") or {}).get("a")
     note = (f"Calibrazione su {n} partite refertate ({total_eval} valutate totali): "
-            f"Brier 1X2 {avg_b_dec:.3f} ({status_txt} mercato {avg_b_mkt:.3f}), "
-            f"peso blend adattivo {round(blend_w * 100)}%.")
-    return {
+            f"Brier 1X2 grezzo {avg_b_dec:.3f}, calibrato {avg_b_cal:.3f} ({status_txt} mercato {avg_b_mkt:.3f})"
+            + (f", temperatura 1X2 {t1:.2f}" if t1 else "")
+            + f", peso blend adattivo {round(blend_w * 100)}%.")
+    out = {
         "evaluated_total": total_eval,
         "samples": n,
         "brier_decision": round(avg_b_dec, 4),
         "brier_market": round(avg_b_mkt, 4),
         "brier_dixon": round(b_dix / dix_n, 4) if dix_n else None,
         "brier_blend": round(b_bl / n, 4),
+        "brier_calibrated": round(avg_b_cal, 4),
         "logloss_decision": round(ll_dec / n, 4),
         "logloss_market": round(ll_mkt / n, 4),
+        "logloss_calibrated": round(ll_cal / n, 4),
         "ou25_brier_decision": round(ou_dec / ou_n, 4) if ou_n else None,
         "ou25_brier_market": round(ou_mkt / ou_n, 4) if ou_n else None,
         "btts_brier_decision": round(gg_dec / gg_n, 4) if gg_n else None,
@@ -414,5 +493,11 @@ def decision_calibration(db):
         "beats_market_pct": round(100.0 * beats / n, 1),
         "blend_weight": blend_w,
         "bins": bins_out,
+        "views": views_out,
+        "calibration": calibration,
         "note": note,
     }
+    _dec_cache.clear()
+    _dec_cache[ck] = out
+    return out
+

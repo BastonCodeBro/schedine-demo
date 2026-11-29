@@ -1,15 +1,34 @@
 """Agente Decision Model: Google Gemini Decision 1 (Decisions API, 0 output tokens).
 
-Valuta le partite imminenti dei campionati principali in modo CIECO ALLE QUOTE
-(senza quote dei bookmaker, movimento quote o consigli di mercato) usando solo
-dati tecnici, forma, rendimento casa/trasferta, classifica, H2H, riposo,
-Dixon-Coles e fatti/assenze dalle notizie.
+Valuta TUTTE le partite con un Dossier (non solo i campionati principali) nelle prossime 72 ore, in modo
+CIECO ALLE QUOTE (niente quote dei bookmaker, movimento quote o consigli di mercato), con tre letture
+separate della stessa partita, perche' la Decisions API rende meglio quando riceve solo i dati che servono:
 
-Restituisce probabilita' calibrate native (1X2, Over 2.5, Over 1.5, BTTS) e
-punteggi di rischio/trappola/chiarezza, salvati nella tabella `decisions` per
-il portafoglio Davide ("il Calibratore") e per il benchmark Brier/Log-Loss.
+  full  = tutto il Dossier: statistiche, classifica, H2H, Dixon-Coles, meteo, assenze, formazioni, notizie
+  stats = solo i numeri (forma, gol, classifica, H2H, Dixon-Coles, riposo, meteo): niente notizie
+  news  = classifica essenziale + assenze, formazioni e notizie: niente statistiche
+
+La media pesata delle tre letture (ensemble) e' la lettura di Davide; le letture singole le usano gli agenti
+che giocano su un aspetto preciso (Ugo i numeri, Lorenza l'effetto delle notizie, Gianna l'unanimita'...).
+Ogni lettura risponde a 14 domande (1X2, Over 1.5/2.5/3.5, Goal/No Goal, gol di casa e ospite, gol nel primo
+tempo, vantaggio, ritmo, rischi, trappola, chiarezza): le domande in piu' costano solo il proprio testo,
+perche' l'input condiviso si conta una volta per richiesta.
+
+Le partite si rivalutano quando i dati cambiano: ogni 4 ore sotto le 14 ore dal fischio d'inizio, ogni 16
+ore piu' lontano, un "ultimo giro" nelle 3 ore prima della partita e subito quando escono le formazioni.
+
+Le probabilita' grezze restano nella tabella `decisions` (servono per la calibrazione); quelle corrette
+con la calibrazione imparata dai risultati (learning.decision_calibration) si applicano in memoria con
+calibrate_all(). Il modulo serve anche al social: classify_comment() legge i commenti delle persone
+(vogliono smettere? chiudono il discorso? fanno una domanda? quale agente e' il piu' adatto a rispondere?)
+al posto dei modelli che scrivono i testi, che hanno una quota molto piu' stretta.
+
+Limiti del piano gratuito (AI Studio): 200 richieste/minuto, 50.000 token/minuto, 10.000 richieste/giorno
+(azzerate a mezzanotte, ora del Pacifico).
 """
+import calendar
 import json
+import math
 import os
 import time
 import urllib.error
@@ -21,11 +40,30 @@ from .markets import consensus_probabilities, power_novig
 
 DECISIONS_URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
 DEFAULT_MODEL = "gemini-decision-1"
-EVERY = 90 * 60
 FRESH_NEAR_SECONDS = 4 * 3600
 FRESH_FAR_SECONDS = 16 * 3600
-MAX_MATCHES = 36
-TPM_SAFE_BUDGET = 38000
+NEAR_HOURS = 14
+LAST_CALL_HOURS = 3        # ultimo giro: si rivaluta nelle 3 ore prima del fischio d'inizio
+MAX_MATCHES = 60           # partite al massimo per giro (3 richieste ciascuna)
+RUN_BUDGET_S = 200         # secondi al massimo per giro, per non allungare il giro nel cloud
+DAILY_LIMIT = 10000        # richieste al giorno del piano gratuito
+DAILY_CAP = 7500           # tetto per le partite: il resto resta di scorta (social e imprevisti)
+SOCIAL_CAP = 9500          # tetto complessivo, oltre il quale anche il social si ferma
+TPM_SAFE_BUDGET = 45000    # token al minuto (limite 50.000)
+VIEWS = ("full", "stats", "news")
+VIEW_WEIGHTS = {"full": 0.5, "stats": 0.25, "news": 0.25}
+VIEW_LABEL = {"full": "completa", "stats": "solo numeri", "news": "solo notizie"}
+
+# mercati binari: chiave della probabilita' "si'" e del suo complemento
+BIN_MARKETS = {
+    "OU1.5": ("Over", "Under"), "OU2.5": ("Over", "Under"), "OU3.5": ("Over", "Under"),
+    "GGNG": ("GG", "NG"), "HOU0.5": ("Over", "Under"), "AOU0.5": ("Over", "Under"),
+    "HTOU0.5": ("Over", "Under"),
+}
+BIN_QUESTIONS = {  # domanda -> mercato
+    "over_15": "OU1.5", "over_25": "OU2.5", "over_35": "OU3.5", "btts": "GGNG",
+    "home_scores": "HOU0.5", "away_scores": "AOU0.5", "ht_goal": "HTOU0.5",
+}
 
 
 def decision_key(cfg=None):
@@ -34,6 +72,46 @@ def decision_key(cfg=None):
 
 def decision_model(cfg=None):
     return os.environ.get("DECISION_MODEL") or ((cfg or {}).get("decision_model") or DEFAULT_MODEL)
+
+
+# --- quota: richieste al giorno (ora del Pacifico) e token al minuto --------------------------------
+
+def _pt_day():
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo("America/Los_Angeles")).strftime("%Y-%m-%d")
+    except Exception:
+        return (datetime.utcnow() - timedelta(hours=8)).strftime("%Y-%m-%d")
+
+
+def calls_today(db):
+    d = db.get_meta("decision_calls") or {}
+    return int(d.get("n", 0)) if d.get("day") == _pt_day() else 0
+
+
+def _count_call(db):
+    day = _pt_day()
+    d = db.get_meta("decision_calls") or {}
+    n = int(d.get("n", 0)) if d.get("day") == day else 0
+    db.set_meta("decision_calls", {"day": day, "n": n + 1})
+
+
+_window = []  # (istante, token) delle richieste dell'ultimo minuto, condiviso da partite e social
+
+
+def _throttle(est_tokens):
+    """Aspetta quanto serve per restare sotto i token al minuto del piano gratuito."""
+    while True:
+        now = time.time()
+        _window[:] = [(t, n) for t, n in _window if now - t < 60]
+        used = sum(n for _, n in _window)
+        if used + est_tokens <= TPM_SAFE_BUDGET or not _window:
+            return
+        time.sleep(max(0.5, 60 - (now - _window[0][0]) + 0.2))
+
+
+def _est_tokens(input_text, questions):
+    return int((len(input_text) + len(json.dumps(questions, ensure_ascii=False))) / 3.2) + 20
 
 
 def _post_decision(key, body, timeout=45):
@@ -47,7 +125,7 @@ def _post_decision(key, body, timeout=45):
         return json.loads(r.read().decode("utf-8"))
 
 
-def gemini_decide(input_text, questions, db, cfg=None, label="decision", timeout=45):
+def gemini_decide(input_text, questions, db, cfg=None, label="decision", timeout=45, cap=SOCIAL_CAP):
     """Chiama POST /v1beta/decisions. Restituisce (resp_dict, None) oppure (None, error_msg)."""
     key = decision_key(cfg)
     if not key:
@@ -55,16 +133,24 @@ def gemini_decide(input_text, questions, db, cfg=None, label="decision", timeout
     blocked_until = float(db.get_meta("decision_blocked_until", 0) or 0)
     if time.time() < blocked_until:
         return None, "quota decision model temporaneamente in pausa"
+    if calls_today(db) >= cap:
+        return None, "quota giornaliera del decision model quasi esaurita"
 
     model = decision_model(cfg)
     body = {"model": model, "input": input_text, "questions": questions}
+    est = _est_tokens(input_text, questions)
     last_err = None
     retried_429 = False
     for attempt in range(3):
+        _throttle(est)
         try:
+            _count_call(db)
             resp = _post_decision(key, body, timeout=timeout)
+            used = int(((resp or {}).get("usage") or {}).get("total_input_tokens") or est)
+            _window.append((time.time(), used))
             return resp, None
         except urllib.error.HTTPError as e:
+            _window.append((time.time(), est))
             raw = e.read().decode("utf-8", "replace")
             code_str = ""
             msg = raw
@@ -79,14 +165,17 @@ def gemini_decide(input_text, questions, db, cfg=None, label="decision", timeout
             if e.code == 400:
                 return None, last_err
             if e.code == 429:
+                if "per day" in msg.lower() or "perday" in msg.lower():
+                    db.set_meta("decision_blocked_until", time.time() + 3 * 3600)
+                    return None, last_err
                 if not retried_429:
                     retried_429 = True
-                    time.sleep(5)
+                    time.sleep(8)
                     continue
-                db.set_meta("decision_blocked_until", time.time() + 3600)
+                db.set_meta("decision_blocked_until", time.time() + 1800)
                 return None, last_err
             if e.code in (500, 503) and attempt < 2:
-                time.sleep(10 * (attempt + 1))
+                time.sleep(5 * (attempt + 1))
                 continue
             return None, last_err
         except Exception as e:
@@ -99,14 +188,24 @@ def gemini_decide(input_text, questions, db, cfg=None, label="decision", timeout
     return None, last_err or "errore sconosciuto"
 
 
-def _fmt_team(side_label, team_name, st, rank, espn_form, injuries):
+# --- le tre letture della partita (sempre senza quote) ---------------------------------------------
+
+def _header(ev):
+    return [
+        f"MATCH: {ev['home']} vs {ev['away']}",
+        f"COMPETITION: {ev.get('league', '')} ({ev.get('country', '')})",
+        f"KICKOFF_UTC: {str(ev.get('kickoff') or '')[:16].replace('T', ' ')}",
+    ]
+
+
+def _fmt_team(side_label, team_name, st, rank, espn_form, injuries, stats=True):
     lines = [f"{side_label}: {team_name}"]
     if rank and rank.get("rank"):
         lines.append(
             f"  Standing: rank {rank.get('rank')}/{rank.get('total', '?')}, "
             f"pts {rank.get('pts', '?')}, GD {rank.get('gd', '?')}"
         )
-    if st and st.get("n"):
+    if stats and st and st.get("n"):
         lines.append(
             f"  Recent 5: form {st.get('form5', '?')}, ppg {st.get('ppg5', 0):.2f} "
             f"(last10 ppg {st.get('ppg10', 0):.2f}), goals_for/g {st.get('gf5', 0):.2f}, "
@@ -135,33 +234,21 @@ def _fmt_team(side_label, team_name, st, rank, espn_form, injuries):
             streaks.append(f"unbeaten_streak={st['unbeaten_streak']}")
         if streaks:
             lines.append("  Streaks: " + ", ".join(streaks))
-        if st.get("rest_days") is not None:
-            lines.append(
-                f"  Schedule: rest_days={st['rest_days']}, games_last_14d={st.get('games_14d', 0)}"
-            )
-    elif espn_form:
+    elif stats and espn_form:
         lines.append(f"  Recent ESPN form: {espn_form}")
+    if st and st.get("rest_days") is not None:
+        lines.append(f"  Schedule: rest_days={st['rest_days']}, games_last_14d={st.get('games_14d', 0)}")
     if injuries:
         lines.append("  Absences/Injuries: " + ", ".join(str(x) for x in injuries[:5]))
     return "\n".join(lines)
 
 
-def _build_blind_input(ev, dos, intel_item):
-    """Costruisce il contesto tecnico per gemini-decision-1 ESCLUDENDO tassativamente quote e mercato."""
-    dos = dos or {}
-    it = intel_item or {}
+def _signals(dos, stats=True):
+    """Confronti pre-calcolati in codice (best practice Decisions API)."""
     hs = dos.get("home_stats") or {}
     aws = dos.get("away_stats") or {}
     rh = dos.get("rank_home") or {}
     ra = dos.get("rank_away") or {}
-
-    lines = [
-        f"MATCH: {ev['home']} vs {ev['away']}",
-        f"COMPETITION: {ev.get('league', '')} ({ev.get('country', '')})",
-        f"KICKOFF_UTC: {str(ev.get('kickoff') or '')[:16].replace('T', ' ')}",
-    ]
-
-    # Confronti pre-calcolati in codice (best practice Decisions API)
     diffs = []
     if rh.get("rank") and ra.get("rank"):
         try:
@@ -173,7 +260,7 @@ def _build_blind_input(ev, dos, intel_item):
             diffs.append(f"points_diff_home_minus_away={int(rh['pts']) - int(ra['pts'])}")
         except (TypeError, ValueError):
             pass
-    if hs.get("n") and aws.get("n"):
+    if stats and hs.get("n") and aws.get("n"):
         diffs.append(f"ppg5_diff_home_minus_away={hs.get('ppg5', 0) - aws.get('ppg5', 0):+.2f}")
         avg_g5 = 0.5 * (hs.get("gf5", 0) + hs.get("ga5", 0) + aws.get("gf5", 0) + aws.get("ga5", 0))
         diffs.append(f"combined_recent_goals_per_match={avg_g5:.2f}")
@@ -191,108 +278,172 @@ def _build_blind_input(ev, dos, intel_item):
             diffs.append(f"fatigue_disadvantage=AWAY (away {ar}d vs home {hr}d)")
         else:
             diffs.append(f"rest_balance=home_{hr}d_vs_away_{ar}d")
-    if diffs:
-        lines.append("PRECOMPUTED_SIGNALS: " + " | ".join(diffs))
+    return ("PRECOMPUTED_SIGNALS: " + " | ".join(diffs)) if diffs else None
 
-    inj_h = it.get("assenze_casa") or dos.get("injuries_home") or []
-    inj_a = it.get("assenze_ospite") or dos.get("injuries_away") or []
-    lines.append(_fmt_team("HOME", ev["home"], hs, rh, dos.get("espn_form_home"), inj_h))
-    lines.append(_fmt_team("AWAY", ev["away"], aws, ra, dos.get("espn_form_away"), inj_a))
 
-    if dos.get("h2h"):
-        h2 = dos["h2h"]
-        rec = ", ".join(h2.get("recent") or []) or h2.get("summary", "")
-        lines.append(
-            f"H2H: games={h2.get('n', 0)}, home_w={h2.get('home_w', 0)}, draws={h2.get('draws', 0)}, "
-            f"away_w={h2.get('away_w', 0)}, avg_goals={h2.get('avg_goals', '?')}, recent=[{rec}]"
-        )
+def _h2h(dos):
+    if not dos.get("h2h"):
+        return None
+    h2 = dos["h2h"]
+    rec = ", ".join(h2.get("recent") or []) or h2.get("summary", "")
+    return (f"H2H: games={h2.get('n', 0)}, home_w={h2.get('home_w', 0)}, draws={h2.get('draws', 0)}, "
+            f"away_w={h2.get('away_w', 0)}, avg_goals={h2.get('avg_goals', '?')}, recent=[{rec}]")
 
-    if dos.get("model_lh") is not None and dos.get("model_la") is not None:
-        mp = dos.get("model_probs") or {}
-        m1 = mp.get("1X2") or {}
-        mo = mp.get("OU2.5") or {}
-        mg = mp.get("GGNG") or {}
-        lines.append(
-            f"STATISTICAL_DIXON_COLES_PRIOR: expected_goals={dos['model_lh']:.2f}-{dos['model_la']:.2f}, "
+
+def _dixon(dos):
+    if dos.get("model_lh") is None or dos.get("model_la") is None:
+        return None
+    mp = dos.get("model_probs") or {}
+    m1 = mp.get("1X2") or {}
+    mo = mp.get("OU2.5") or {}
+    mg = mp.get("GGNG") or {}
+    return (f"STATISTICAL_DIXON_COLES_PRIOR: expected_goals={dos['model_lh']:.2f}-{dos['model_la']:.2f}, "
             f"1X2=({round(m1.get('1', 0)*100)}%/{round(m1.get('X', 0)*100)}%/{round(m1.get('2', 0)*100)}%), "
-            f"Over2.5={round(mo.get('Over', 0)*100)}%, BTTS_Yes={round(mg.get('GG', 0)*100)}%"
-        )
+            f"Over2.5={round(mo.get('Over', 0)*100)}%, BTTS_Yes={round(mg.get('GG', 0)*100)}%")
 
-    if dos.get("flags"):
-        lines.append("AUTOMATIC_FLAGS: " + ", ".join(dos["flags"]))
 
-    if dos.get("weather"):
-        w = dos["weather"]
-        lines.append(
-            f"WEATHER: {w.get('label', '')}, temp={w.get('temp_c', '?')}C, "
-            f"rain={w.get('rain_mm', 0)}mm, wind={w.get('wind_kmh', 0)}km/h, adverse={bool(w.get('adverse'))}"
-        )
+def _weather(dos):
+    if not dos.get("weather"):
+        return None
+    w = dos["weather"]
+    return (f"WEATHER: {w.get('label', '')}, temp={w.get('temp_c', '?')}C, "
+            f"rain={w.get('rain_mm', 0)}mm, wind={w.get('wind_kmh', 0)}km/h, adverse={bool(w.get('adverse'))}")
 
-    if dos.get("lineups"):
-        fm = dos["lineups"]
+
+def _lineups(dos):
+    fm = dos.get("lineups")
+    out = []
+    if isinstance(fm, dict):
         for side, lbl in (("home", "HOME_LINEUP"), ("away", "AWAY_LINEUP")):
-            if isinstance(fm, dict) and fm.get(side):
+            if fm.get(side):
                 xi = fm[side].get("xi") or []
                 if xi:
-                    lines.append(f"{lbl} ({fm[side].get('formation', '')}): " + ", ".join(xi[:11]))
+                    out.append(f"{lbl} ({fm[side].get('formation', '')}): " + ", ".join(xi[:11]))
+    return out
 
-    if dos.get("af_advice"):
-        lines.append(f"STAT_NOTE: {dos['af_advice']}")
 
-    if it:
-        news_bits = []
-        if it.get("sintesi"):
-            news_bits.append(f"Summary: {it['sintesi']}")
-        if it.get("notizie_chiave"):
-            news_bits.append("Key facts: " + "; ".join(str(x) for x in it["notizie_chiave"][:4]))
-        if it.get("sconsigliato_su"):
-            news_bits.append("Red flags on outcomes: " + ", ".join(str(x) for x in it["sconsigliato_su"]))
-        if it.get("fiducia") is not None:
-            news_bits.append(f"News reliability: {round(float(it['fiducia']) * 100)}%")
-        if news_bits:
-            lines.append("TEAM_NEWS_CONTEXT:\n  " + "\n  ".join(news_bits))
+def has_lineups(dos):
+    return len(_lineups(dos or {})) == 2
 
-    return "\n".join(lines)
+
+def _news(it):
+    if not it:
+        return None
+    bits = []
+    if it.get("sintesi"):
+        bits.append(f"Summary: {it['sintesi']}")
+    if it.get("notizie_chiave"):
+        bits.append("Key facts: " + "; ".join(str(x) for x in it["notizie_chiave"][:4]))
+    if it.get("sconsigliato_su"):
+        bits.append("Red flags on outcomes: " + ", ".join(str(x) for x in it["sconsigliato_su"]))
+    if it.get("fiducia") is not None:
+        try:
+            bits.append(f"News reliability: {round(float(it['fiducia']) * 100)}%")
+        except (TypeError, ValueError):
+            pass
+    return ("TEAM_NEWS_CONTEXT:\n  " + "\n  ".join(bits)) if bits else None
+
+
+def _injuries(dos, it):
+    it = it or {}
+    return (it.get("assenze_casa") or dos.get("injuries_home") or [],
+            it.get("assenze_ospite") or dos.get("injuries_away") or [])
+
+
+def _build_blind_input(ev, dos, intel_item):
+    """Lettura completa: tutto il Dossier, ESCLUDENDO tassativamente quote e mercato."""
+    dos = dos or {}
+    inj_h, inj_a = _injuries(dos, intel_item)
+    parts = _header(ev) + [
+        _signals(dos),
+        _fmt_team("HOME", ev["home"], dos.get("home_stats") or {}, dos.get("rank_home") or {}, dos.get("espn_form_home"), inj_h),
+        _fmt_team("AWAY", ev["away"], dos.get("away_stats") or {}, dos.get("rank_away") or {}, dos.get("espn_form_away"), inj_a),
+        _h2h(dos), _dixon(dos),
+        ("AUTOMATIC_FLAGS: " + ", ".join(dos["flags"])) if dos.get("flags") else None,
+        _weather(dos), *_lineups(dos),
+        f"STAT_NOTE: {dos['af_advice']}" if dos.get("af_advice") else None,
+        _news(intel_item),
+    ]
+    return "\n".join(p for p in parts if p)
+
+
+def _build_stats_input(ev, dos):
+    """Solo numeri: forma, gol, classifica, H2H, Dixon-Coles, riposo, meteo. Niente notizie ne' assenze."""
+    dos = dos or {}
+    parts = _header(ev) + [
+        _signals(dos),
+        _fmt_team("HOME", ev["home"], dos.get("home_stats") or {}, dos.get("rank_home") or {}, dos.get("espn_form_home"), None),
+        _fmt_team("AWAY", ev["away"], dos.get("away_stats") or {}, dos.get("rank_away") or {}, dos.get("espn_form_away"), None),
+        _h2h(dos), _dixon(dos), _weather(dos),
+        f"STAT_NOTE: {dos['af_advice']}" if dos.get("af_advice") else None,
+    ]
+    return "\n".join(p for p in parts if p)
+
+
+def _build_news_input(ev, dos, intel_item):
+    """Solo notizie: classifica essenziale + assenze, formazioni, notizie. None se non c'e' nessuna notizia."""
+    dos = dos or {}
+    inj_h, inj_a = _injuries(dos, intel_item)
+    news = _news(intel_item)
+    lineups = _lineups(dos)
+    if not (news or lineups or inj_h or inj_a):
+        return None
+    parts = _header(ev) + [
+        _signals(dos, stats=False),
+        _fmt_team("HOME", ev["home"], dos.get("home_stats") or {}, dos.get("rank_home") or {}, None, inj_h, stats=False),
+        _fmt_team("AWAY", ev["away"], dos.get("away_stats") or {}, dos.get("rank_away") or {}, None, inj_a, stats=False),
+        ("AUTOMATIC_FLAGS: " + ", ".join(dos["flags"])) if dos.get("flags") else None,
+        *lineups, news,
+    ]
+    return "\n".join(p for p in parts if p)
+
+
+def _build_view(view, ev, dos, it):
+    if view == "full":
+        return _build_blind_input(ev, dos, it)
+    if view == "stats":
+        return _build_stats_input(ev, dos)
+    return _build_news_input(ev, dos, it)
+
+
+def _noul(text, yes, no):
+    return {"type": "noul", "instructions": text, "criteria": {"true_description": yes, "false_description": no}}
 
 
 def _build_questions(home, away):
+    risk = [
+        "No significant risk: healthy, rested, and stable form.",
+        "Minor manageable concerns or slight dip.",
+        "Notable issues: poor recent form, fatigue, or important absences.",
+        "Severe crisis or heavy squad depletion.",
+    ]
     return {
         "result_1x2": {
             "type": "choice",
-            "instructions": f"Based only on the team strength, form, venue splits, injuries, rest, H2H, and news provided, what is the 90-minute match result between {home} (home) and {away} (away)?",
+            "instructions": f"Based only on the information provided, what is the 90-minute match result between {home} (home) and {away} (away)?",
             "criteria": {
                 "away_win": f"{away} wins in 90 minutes.",
                 "draw": "The match ends in a draw after 90 minutes.",
                 "home_win": f"{home} wins in 90 minutes.",
             },
         },
-        "over_25": {
-            "type": "noul",
-            "instructions": f"Will {home} vs {away} have 3 or more total goals in 90 minutes (Over 2.5 goals)?",
-            "criteria": {
-                "true_description": "Total goals in 90 minutes is 3 or more (Over 2.5).",
-                "false_description": "Total goals in 90 minutes is 2 or fewer (Under 2.5).",
-            },
-        },
-        "over_15": {
-            "type": "noul",
-            "instructions": f"Will {home} vs {away} have 2 or more total goals in 90 minutes (Over 1.5 goals)?",
-            "criteria": {
-                "true_description": "Total goals in 90 minutes is 2 or more (Over 1.5).",
-                "false_description": "Total goals in 90 minutes is 0 or 1 (Under 1.5).",
-            },
-        },
-        "btts": {
-            "type": "noul",
-            "instructions": f"Will both {home} and {away} score at least one goal in 90 minutes (Both Teams To Score - Yes)?",
-            "criteria": {
-                "true_description": "Both teams score at least one goal in 90 minutes (BTTS Yes).",
-                "false_description": "At least one team fails to score in 90 minutes (BTTS No).",
-            },
-        },
+        "over_15": _noul(f"Will {home} vs {away} have 2 or more total goals in 90 minutes (Over 1.5 goals)?",
+                         "Total goals in 90 minutes is 2 or more (Over 1.5).", "Total goals in 90 minutes is 0 or 1 (Under 1.5)."),
+        "over_25": _noul(f"Will {home} vs {away} have 3 or more total goals in 90 minutes (Over 2.5 goals)?",
+                         "Total goals in 90 minutes is 3 or more (Over 2.5).", "Total goals in 90 minutes is 2 or fewer (Under 2.5)."),
+        "over_35": _noul(f"Will {home} vs {away} have 4 or more total goals in 90 minutes (Over 3.5 goals)?",
+                         "Total goals in 90 minutes is 4 or more (Over 3.5).", "Total goals in 90 minutes is 3 or fewer (Under 3.5)."),
+        "btts": _noul(f"Will both {home} and {away} score at least one goal in 90 minutes (Both Teams To Score - Yes)?",
+                      "Both teams score at least one goal in 90 minutes (BTTS Yes).", "At least one team fails to score in 90 minutes (BTTS No)."),
+        "home_scores": _noul(f"Will {home} (home) score at least one goal in 90 minutes?",
+                             f"{home} scores 1 or more goals.", f"{home} fails to score."),
+        "away_scores": _noul(f"Will {away} (away) score at least one goal in 90 minutes?",
+                             f"{away} scores 1 or more goals.", f"{away} fails to score."),
+        "ht_goal": _noul(f"Will at least one goal be scored in the first half of {home} vs {away}?",
+                         "At least one goal before half-time.", "The first half ends 0-0."),
         "home_edge": {
             "type": "score",
-            "instructions": f"Rate the overall footballing edge between {home} (home) and {away} (away) based on form, venue split, standing, H2H, and team news.",
+            "instructions": f"Rate the overall footballing edge between {home} (home) and {away} (away) based on the information provided.",
             "criteria": [
                 f"Clear advantage for {away} (away).",
                 f"Slight edge for {away} (away).",
@@ -314,42 +465,151 @@ def _build_questions(home, away):
         "home_risk": {
             "type": "score",
             "instructions": f"How severe are negative risk factors for {home} (form crisis, losing streak, key absences, fatigue, or red flags)?",
-            "criteria": [
-                "No significant risk: healthy, rested, and stable form.",
-                "Minor manageable concerns or slight dip.",
-                "Notable issues: poor recent form, fatigue, or important absences.",
-                "Severe crisis or heavy squad depletion.",
-            ],
+            "criteria": risk,
         },
         "away_risk": {
             "type": "score",
             "instructions": f"How severe are negative risk factors for {away} (form crisis, losing streak, key absences, fatigue, or red flags)?",
-            "criteria": [
-                "No significant risk: healthy, rested, and stable form.",
-                "Minor manageable concerns or slight dip.",
-                "Notable issues: poor recent form, fatigue, or important absences.",
-                "Severe crisis or heavy squad depletion.",
-            ],
+            "criteria": risk,
         },
-        "trap_match": {
-            "type": "noul",
-            "instructions": f"Is {home} vs {away} a high-variance trap match where signals conflict strongly or lineups/motivation create high unpredictability?",
-            "criteria": {
-                "true_description": "High-variance trap match with contradictory signals, heavy rotation uncertainty, or coin-flip unpredictability.",
-                "false_description": "Clear, readable matchup where form, venue, and team news align coherently.",
-            },
-        },
+        "trap_match": _noul(
+            f"Is {home} vs {away} a high-variance trap match where signals conflict strongly or lineups/motivation create high unpredictability?",
+            "High-variance trap match with contradictory signals, heavy rotation uncertainty, or coin-flip unpredictability.",
+            "Clear, readable matchup where the available signals align coherently."),
         "data_clarity": {
             "type": "score",
             "instructions": f"How complete and convergent are the pre-match signals provided for {home} vs {away}?",
             "criteria": [
                 "Sparse or missing evidence.",
                 "Mixed or weak directional evidence.",
-                "Solid, coherent evidence across form and metrics.",
-                "Strong, clear convergence across form, splits, model, and news.",
+                "Solid, coherent evidence.",
+                "Strong, clear convergence across all the signals provided.",
             ],
         },
     }
+
+
+# --- probabilita': lettura singola, ensemble, calibrazione ----------------------------------------
+
+def _clip(p, lo=0.01, hi=0.99):
+    return min(hi, max(lo, float(p)))
+
+
+def _derive(p1, px, p2, binaries):
+    """Probabilita' di tutti i mercati coperti a partire da 1X2 e dalle probabilita' 'si'' dei binari."""
+    tot = p1 + px + p2
+    if tot <= 0:
+        return None
+    p1, px, p2 = p1 / tot, px / tot, p2 / tot
+    dnb = p1 + p2
+    probs = {
+        "1X2": {"1": round(p1, 4), "X": round(px, 4), "2": round(p2, 4)},
+        "DC": {"1X": round(min(0.99, p1 + px), 4), "X2": round(min(0.99, px + p2), 4), "12": round(min(0.99, p1 + p2), 4)},
+        "DNB": {"1": round(p1 / dnb if dnb > 0 else 0.5, 4), "2": round(p2 / dnb if dnb > 0 else 0.5, 4)},
+    }
+    for mkt, p in binaries.items():
+        yes, no = BIN_MARKETS[mkt]
+        p = _clip(p)
+        probs[mkt] = {yes: round(p, 4), no: round(1.0 - p, 4)}
+    return probs
+
+
+def _parse_answers(resp):
+    """Una lettura: probabilita', fiducia e controlli dalle risposte della Decisions API."""
+    ans = (resp or {}).get("answers") or {}
+    r1 = ans.get("result_1x2") or {}
+    pr = r1.get("probabilities") or {}
+    p1 = float(pr.get("home_win") or 0.0)
+    px = float(pr.get("draw") or 0.0)
+    p2 = float(pr.get("away_win") or 0.0)
+    defaults = {"OU1.5": 0.72, "OU2.5": 0.5, "OU3.5": 0.28, "GGNG": 0.5, "HOU0.5": 0.75, "AOU0.5": 0.66, "HTOU0.5": 0.70}
+    binaries, conf = {}, {}
+    for q, mkt in BIN_QUESTIONS.items():
+        a = ans.get(q)
+        if not a:
+            continue
+        p = _clip(a.get("noul") if a.get("noul") is not None else defaults[mkt])
+        binaries[mkt] = p
+        conf[mkt] = round(float(a.get("confidence") or max(p, 1.0 - p)), 4)
+    probs = _derive(p1, px, p2, binaries)
+    if not probs:
+        return None
+    conf["1X2"] = round(float(r1.get("confidence") or max(probs["1X2"].values())), 4)
+    checks = {
+        "home_edge": round(float((ans.get("home_edge") or {}).get("score") or 2.0), 3),
+        "goal_tempo": round(float((ans.get("goal_tempo") or {}).get("score") or 1.5), 3),
+        "home_risk": round(float((ans.get("home_risk") or {}).get("score") or 1.0), 3),
+        "away_risk": round(float((ans.get("away_risk") or {}).get("score") or 1.0), 3),
+        "trap_prob": round(float((ans.get("trap_match") or {}).get("noul") or 0.5), 3),
+        "data_clarity": round(float((ans.get("data_clarity") or {}).get("score") or 1.5), 3),
+    }
+    tokens = int(((resp or {}).get("usage") or {}).get("total_input_tokens") or 0)
+    return {"probs": probs, "conf": conf, "checks": checks, "tokens": tokens}
+
+
+def _ensemble(views):
+    """Media pesata delle letture disponibili (1X2 rinormalizzato, binari mediati)."""
+    ws = {v: VIEW_WEIGHTS[v] for v in views}
+    tot = sum(ws.values())
+    one = {k: sum(ws[v] * views[v]["probs"]["1X2"][k] for v in views) / tot for k in ("1", "X", "2")}
+    binaries = {}
+    for mkt, (yes, _no) in BIN_MARKETS.items():
+        have = [v for v in views if mkt in views[v]["probs"]]
+        if have:
+            w = sum(ws[v] for v in have)
+            binaries[mkt] = sum(ws[v] * views[v]["probs"][mkt][yes] for v in have) / w
+    return _derive(one["1"], one["X"], one["2"], binaries)
+
+
+def _t_multi(p, a):
+    q = {k: max(1e-4, float(v)) ** a for k, v in p.items()}
+    s = sum(q.values())
+    return {k: v / s for k, v in q.items()}
+
+
+def _t_bin(p, a, b):
+    p = _clip(p)
+    x = math.log(p / (1.0 - p))
+    return 1.0 / (1.0 + math.exp(-(a * x + b)))
+
+
+def calibrate_probs(probs, params):
+    """Applica la calibrazione imparata dai risultati: temperatura sull'1X2, logistica sui binari."""
+    if not probs or not params:
+        return probs
+    one = probs.get("1X2")
+    if one and all(k in one for k in ("1", "X", "2")):
+        if params.get("1X2"):
+            one = _t_multi(one, params["1X2"]["a"])
+        p1, px, p2 = float(one["1"]), float(one["X"]), float(one["2"])
+    else:
+        return probs
+    binaries = {}
+    for mkt, (yes, _no) in BIN_MARKETS.items():
+        if mkt in probs and yes in probs[mkt]:
+            p = float(probs[mkt][yes])
+            prm = params.get(mkt)
+            binaries[mkt] = _t_bin(p, prm["a"], prm["b"]) if prm else p
+    return _derive(p1, px, p2, binaries) or probs
+
+
+def apply_calibration(rec, cal):
+    params = ((cal or {}).get("calibration") or {})
+    ens = params.get("ens") or {}
+    vparams = params.get("views") or {}
+    if not ens and not vparams:
+        return rec
+    out = dict(rec)
+    out["probs_raw"] = rec.get("probs")
+    out["probs"] = calibrate_probs(rec.get("probs") or {}, ens)
+    if rec.get("views"):
+        out["views"] = {v: dict(vd, probs=calibrate_probs(vd.get("probs") or {}, vparams.get(v) or ens))
+                        for v, vd in rec["views"].items()}
+    return out
+
+
+def calibrate_all(decisions, cal):
+    return {eid: apply_calibration(rec, cal) for eid, rec in (decisions or {}).items()}
 
 
 def _market_snap(ev):
@@ -357,7 +617,7 @@ def _market_snap(ev):
     odds = ev.get("odds") or {}
     fair = consensus_probabilities(odds)
     snap = {}
-    for mkt in ("1X2", "OU2.5", "OU1.5", "GGNG"):
+    for mkt in ("1X2", "OU2.5", "OU1.5", "OU3.5", "GGNG"):
         sels = odds.get(mkt) or {}
         if not sels:
             continue
@@ -378,193 +638,258 @@ def _market_snap(ev):
     return snap
 
 
-def _parse_decision(ev, resp, dos):
-    ans = (resp or {}).get("answers") or {}
-    r1 = ans.get("result_1x2") or {}
-    pr = r1.get("probabilities") or {}
-    p1 = float(pr.get("home_win") or 0.0)
-    px = float(pr.get("draw") or 0.0)
-    p2 = float(pr.get("away_win") or 0.0)
-    tot = p1 + px + p2
-    if tot <= 0:
+def _kick_ts(ev):
+    try:
+        return calendar.timegm(datetime.strptime(ev["kickoff"][:16], "%Y-%m-%dT%H:%M").timetuple())
+    except Exception:
         return None
-    p1, px, p2 = p1 / tot, px / tot, p2 / tot
 
-    o25 = ans.get("over_25") or {}
-    o15 = ans.get("over_15") or {}
-    btts = ans.get("btts") or {}
-    p_o25 = min(0.99, max(0.01, float(o25.get("noul") or 0.5)))
-    p_o15 = min(0.99, max(0.01, float(o15.get("noul") or 0.72)))
-    p_gg = min(0.99, max(0.01, float(btts.get("noul") or 0.5)))
 
-    dnb_den = p1 + p2
-    probs = {
-        "1X2": {"1": round(p1, 4), "X": round(px, 4), "2": round(p2, 4)},
-        "DC": {
-            "1X": round(min(0.99, p1 + px), 4),
-            "X2": round(min(0.99, px + p2), 4),
-            "12": round(min(0.99, p1 + p2), 4),
-        },
-        "DNB": {
-            "1": round(p1 / dnb_den if dnb_den > 0 else 0.5, 4),
-            "2": round(p2 / dnb_den if dnb_den > 0 else 0.5, 4),
-        },
-        "OU2.5": {"Over": round(p_o25, 4), "Under": round(1.0 - p_o25, 4)},
-        "OU1.5": {"Over": round(p_o15, 4), "Under": round(1.0 - p_o15, 4)},
-        "GGNG": {"GG": round(p_gg, 4), "NG": round(1.0 - p_gg, 4)},
-    }
-    conf = {
-        "1X2": round(float(r1.get("confidence") or max(p1, px, p2)), 4),
-        "OU2.5": round(float(o25.get("confidence") or max(p_o25, 1.0 - p_o25)), 4),
-        "OU1.5": round(float(o15.get("confidence") or max(p_o15, 1.0 - p_o15)), 4),
-        "GGNG": round(float(btts.get("confidence") or max(p_gg, 1.0 - p_gg)), 4),
-    }
-    checks = {
-        "home_edge": round(float((ans.get("home_edge") or {}).get("score") or 2.0), 3),
-        "goal_tempo": round(float((ans.get("goal_tempo") or {}).get("score") or 1.5), 3),
-        "home_risk": round(float((ans.get("home_risk") or {}).get("score") or 1.0), 3),
-        "away_risk": round(float((ans.get("away_risk") or {}).get("score") or 1.0), 3),
-        "trap_prob": round(float((ans.get("trap_match") or {}).get("noul") or 0.5), 3),
-        "data_clarity": round(float((ans.get("data_clarity") or {}).get("score") or 1.5), 3),
-    }
-    tokens = int(((resp or {}).get("usage") or {}).get("total_input_tokens") or 0)
+def _record(ev, dos, views, model):
+    probs = _ensemble(views)
+    main = views.get("full") or views.get("stats") or next(iter(views.values()))
+    one = probs["1X2"]
+    top = max(one, key=one.get)
+    ko = _kick_ts(ev)
     dos = dos or {}
     return {
-        "model": decision_model(),
-        "tokens": tokens,
-        "top_1x2": {"home_win": "1", "draw": "X", "away_win": "2"}.get(r1.get("choice"), "1"),
+        "model": model,
+        "tokens": sum(v.get("tokens", 0) for v in views.values()),
+        "top_1x2": top,
         "probs": probs,
-        "conf": conf,
-        "checks": checks,
+        "conf": main["conf"],
+        "checks": main["checks"],
+        "views": {v: {"probs": d["probs"], "conf": d["conf"], "checks": d["checks"]} for v, d in views.items()},
+        "has_lineups": has_lineups(dos),
+        "eval_h": round((ko - time.time()) / 3600, 2) if ko else None,
         "market_snap": _market_snap(ev),
         "model_snap": dos.get("model_probs") or {},
-    }, tokens
+    }
 
 
 def load(db):
     rows = db.q(
-        """SELECT d.event_id, d.data FROM decisions d
+        """SELECT d.event_id, d.at, d.data FROM decisions d
            JOIN events e ON e.id=d.event_id WHERE e.status='open'"""
     )
     out = {}
     for r in rows:
         try:
-            out[r["event_id"]] = json.loads(r["data"] or "{}")
+            rec = json.loads(r["data"] or "{}")
+            rec["at"] = r["at"]
+            out[r["event_id"]] = rec
         except Exception:
             pass
     return out
 
 
-def _needs_core_refresh(db, events):
-    now = datetime.utcnow()
-    lo = (now + timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M")
-    mid = (now + timedelta(hours=14)).strftime("%Y-%m-%dT%H:%M")
-    hi = (now + timedelta(hours=48)).strftime("%Y-%m-%dT%H:%M")
-    have_near = {r["event_id"] for r in db.q("SELECT event_id FROM decisions WHERE at > ?", (time.time() - 6 * 3600,))}
-    have_far = {r["event_id"] for r in db.q("SELECT event_id FROM decisions WHERE at > ?", (time.time() - FRESH_FAR_SECONDS,))}
+# --- quali partite valutare in questo giro ---------------------------------------------------------
+
+REASON_RANK = {"formazioni": 5, "ultimo giro": 4, "nuova": 3, "tre letture": 2, "aggiornamento": 1}
+
+
+def _pool(db, events, dossiers, intel_map, prio):
+    have = {}
+    for r in db.q("""SELECT d.event_id, d.at, d.data FROM decisions d
+                     JOIN events e ON e.id=d.event_id WHERE e.status='open'"""):
+        try:
+            d = json.loads(r["data"] or "{}")
+        except Exception:
+            d = {}
+        have[r["event_id"]] = (float(r["at"] or 0), bool(d.get("has_lineups")), bool(d.get("views")))
+    now = time.time()
+    pool = []
     for ev in events:
-        if ev.get("league_key") not in CORE_LEAGUES:
+        eid = ev["id"]
+        dos = dossiers.get(eid)
+        if dos is None:
             continue
-        k = (ev.get("kickoff") or "")[:16]
-        if not (lo < k < hi):
+        ko = _kick_ts(ev)
+        if not ko or not (now + 20 * 60 < ko < now + 72 * 3600):
             continue
-        if k < mid and ev["id"] not in have_near:
-            return True
-        if k >= mid and ev["id"] not in have_far:
-            return True
-    return False
+        hrs = (ko - now) / 3600
+        prev = have.get(eid)
+        if not prev:
+            reason = "nuova"
+        else:
+            at, lineups_done, has_views = prev
+            age = now - at
+            if has_lineups(dos) and not lineups_done:
+                reason = "formazioni"
+            elif hrs <= LAST_CALL_HOURS and (ko - at) / 3600 > LAST_CALL_HOURS + 0.25:
+                reason = "ultimo giro"
+            elif age > (FRESH_NEAR_SECONDS if hrs < NEAR_HOURS else FRESH_FAR_SECONDS):
+                reason = "aggiornamento"
+            elif not has_views and hrs < 48:
+                reason = "tre letture"
+            else:
+                continue
+        core = ev.get("league_key") in CORE_LEAGUES
+        pool.append(((REASON_RANK[reason], core, eid in prio, eid in intel_map, -ko), ev, reason))
+    pool.sort(key=lambda x: x[0], reverse=True)
+    return [(ev, reason) for _, ev, reason in pool]
 
 
 def update(db, events, cfg=None, priority_ids=None, dossiers=None, intel_map=None):
-    """Valuta con gemini-decision-1 le partite Core League fino a 72h (cieco alle quote)."""
+    """Valuta con gemini-decision-1 tutte le partite con un Dossier fino a 72h (cieco alle quote, tre letture)."""
     if not decision_key(cfg):
         db.set_meta("decision_status", "Chiave GEMINI_API_KEY mancante: Davide è in pausa.")
         return load(db)
-
-    force = (
-        os.environ.get("DECISION_FORCE", "").lower() == "true"
-        or os.environ.get("AI_FORCE", "").lower() == "true"
-    )
-    next_at = float(db.get_meta("decision_next_call", 0) or 0)
-    need_core = _needs_core_refresh(db, events)
-    if time.time() < next_at and not force and not need_core:
+    if time.time() < float(db.get_meta("decision_blocked_until", 0) or 0):
         return load(db)
 
     dossiers = dossiers or {}
     intel_map = intel_map or {}
-    prio = set(priority_ids or ())
-    fresh_near = {r["event_id"] for r in db.q("SELECT event_id FROM decisions WHERE at > ?", (time.time() - FRESH_NEAR_SECONDS,))}
-    fresh_far = {r["event_id"] for r in db.q("SELECT event_id FROM decisions WHERE at > ?", (time.time() - FRESH_FAR_SECONDS,))}
-    now = datetime.utcnow()
-    pool = []
-    for ev in events:
-        if ev.get("league_key") not in CORE_LEAGUES:
-            continue
-        eid = ev["id"]
-        if eid not in dossiers:
-            continue
-        try:
-            k = datetime.strptime(ev["kickoff"][:16], "%Y-%m-%dT%H:%M")
-        except Exception:
-            continue
-        if not (now + timedelta(minutes=20) < k < now + timedelta(hours=72)):
-            continue
-        is_near = k < now + timedelta(hours=14)
-        if eid in (fresh_near if is_near else fresh_far):
-            continue
-        pool.append((eid in prio, eid in intel_map, k < now + timedelta(hours=24), -k.timestamp(), ev))
-
-    pool.sort(key=lambda x: x[:4], reverse=True)
-    chosen = [p[4] for p in pool[:MAX_MATCHES]]
-    if not chosen:
-        db.set_meta("decision_next_call", time.time() + EVERY)
+    pool = _pool(db, events, dossiers, intel_map, set(priority_ids or ()))
+    if not pool:
         return load(db)
 
     model = decision_model(cfg)
-    saved, tot_tokens, errors = 0, 0, []
-    window_start, window_tokens = time.time(), 0
-
-    for ev in chosen:
+    t0 = time.time()
+    saved, n_calls, tot_tokens, errors, reasons = 0, 0, 0, [], {}
+    stop = False
+    for ev, reason in pool[:MAX_MATCHES]:
+        if stop or time.time() - t0 > RUN_BUDGET_S or calls_today(db) + 3 > DAILY_CAP:
+            break
         eid = ev["id"]
         dos = dossiers.get(eid)
         it = intel_map.get(eid)
-        input_text = _build_blind_input(ev, dos, it)
         questions = _build_questions(ev["home"], ev["away"])
-
-        if window_tokens >= TPM_SAFE_BUDGET:
-            elapsed = time.time() - window_start
-            if elapsed < 60:
-                time.sleep(60 - elapsed + 1)
-            window_start, window_tokens = time.time(), 0
-
-        resp, err = gemini_decide(input_text, questions, db, cfg=cfg, label="decision")
-        if err:
-            errors.append(err)
-            if "quota" in err.lower() or "429" in err:
-                break
+        views = {}
+        for view in VIEWS:
+            input_text = _build_view(view, ev, dos, it)
+            if not input_text:
+                continue
+            resp, err = gemini_decide(input_text, questions, db, cfg=cfg, label=f"decision:{view}", cap=DAILY_CAP)
+            n_calls += 1
+            if err:
+                errors.append(err)
+                low = err.lower()
+                if "quota" in low or "429" in err or "mancante" in low:
+                    stop = True
+                    break
+                continue
+            parsed = _parse_answers(resp)
+            if parsed:
+                views[view] = parsed
+                tot_tokens += parsed["tokens"]
+        if not ("full" in views or "stats" in views):
             continue
-        parsed = _parse_decision(ev, resp, dos)
-        if not parsed:
-            continue
-        rec, tok = parsed
-        tot_tokens += tok
-        window_tokens += tok
+        rec = _record(ev, dos, views, model)
         db.x(
             "INSERT OR REPLACE INTO decisions(event_id, at, model, input_tokens, data, score_json, home, away, league, kickoff) "
             "VALUES(?,?,?,?,?,?,?,?,?,?)",
-            (eid, time.time(), model, tok, json.dumps(rec, ensure_ascii=False, separators=(",", ":")),
+            (eid, time.time(), model, rec["tokens"], json.dumps(rec, ensure_ascii=False, separators=(",", ":")),
              None, ev.get("home", ""), ev.get("away", ""), ev.get("league", ""), ev.get("kickoff", "")),
         )
         saved += 1
+        reasons[reason] = reasons.get(reason, 0) + 1
 
-    db.set_meta("decision_next_call", time.time() + EVERY)
+    today = calls_today(db)
     if saved:
+        why = ", ".join(f"{n} {r}" for r, n in sorted(reasons.items(), key=lambda kv: -kv[1]))
         db.set_meta(
             "decision_status",
-            f"Davide ha valutato {saved} partite con {model} "
-            f"({tot_tokens:,} token input, 0 output) — {time.strftime('%d/%m %H:%M', time.gmtime())} UTC.",
+            f"Davide ha valutato {saved} partite ({why}) con {model}, tre letture ciascuna: "
+            f"{n_calls} richieste, {tot_tokens:,} token input, 0 output. Oggi {today:,}/{DAILY_LIMIT:,} richieste "
+            f"— {time.strftime('%d/%m %H:%M', time.gmtime())} UTC.",
         )
     elif errors:
         db.set_meta("decision_status", f"Decision 1 temporaneamente non riuscito: {errors[0][:220]}")
-    print(f"[decision] partite valutate: {saved}, token input: {tot_tokens}")
+    print(f"[decision] partite valutate: {saved} ({reasons}), richieste: {n_calls}, token input: {tot_tokens}, "
+          f"oggi: {today}, in coda: {max(0, len(pool) - saved)}")
     return load(db)
+
+
+# --- il social: leggere i commenti delle persone ---------------------------------------------------
+
+CLS_SQL = "CREATE TABLE IF NOT EXISTS decision_cls (key TEXT PRIMARY KEY, at REAL, data TEXT)"
+
+
+def classify_comment(db, key, body, context="", agents=None, cfg=None):
+    """Legge un commento di una persona con la Decisions API (una richiesta, risultato salvato).
+
+    Restituisce {"wants_stop", "closing", "asks", "toxic": probabilita' 0-1, "best_agent": id o None}
+    oppure None se il Decision Model non e' disponibile (si usano le regole di sempre)."""
+    db.x(CLS_SQL)
+    row = db.one("SELECT data FROM decision_cls WHERE key=?", (key,))
+    if row:
+        try:
+            return json.loads(row["data"])
+        except Exception:
+            pass
+    if not decision_key(cfg) or not str(body or "").strip():
+        return None
+    payload = {"comment": str(body)[:700]}
+    if context:
+        payload["replying_to_agent_message"] = str(context)[:300]
+    questions = {
+        "wants_stop": _noul(
+            "Does `comment` ask the AI agents to stop writing or replying, say it is annoyed by them, or insult them?",
+            "The person wants the agents to stop, is annoyed by them, or insults them.",
+            "The person is fine with the agents talking to them."),
+        "closing": _noul(
+            "Does `comment` only close the conversation (thanks, ok, bye, a short agreement or an emoji) so that no reply is needed?",
+            "A closing message: nothing to answer.",
+            "The message adds something that deserves a reply."),
+        "asks": _noul(
+            "Does `comment` ask a question or ask for an opinion, a tip or advice?",
+            "It asks something or requests an opinion or advice.",
+            "It asks nothing."),
+        "toxic": _noul(
+            "Is `comment` abusive, hateful, sexual, threatening or harassing towards anyone?",
+            "Abusive, hateful, sexual, threatening or harassing content.",
+            "Normal, civil content (banter about football is fine)."),
+    }
+    if agents and len(agents) >= 2:
+        questions["best_agent"] = {
+            "type": "choice",
+            "instructions": "These are characters of a football betting social network. Which one is the most natural "
+                            "to answer `comment`, given its topic and tone?",
+            "criteria": {str(k): str(v)[:160] for k, v in list(agents.items())[:60]},
+        }
+    resp, err = gemini_decide(json.dumps(payload, ensure_ascii=False), questions, db, cfg=cfg, label="decision:social")
+    if err or not resp:
+        return None
+    ans = resp.get("answers") or {}
+    data = {k: round(float((ans.get(k) or {}).get("noul") or 0.0), 3) for k in ("wants_stop", "closing", "asks", "toxic")}
+    ba = ans.get("best_agent") or {}
+    data["best_agent"] = ba.get("choice") if float(ba.get("confidence") or 0) >= 0.25 else None
+    db.x("INSERT OR REPLACE INTO decision_cls(key, at, data) VALUES(?,?,?)",
+         (key, time.time(), json.dumps(data, ensure_ascii=False)))
+    db.x("DELETE FROM decision_cls WHERE at < ?", (time.time() - 10 * 86400,))
+    return data
+
+
+def news_relevance(db, ev, lines, cfg=None):
+    """Probabilita' (0-1) che i titoli raccolti contengano notizie che possono cambiare la partita.
+
+    0.0 se non c'e' nessun titolo, None se il Decision Model non e' disponibile. Il risultato resta
+    salvato per gli stessi titoli, cosi' non si richiede due volte."""
+    lines = [str(x).strip()[:220] for x in (lines or []) if str(x).strip()][:18]
+    if not lines:
+        return 0.0
+    import hashlib
+    key = "news:" + ev["id"] + ":" + hashlib.sha1("\n".join(lines).encode("utf-8")).hexdigest()[:16]
+    db.x(CLS_SQL)
+    row = db.one("SELECT data FROM decision_cls WHERE key=?", (key,))
+    if row:
+        try:
+            return float(json.loads(row["data"]).get("p"))
+        except Exception:
+            pass
+    if not decision_key(cfg):
+        return None
+    payload = {"match": f"{ev['home']} vs {ev['away']} ({ev.get('league', '')})", "headlines": lines}
+    questions = {"relevant": _noul(
+        f"Do the `headlines` report concrete, recent team news about {ev['home']} or {ev['away']} that can change the "
+        f"outcome of this match (injuries, suspensions, expected lineups or rotation, coach change, dressing-room crisis, "
+        f"travel or fatigue, motivation)?",
+        "At least one headline reports concrete news about these teams that can move the match outcome.",
+        "Generic, unrelated, old or purely promotional headlines, or news about other teams.")}
+    resp, err = gemini_decide(json.dumps(payload, ensure_ascii=False), questions, db, cfg=cfg, label="decision:news")
+    if err or not resp:
+        return None
+    p = round(float(((resp.get("answers") or {}).get("relevant") or {}).get("noul") or 0.0), 3)
+    db.x("INSERT OR REPLACE INTO decision_cls(key, at, data) VALUES(?,?,?)", (key, time.time(), json.dumps({"p": p})))
+    return p

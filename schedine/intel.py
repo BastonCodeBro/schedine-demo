@@ -231,6 +231,22 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, af_data=None)
             except Exception as e:
                 print(f"[api-football] non disponibile: {type(e).__name__}: {e}")
 
+    # il Decision Model (quota larga, 0 token di output) legge i titoli raccolti e dice dove le notizie
+    # contano davvero: quelle partite vanno per prime all'analisi testuale, che ha una quota molto piu' stretta
+    try:
+        from . import decision_agent
+        rel = {}
+        for ev in chosen:
+            info = infos.get(ev["id"]) or {}
+            lines = [str(x) for x in (info.get("notizie_espn") or []) + (info.get("notizie") or []) + (info.get("social") or [])]
+            rel[ev["id"]] = decision_agent.news_relevance(db, ev, lines, cfg=cfg)
+        chosen.sort(key=lambda e: rel.get(e["id"]) if rel.get(e["id"]) is not None else 0.5, reverse=True)
+        known = [v for v in rel.values() if v is not None]
+        if known:
+            print(f"[intel] notizie rilevanti (Decision Model): {sum(v >= 0.5 for v in known)}/{len(known)} partite")
+    except Exception as e:
+        print(f"[intel] ordine per rilevanza non disponibile: {type(e).__name__}: {e}")
+
     from .learning import intel_calibration
     cal_note = intel_calibration(db).get("prompt_note", "")
     dossiers = dossiers or {}

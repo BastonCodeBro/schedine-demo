@@ -271,10 +271,12 @@ class Engine:
             print(f"[intel] non disponibile: {type(e).__name__}: {e}")
         try:
             from . import decision_agent
-            ctx["decisions"] = decision_agent.update(
+            raw = decision_agent.update(
                 self.db, open_evs, self.cfg,
                 priority_ids=priority_ids, dossiers=ctx["dossiers"], intel_map=ctx["intel"],
             )
+            # probabilita' corrette con la calibrazione imparata dai risultati (in tabella restano quelle grezze)
+            ctx["decisions"] = decision_agent.calibrate_all(raw, ctx["decision_cal"])
         except Exception as e:
             traceback.print_exc()
             print(f"[decision] non disponibile: {type(e).__name__}: {e}")

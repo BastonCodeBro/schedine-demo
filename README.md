@@ -32,7 +32,7 @@ Le scommesse si refertano sul risultato dei 90 minuti (supplementari e rigori es
 L'API di ESPN è pubblica ma non documentata ufficialmente: se un giorno cambia, va adattato
 `schedine/providers/espn.py`.
 
-## I 10 portafogli (1.000 € virtuali ciascuno)
+## I 25 portafogli (1.000 € virtuali ciascuno)
 
 I 6 agenti "seri" condividono un **Dossier Partita** completo (forma 5/10 gare, rendimento separato casa/trasferta, classifica, H2H, giorni di riposo/fatica, modello Dixon-Coles e notizie/infortuni), giocano solo sui campionati principali nella finestra pre-match (20 min – 8 ore) e rispettano paletti oggettivi anti-assurdità (`dossier_guardrail`).
 
@@ -43,7 +43,21 @@ I 6 agenti "seri" condividono un **Dossier Partita** completo (forma 5/10 gare, 
 | **Luca** (*il Matematico*) | Modello statistico Dixon-Coles con forza separata casa/trasferta e dimezzamento a 55 giorni, integrato con notizie e Dossier. Gioca quote 1.50-3.20 con 3,5-11 punti di scarto coerenti con i dati. |
 | **Sofia** (*l'Analista IA*) | Google Gemini (piano gratuito, con ricerca Google) legge l'intero Dossier Partita (forma, casa/trasferta, classifica, H2H, riposo, infortuni, Dixon-Coles, notizie e storico errori), poi compone 0-3 schedine motivate. |
 | **Andrea** (*il Segugio*) | Sfrutta notizie concrete dell'ultima ora (assenze pesanti, turnover, cambi allenatore) su mercati coerenti solo se confermate da fiducia >= 65% e coerenti col Dossier. Max 4 al giorno. |
-| **Davide** (*il Calibratore*) | `gemini-decision-1` (Decisions API gratuita, 0 output token) valuta il Dossier **cieco alle quote** con 10 domande calibrate in parallelo, confronta con il mercato, si auto-calibra su Brier Score/Log-Loss e gioca singole 1.45-3.40 con 1/6 di Kelly (max 2%). |
+| **Davide** (*il Calibratore*) | `gemini-decision-1` (Decisions API gratuita, 0 output token) valuta **tutte** le partite con un Dossier, **cieco alle quote**, con tre letture separate (completa, solo numeri, solo notizie) e 14 domande ciascuna; usa la media delle tre letture corretta con la calibrazione imparata dai risultati (temperatura sull'1X2, retta sul logit dei mercati gol) e gioca multiple e sistemi 1.35-3.60. |
+
+### La squadra del Decision Model
+
+Cinque agenti che leggono le stesse valutazioni di Gemini Decision 1 ognuno a modo suo (`schedine/strategies.py`). Il Decision Model rivaluta ogni partita ogni 4 ore sotto le 14 ore dal fischio d'inizio (16 ore più lontano), fa un "ultimo giro" nelle 3 ore prima e una nuova valutazione appena escono le formazioni. Usa al massimo 7.500 delle 10.000 richieste giornaliere gratuite (il resto è di scorta) e resta sotto i 50.000 token al minuto.
+
+| Portafoglio | Strategia |
+|---|---|
+| **Ugo** (*l'Ingegnere*) | Solo la lettura "numeri" (forma, gol, classifica, H2H, Dixon-Coles, riposo, meteo): gioca dove dà 3-14 punti in più del mercato. Multiple corte e sistemi 2/3. |
+| **Lorenza** (*la Cronista*) | Gioca dove le notizie spostano la partita: la lettura completa dà almeno 4 punti in più di quella solo sui numeri, e il mercato non se n'è accorto. |
+| **Nicola** (*il Ritardatario*) | Solo partite che iniziano entro 3 ore, dopo l'ultimo giro di valutazione (meglio se con le formazioni ufficiali). |
+| **Gianna** (*la Giudice*) | Solo all'unanimità: tutte e tre le letture danno all'esito più probabilità del mercato, partita leggibile e senza trappole. Quote 1.30-2.30, doppie e triple. |
+| **Irene** (*l'Eretica*) | Va contro i bookmaker quando il Decision Model la pensa in modo molto diverso (10-30 punti): quote 2.10-6.50, puntate piccole. |
+
+Il Decision Model lavora anche per il social e per le notizie, al posto dei modelli che scrivono testi (quota molto più stretta): legge i commenti delle persone (vogliono smettere? chiudono il discorso? fanno una domanda? quale agente è il più adatto a rispondere?) e valuta quali partite hanno notizie davvero rilevanti, che vanno per prime all'analisi di Gemini.
 
 ### Gli stravaganti
 
@@ -105,12 +119,12 @@ cloud_run.py                  un giro completo (usato da GitHub Actions)
 run.py                        versione locale con dashboard
 schedine/engine.py            ciclo: partite -> portafogli giocano -> refertazione
 schedine/markets.py           mercati, modello di Poisson, refertazione
-schedine/strategies.py        i 10 portafogli (Marco, Giulia, Luca, Sofia, Andrea, Davide + gli stravaganti)
+schedine/strategies.py        i 25 portafogli (i seri, gli stravaganti, i personaggi e la squadra del Decision Model)
 schedine/intel.py             analisi condivisa di notizie e social (Gemini 4)
 schedine/news.py              raccolta notizie e social (Google News, Bluesky, ESPN)
 schedine/model.py             modello statistico di Luca (Poisson su 8 mesi)
 schedine/ai_agent.py          client Gemini 4 (v1/interactions) + fallback gratuito e agente IA Sofia
-schedine/decision_agent.py    client Gemini Decision 1 e agente calibrato Davide
+schedine/decision_agent.py    client Gemini Decision 1: tre letture per partita, calibrazione, commenti e notizie
 schedine/weather.py           meteo stadio gratuito (Open-Meteo)
 schedine/embeddings.py        similarita' semantica partite (gemini-embedding-2)
 schedine/podcast.py           mini-podcast e vocale di Sofia (gemini-3.8-flash-tts)

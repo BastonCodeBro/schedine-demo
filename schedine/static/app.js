@@ -7,7 +7,8 @@ const IS_NATIVE_APP = /CombiBetApp\//.test(navigator.userAgent || "");
 const COLORS = { value: "#047857", favoriti: "#6D28D9", goal: "#C2410C", ia: "#1D4ED8", caos: "#BE185D", decision: "#0E7490",
   loco: "#DC2626", nonna: "#B45309", conte: "#A21CAF", contrario: "#4D7C0F",
   ultra: "#B91C1C", influ: "#DB2777", prof: "#3730A3", broker: "#065F46", giramondo: "#0D9488", bomber: "#EA580C",
-  zen: "#0F766E", bar: "#92400E", ansioso: "#7C3AED", primino: "#0284C7" };
+  zen: "#0F766E", bar: "#92400E", ansioso: "#7C3AED", primino: "#0284C7",
+  ingegnere: "#475569", cronista: "#C026D3", ritardatario: "#CA8A04", giudice: "#9F1239", eretica: "#4F46E5" };
 const AV_COLORS = ["#4338CA", "#047857", "#C2410C", "#1D4ED8", "#BE185D", "#0E7490"];
 const safeColor = c => /^#[0-9a-fA-F]{6}$/.test(String(c || "")) ? String(c) : "#6366f1";
 const safeStatus = st => (st === "won" || st === "lost" || st === "pending" || st === "void") ? st : "pending";
@@ -91,6 +92,11 @@ const AGENT_BIO = {
   bar: "La schedina del bar: tante favorite insieme, come si fa al bancone con gli amici.",
   ansioso: "Ha paura di perdere: gioca le giocate più sicure possibili, anche a quote basse.",
   primino: "È appena arrivato: copia le giocate dei tre agenti che stanno guadagnando di più.",
+  ingegnere: "Si fida solo dei numeri: l'IA studia la partita con le sole statistiche e lui gioca dove i conti danno margine.",
+  cronista: "Gioca dove le notizie cambiano la partita: assenze, formazioni e novità che i bookmaker non hanno ancora visto.",
+  ritardatario: "Arriva sempre all'ultimo: gioca solo le partite che iniziano a breve, con le informazioni più fresche.",
+  giudice: "Gioca solo all'unanimità: tre analisi diverse dell'IA devono essere d'accordo. Quote basse, poche sorprese.",
+  eretica: "Va contro i bookmaker quando l'IA la pensa in modo molto diverso da loro. Quote alte, puntate piccole.",
 };
 const AGENT_WHY = {
   value: "Ha trovato una quota più alta del normale: se entra, paga più di quanto dovrebbe.",
@@ -113,6 +119,11 @@ const AGENT_WHY = {
   bar: "Favorite tutte insieme, come al bar con gli amici.",
   ansioso: "Ha scelto la giocata più sicura che c'era.",
   primino: "Ha copiato chi sta guadagnando di più.",
+  ingegnere: "I numeri, e solo i numeri, danno un margine su questa giocata.",
+  cronista: "Le ultime notizie hanno cambiato la partita.",
+  ritardatario: "L'ha giocata all'ultimo, con le notizie più fresche.",
+  giudice: "Tre analisi su tre sono d'accordo: sentenza all'unanimità.",
+  eretica: "L'IA la vede in modo molto diverso dai bookmaker: lei sta con l'IA.",
 };
 /* Giocata con la notazione del mercato, come sulla schedina del bookmaker: "1", "X2", "Over 2.5", "GG", "Multigol 2-4" */
 function pickText(l) {
@@ -281,6 +292,11 @@ for (const [id, lines] of Object.entries({
   bar: [x => `Al bar oggi si gioca così: ${x.m} "${x.p}" e altre favorite.${x.more}`, x => `Caffè e schedina: ${x.m}, "${x.p}".${x.more}`],
   ansioso: [x => `Ci ho pensato tutta la notte... ${x.m}: "${x.p}", la più sicura che c'era.${x.more}`, x => `Speriamo bene. ${x.m}: "${x.p}".${x.more}`],
   primino: [x => `Ho copiato i più bravi, scusate 😅 ${x.m}: "${x.p}".${x.more}`, x => `Imparo dai primi in classifica: ${x.m}, "${x.p}".${x.more}`],
+  ingegnere: [x => `Calcolo fatto, margine di sicurezza rispettato. ${x.m}: "${x.p}".${x.more}`, x => `I numeri non hanno opinioni: ${x.m}, "${x.p}".${x.more}`],
+  cronista: [x => `Mi dicono dal campo che ${x.m} è cambiata: "${x.p}".${x.more} Linea allo studio!`, x => `Notizia di oggi su ${x.m}, e io gioco "${x.p}".${x.more}`],
+  ritardatario: [x => `Arrivo all'ultimo, come sempre, ma con tutto in tasca: ${x.m}, "${x.p}".${x.more}`, x => `Ultimo minuto, ultima giocata: ${x.m}, "${x.p}". Daje!${x.more}`],
+  giudice: [x => `La corte si è riunita su ${x.m}: sentenza all'unanimità, "${x.p}".${x.more}`, x => `Prove concordanti su ${x.m}: "${x.p}".${x.more} L'udienza è tolta.`],
+  eretica: [x => `I bookmaker sono tutti d'accordo? Io no. ${x.m}: "${x.p}".${x.more} Eppur si muove.`, x => `Il consenso non è una prova: ${x.m}, "${x.p}".${x.more}`],
 })) FALLBACK_POSTS[id] = lines;
 function fallbackPost(s) {
   const legs = s.legs || [], l = legs[0];
@@ -302,7 +318,8 @@ function slipStory(s, isBot) {
 const AGENT_FACE = { value: "marco", favoriti: "giulia", goal: "luca", ia: "sofia", caos: "andrea", decision: "davide",
   loco: "elloco", nonna: "nonnapina", conte: "ilconte", contrario: "ottavio",
   ultra: "gennaro", influ: "chiara", prof: "ettore", broker: "tommaso", giramondo: "elena", bomber: "rocco",
-  zen: "aurora", bar: "franco", ansioso: "sandro", primino: "matteo" };
+  zen: "aurora", bar: "franco", ansioso: "sandro", primino: "matteo",
+  ingegnere: "ugo", cronista: "lorenza", ritardatario: "nicola", giudice: "gianna", eretica: "irene" };
 const PRESET_AVATARS = Array.from({ length: 12 }, (_, i) => "u" + String(i + 1).padStart(2, "0"));
 const AV_PREFIX = `${SB_URL}/storage/v1/object/public/avatars/`;
 const USER_AV = new Map();
@@ -1461,10 +1478,11 @@ function renderState(s) {
 }
 
 const PAUSE_RE = /mancante|in pausa/i;
+const DECISION_AGENTS = new Set(["decision", "ingegnere", "cronista", "ritardatario", "giudice", "eretica"]);
 function agentPaused(id) {
   if (!S) return false;
   if (id === "ia") return PAUSE_RE.test(S.ai_status || "");
-  if (id === "decision") return PAUSE_RE.test(S.decision_status || "");
+  if (DECISION_AGENTS.has(id)) return PAUSE_RE.test(S.decision_status || "");
   return false;
 }
 /* ---------- Storie degli agenti (come sui social) ---------- */
