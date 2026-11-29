@@ -3520,7 +3520,9 @@ function slipHTML(s, compact, evMap) {
     : `${avatarHTML(s.bot_id, s.bot_name, c, { tag: "button", attrs: `type="button" data-open-bot="${esc(s.bot_id)}" data-kind="${isBot ? "bot" : "user"}" aria-label="Profilo di ${esc(s.bot_name)}"` })}
        <div class="post-who"><div class="post-name"><button type="button" class="name-link" data-open-bot="${esc(s.bot_id)}" data-kind="${isBot ? "bot" : "user"}">${esc(s.bot_name)}</button> <span class="nick">${esc(nick)}</span></div>
          <div class="post-meta"><span title="${esc(when(s.created_at))}">${esc(ago(s.created_at))}</span><span>·</span><span>${esc(kind)}</span>${sure}</div></div>`;
-  return `<article class="post" style="--c:${c}" data-slip-key="${esc(shareKey)}">
+  // riquadro colorato: verde vinta, rosso persa, grigio in corso (o rimborsata)
+  const frame = stKey === "won" ? "won" : stKey === "lost" ? "lost" : "open";
+  return `<article class="post slip-frame ${frame}" style="--c:${c}" data-slip-key="${esc(shareKey)}">
     <div class="post-hd">${head}<span class="st ${live ? "live" : stKey}">${live ? "Live" : ST[stKey]}</span></div>
     ${story ? `<p class="post-text">${esc(story)}</p>` : ""}
     ${botVoice}
@@ -3947,7 +3949,7 @@ function shareHTML(x) {
     const kind = o.system?.short ? o.system.short : `Multipla da ${(o.legs || []).length}`;
     const story = slipStory(o, res.isBot), stKey = safeStatus(o.status);
     sub = `ha condiviso la schedina di <button type="button" class="name-link" data-open-bot="${esc(o.bot_id)}" data-kind="${ok}">${esc(o.bot_name)}</button>`;
-    card = `<div class="shared-card" style="--c:${oc}">
+    card = `<div class="shared-card slip-frame ${stKey === "won" ? "won" : stKey === "lost" ? "lost" : "open"}" style="--c:${oc}">
       <div class="shared-hd">${avatarHTML(o.bot_id, o.bot_name, oc, { cls: "xs" })}<b>${esc(o.bot_name)}</b><span>· ${esc(kind)} · quota <b>${odd(o.total_odds)}</b></span><span class="st ${stKey}">${ST[stKey]}</span></div>
       ${story ? `<p class="shared-txt">${esc(story.length > 200 ? story.slice(0, 197) + "…" : story)}</p>` : ""}
       ${miniSlipHTML(o)}
