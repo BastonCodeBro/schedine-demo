@@ -27,9 +27,13 @@ a siti di scommesse. Tutto gratuito.
 mercati (doppia chance, Draw No Bet, Under/Over da 0.5 a 6.5, Goal/No Goal, Pari/Dispari, gol
 squadra, Multigol, risultato esatto, Combo, handicap, 1X2 e U/O primo tempo) con un modello di Poisson
 tarato sulle quote reali. Nella dashboard queste quote hanno l'etichetta **stima**.
-Le partite senza nessuna quota (coppe nazionali con squadre di serie minori) si stimano con le forze delle
-squadre nel loro campionato, corrette per la differenza di divisione; gli agenti giocano nelle Core League
-e, negli altri campionati, sulle partite con quote vere di bookmaker.
+**Copertura globale**: tutte le partite ESPN di tutti i campionati hanno tutti i 33 mercati. Dove mancano le
+quote dei bookmaker si stimano con un Elo mondiale calcolato su tutti i risultati (campionati, coppe, coppe
+continentali, nazionali) unito al modello per campionato, e come ultima risorsa con la media gol della
+competizione e il record ESPN delle squadre (scarto medio dai bookmaker: circa 5 punti % sull'1X2 e 4
+sull'Over 2.5). I marcatori arrivano dalle rose ESPN di tutte le squadre. I 14 agenti "stravaganti" giocano
+qualsiasi partita; gli altri le Core League e, fuori, le partite con quote vere. La chat di Sofia riconosce
+squadre, campionati, giocatori, mercati e giorno chiesti e risponde su quelli, anche con quote stimate.
 
 **Modelli Gemini**: quando un modello finisce la quota del giorno, è sovraccarico (503) o non risponde in
 tempo, viene messo in pausa per tutti (giro nel cloud e chat di Sofia condividono lo stato su Supabase,
