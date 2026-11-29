@@ -82,7 +82,14 @@ class Engine:
         now = self._now()
         placed = False
         shared = self._shared_context(events, cands)
+        try:
+            from . import usage
+            paused = usage.bots_paused()
+        except Exception:
+            paused = set()
         for bot in ALL_BOTS:
+            if bot.id in paused:
+                continue  # messo in pausa dalla dashboard admin
             row = self.db.one("SELECT bankroll FROM bots WHERE id=?", (bot.id,))
             bankroll = row["bankroll"]
             if bankroll < 1:

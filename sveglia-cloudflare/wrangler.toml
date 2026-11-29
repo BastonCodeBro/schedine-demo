@@ -2,8 +2,8 @@ name = "combibet-sveglia"
 main = "src/index.js"
 compatibility_date = "2026-09-01"
 
-# Nessun indirizzo web pubblico: il Worker parte solo con l'orario.
-workers_dev = false
+# Indirizzo pubblico *.workers.dev: /geo per le statistiche e /admin/* per la dashboard (solo admin).
+workers_dev = true
 preview_urls = false
 
 [triggers]

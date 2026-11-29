@@ -1,0 +1,198 @@
+"""Conta le chiamate alle API esterne fatte in un giro (per servizio e per modello Gemini)
+e le manda alla dashboard di amministrazione (Supabase, funzione ingest_api_run).
+
+Si aggancia a urllib.request.urlopen, che usano tutti i moduli del progetto: nessun
+cambiamento nei singoli client. Le impostazioni della dashboard (bot in pausa, IA in pausa...)
+si leggono dalla tabella pubblica app_settings.
+"""
+import hashlib
+import json
+import os
+import re
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+SB_URL = "https://xhlhsiltxykujgsvewlj.supabase.co"
+SB_KEY = "sb_publishable_YZoHJXZPvRPcKqwObOBENA_2LJ0ON5S"  # chiave pubblica, la stessa dell'app
+
+_lock = threading.Lock()
+_stats = {}      # servizio -> contatori
+_gemini = {}     # modello Gemini -> contatori
+_quotas = {}     # quote residue lette dagli header (Odds API, API-Football)
+_orig_urlopen = urllib.request.urlopen
+_installed = False
+
+HOSTS = [
+    ("generativelanguage.googleapis.com", "gemini"),
+    ("espn.com", "espn"),
+    ("the-odds-api.com", "oddsapi"),
+    ("api-sports.io", "apifootball"),
+    ("open-meteo.com", "openmeteo"),
+    ("news.google.com", "googlenews"),
+    ("bsky.app", "bluesky"),
+    ("bsky.social", "bluesky"),
+    ("api.telegram.org", "telegram"),
+    ("api.groq.com", "groq"),
+    ("openrouter.ai", "openrouter"),
+    ("supabase.co", "supabase"),
+    ("github.io", "github-pages"),
+]
+
+
+def _service(host):
+    for suffix, name in HOSTS:
+        if host == suffix or host.endswith("." + suffix):
+            return name
+    return "rss" if host else "altro"
+
+
+def _gemini_model(url, data):
+    m = re.search(r"/models/([\w.\-]+?)(?::|$)", url)
+    if m:
+        return m.group(1)
+    if data:
+        try:
+            raw = data if isinstance(data, (bytes, bytearray)) else str(data).encode()
+            m = re.search(rb'"model"\s*:\s*"(?:models/)?([\w.\-]+)"', raw[:4000])
+            if m:
+                return m.group(1).decode()
+        except Exception:
+            pass
+    return "?"
+
+
+def _bump(table, key, status, ms, nbytes):
+    s = table.setdefault(key, {"calls": 0, "ok": 0, "err": 0, "r429": 0, "ms": 0, "bytes": 0, "status": {}})
+    s["calls"] += 1
+    if isinstance(status, int) and 200 <= status < 400:
+        s["ok"] += 1
+    else:
+        s["err"] += 1
+    if status == 429:
+        s["r429"] += 1
+    s["ms"] += int(ms)
+    s["bytes"] += int(nbytes or 0)
+    k = str(status)
+    s["status"][k] = s["status"].get(k, 0) + 1
+
+
+def _record(url, data, status, ms, headers=None, nbytes=0):
+    try:
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+        svc = _service(host)
+        if svc == "supabase" and "/rpc/ingest_api_run" in url:
+            return
+        with _lock:
+            _bump(_stats, svc, status, ms, nbytes)
+            if svc == "gemini":
+                _bump(_gemini, _gemini_model(url, data), status, ms, nbytes)
+            if headers is not None:
+                if svc == "oddsapi":
+                    for h in ("x-requests-remaining", "x-requests-used", "x-requests-last"):
+                        if headers.get(h) is not None:
+                            _quotas["oddsapi_" + h.split("-")[-1]] = headers.get(h)
+                elif svc == "apifootball":
+                    for h in ("x-ratelimit-requests-remaining", "x-ratelimit-requests-limit"):
+                        if headers.get(h) is not None:
+                            _quotas["apifootball_" + h.split("-")[-1]] = headers.get(h)
+    except Exception:
+        pass
+
+
+def _urlopen(url, data=None, timeout=None, *args, **kwargs):
+    target = url.full_url if isinstance(url, urllib.request.Request) else str(url)
+    body = data if data is not None else (url.data if isinstance(url, urllib.request.Request) else None)
+    if "generativelanguage.googleapis.com" in target and flag("ai_paused"):
+        _record(target, body, "pausa", 0)
+        raise urllib.error.URLError("IA in pausa dalla dashboard admin")
+    t0 = time.time()
+    try:
+        if timeout is None:
+            r = _orig_urlopen(url, data, *args, **kwargs)
+        else:
+            r = _orig_urlopen(url, data, timeout, *args, **kwargs)
+    except urllib.error.HTTPError as e:
+        _record(target, body, e.code, (time.time() - t0) * 1000, e.headers)
+        raise
+    except Exception:
+        _record(target, body, "exc", (time.time() - t0) * 1000)
+        raise
+    try:
+        length = int(r.headers.get("content-length") or 0)
+    except Exception:
+        length = 0
+    _record(target, body, getattr(r, "status", 200) or 200, (time.time() - t0) * 1000, r.headers, length)
+    return r
+
+
+def install():
+    """Attiva il conteggio (una volta sola)."""
+    global _installed
+    if not _installed:
+        urllib.request.urlopen = _urlopen
+        _installed = True
+
+
+def snapshot():
+    with _lock:
+        return json.loads(json.dumps({"services": _stats, "gemini": _gemini, "quotas": _quotas}))
+
+
+# ------------------------------------------------------------------ impostazioni dalla dashboard
+_settings_cache = None
+_settings_at = 0.0
+
+
+def settings():
+    """Impostazioni pubbliche scelte dalla dashboard admin (dizionario chiave -> valore), rilette ogni 10 minuti."""
+    global _settings_cache, _settings_at
+    if _settings_cache is not None and time.time() - _settings_at < 600:
+        return _settings_cache
+    _settings_at = time.time()
+    out = {}
+    try:
+        req = urllib.request.Request(f"{SB_URL}/rest/v1/app_settings?select=key,value",
+                                     headers={"apikey": SB_KEY, "Accept": "application/json"})
+        with _orig_urlopen(req, timeout=10) as r:
+            out = {row["key"]: row["value"] for row in json.loads(r.read().decode("utf-8"))}
+    except Exception as e:
+        print(f"[impostazioni] non lette ({type(e).__name__}): uso i valori normali")
+    _settings_cache = out
+    return out
+
+
+def bots_paused():
+    v = settings().get("bots_paused") or []
+    return {str(x) for x in v} if isinstance(v, list) else set()
+
+
+def flag(key, default=False):
+    v = settings().get(key, default)
+    return bool(v) if isinstance(v, bool) else str(v).lower() == "true"
+
+
+# ------------------------------------------------------------------ invio a fine giro
+def send_run(extra):
+    """Manda il riepilogo del giro a Supabase. Serve SETTLE_SECRET (gia' usato per refertare le schedine)."""
+    secret = (os.environ.get("SETTLE_SECRET") or "").strip()
+    if not secret:
+        print("[uso API] SETTLE_SECRET mancante: riepilogo non inviato")
+        return False
+    payload = dict(snapshot())
+    payload.update(extra or {})
+    body = json.dumps({"p_hash": hashlib.sha256(secret.encode()).hexdigest(), "p": payload}, default=str).encode()
+    req = urllib.request.Request(f"{SB_URL}/rest/v1/rpc/ingest_api_run", data=body, method="POST",
+                                 headers={"apikey": SB_KEY, "Content-Type": "application/json"})
+    try:
+        with _orig_urlopen(req, timeout=20) as r:
+            r.read()
+        print(f"[uso API] riepilogo inviato: {sum(s['calls'] for s in payload['services'].values())} chiamate")
+        return True
+    except urllib.error.HTTPError as e:
+        print(f"[uso API] invio fallito: HTTP {e.code} {e.read()[:200]!r}")
+    except Exception as e:
+        print(f"[uso API] invio fallito: {type(e).__name__}: {e}")
+    return False

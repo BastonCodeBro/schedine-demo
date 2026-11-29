@@ -1,5 +1,47 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 
+// --- Registro chiamate API per la dashboard admin (conteggi per servizio e modello Gemini)
+const __origFetch = globalThis.fetch;
+const __SRC = "chat-sofia";
+let __logClient: any = null;
+const __svc = (u: string) =>
+  u.includes("generativelanguage.googleapis.com") ? "gemini"
+  : u.includes("espn.com") ? "espn"
+  : u.includes("github.io") ? "github-pages"
+  : u.includes("pwnedpasswords.com") ? "hibp" : "";
+globalThis.fetch = async (input: any, init?: any) => {
+  const url = typeof input === "string" ? input : (input?.url ?? String(input));
+  const svc = __svc(url);
+  if (!svc) return __origFetch(input, init);
+  const t0 = Date.now();
+  let model: string | null = null;
+  const m = /\/models\/([\w.\-]+?):/.exec(url);
+  if (m) model = m[1];
+  else if (svc === "gemini" && typeof init?.body === "string") {
+    const mm = /"model"\s*:\s*"([\w.\-]+)"/.exec(init.body);
+    if (mm) model = mm[1];
+  }
+  const log = (status: number, ok: boolean) => {
+    try {
+      if (!__logClient) {
+        __logClient = createClient(Deno.env.get("SUPABASE_URL") ?? "", Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "");
+      }
+      const p = __logClient.rpc("log_api_event", {
+        p_source: __SRC, p_service: svc, p_model: model, p_status: status, p_ok: ok, p_ms: Date.now() - t0, p_user: null,
+      }).then(() => {}, () => {});
+      (globalThis as any).EdgeRuntime?.waitUntil?.(p);
+    } catch (_e) { /* il registro non deve mai bloccare la funzione */ }
+  };
+  try {
+    const r = await __origFetch(input, init);
+    log(r.status, r.ok);
+    return r;
+  } catch (e) {
+    log(0, false);
+    throw e;
+  }
+};
+
 const DATA_BASE = "https://bastoncodebro.github.io/schedine-demo/data";
 const ALLOWED_ORIGINS = new Set([
   "https://bastoncodebro.github.io",

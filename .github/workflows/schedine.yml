@@ -63,6 +63,7 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SETTLE_SECRET: ${{ secrets.SETTLE_SECRET }}
           AI_FORCE: ${{ inputs.forza_ia }}
           RESET_BETS: ${{ inputs.azzera_schedine }}
         run: python3 cloud_run.py --db state/schedine.db --site site

@@ -8,7 +8,13 @@ Chiavi facoltative (variabili d'ambiente): GEMINI_API_KEY, ODDS_API_KEY.
 import argparse
 import os
 import shutil
+import time
 import traceback
+from datetime import datetime, timezone
+
+from schedine import usage
+
+usage.install()  # conta le chiamate API del giro per la dashboard admin
 
 from schedine import api
 from schedine.engine import Engine
@@ -31,36 +37,46 @@ def main():
         "odds_api": {"key": os.environ.get("ODDS_API_KEY", "")},
         "api_football": {"key": os.environ.get("API_FOOTBALL_KEY", "")},
     }
+    t_start = time.time()
+    phases, errors = {}, []
+
+    def phase(name, fn):
+        t0 = time.time()
+        try:
+            fn()
+        except Exception as e:
+            errors.append(f"{name}: {type(e).__name__}: {e}")
+            print(f"[{name}] errore: {type(e).__name__}: {e}")
+            if name == "gioco":
+                traceback.print_exc()
+        phases[name] = round(time.time() - t0, 2)
+
     engine = Engine(cfg)
     if args.reset_bets or os.environ.get("RESET_BETS", "").lower() == "true":
         engine.reset_bets()
         print("[reset] schedine azzerate (risultati storici, notizie e cache quote conservati)")
-    try:
-        engine.tick()
-    except Exception as e:
-        engine.last_error = f"{type(e).__name__}: {e}"
-        traceback.print_exc()
-    try:
-        from schedine import posts
-        posts.update(engine.db, engine.cfg)
-    except Exception as e:
-        print(f"[post] errore: {type(e).__name__}: {e}")
-    try:
-        from schedine import social
-        social.update(engine.db, engine.cfg)
-    except Exception as e:
-        print(f"[social] errore: {type(e).__name__}: {e}")
-    try:
-        from schedine import podcast
-        podcast.update(engine.db, engine.cfg)
-    except Exception as e:
-        print(f"[podcast] errore: {type(e).__name__}: {e}")
+    def gioco():
+        try:
+            engine.tick()
+        except Exception as e:
+            engine.last_error = f"{type(e).__name__}: {e}"
+            raise
+    phase("gioco", gioco)
+    if usage.flag("social_paused"):
+        print("[social] in pausa dalla dashboard admin: niente post, commenti e podcast")
+    else:
+        def run_module(name):
+            import importlib
+            importlib.import_module(f"schedine.{name}").update(engine.db, engine.cfg)
+        for name in ("posts", "social", "podcast"):
+            phase(name, lambda n=name: run_module(n))
     with engine.db.lock:
         engine.db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         engine.db.conn.execute("VACUUM")
     api.export_static(engine, os.path.join(args.site, "data"))
     static_dir = os.path.join(ROOT, "schedine", "static")
-    for asset in ("index.html", "privacy.html", "app.js", "theme.js", "sw.js", "manifest.webmanifest", "logo.svg", "logo-full.svg", "og-card.png"):
+    for asset in ("index.html", "privacy.html", "app.js", "theme.js", "sw.js", "manifest.webmanifest", "logo.svg", "logo-full.svg", "og-card.png",
+                  "admin.html", "admin.js"):
         src = os.path.join(static_dir, asset)
         if os.path.exists(src):
             shutil.copy(src, os.path.join(args.site, asset))
@@ -76,6 +92,33 @@ def main():
     s = api.state(engine)
     print("Portafogli:", ", ".join(f"{b['name']} {b['equity']:.2f}" for b in s["bots"]))
     print("Partite aperte:", s["open_events"], "- schedine totali:", s["slips"])
+    try:
+        meta = engine.db.get_meta
+        now = time.time()
+        quotas = {
+            "ai_blocked": {m: t for m, t in (meta("ai_blocked") or {}).items() if t > now},
+            "ai_search_blocked": {m: t for m, t in (meta("ai_search_blocked") or {}).items() if isinstance(t, (int, float)) and t > now}
+            if isinstance(meta("ai_search_blocked") or {}, dict) else {},
+            "decision_blocked_until": meta("decision_blocked_until"),
+            "embed_blocked_until": meta("embed_blocked_until"),
+        }
+        usage.send_run({
+            "started_at": datetime.fromtimestamp(t_start, timezone.utc).isoformat(),
+            "duration_s": round(time.time() - t_start, 1),
+            "trigger": os.environ.get("GITHUB_EVENT_NAME", "locale"),
+            "run_id": os.environ.get("GITHUB_RUN_ID", ""),
+            "ok": not errors and not engine.last_error,
+            "error": "; ".join(errors + ([engine.last_error] if engine.last_error and not errors else []))[:2000] or None,
+            "phases": phases,
+            "state_quotas": quotas,
+            "provider": s.get("provider"),
+            "stats": {"open_events": s.get("open_events"), "slips": s.get("slips")},
+            "bots": [{"id": b.get("id"), "name": b.get("name"), "equity": b.get("equity"), "bankroll": b.get("bankroll"),
+                      "pending": b.get("pending"), "roi": b.get("roi")} for b in s.get("bots", [])],
+            "paused": {"bots": sorted(usage.bots_paused()), "ai": usage.flag("ai_paused"), "social": usage.flag("social_paused")},
+        })
+    except Exception as e:
+        print(f"[uso API] riepilogo non inviato: {type(e).__name__}: {e}")
     engine.db.conn.close()
 
 
