@@ -180,7 +180,18 @@ def _model_prob(c, ctx, cache):
     eid = c.event["id"]
     if eid not in cache:
         lam = ratings.predict(c.event)
-        cache[eid] = market_probabilities(*lam) if lam else None
+        if lam:
+            probs = market_probabilities(*lam)
+            sc_meta = (c.event.get("extra") or {}).get("scorers") or {}
+            if sc_meta:
+                probs["SCORER"] = {
+                    name: 1.0 - math.exp(-(lam[0] if info.get("side") == "home" else lam[1]) * float(info.get("share") or 0.0))
+                    for name, info in sc_meta.items()
+                    if float(info.get("share") or 0.0) > 0
+                }
+            cache[eid] = probs
+        else:
+            cache[eid] = None
     return cache[eid] and cache[eid].get(c.market, {}).get(c.sel)
 
 
@@ -248,8 +259,19 @@ def _view_probs(c, p_view, cache, min_delta=0.008):
             return lh * e, la
         return lh, la * e
 
+    def _with_scorers(l_h, l_a):
+        probs = market_probabilities(l_h, l_a)
+        sc_meta = ex.get("scorers") or {}
+        if sc_meta:
+            probs["SCORER"] = {
+                name: 1.0 - math.exp(-(l_h if info.get("side") == "home" else l_a) * float(info.get("share") or 0.0))
+                for name, info in sc_meta.items()
+                if float(info.get("share") or 0.0) > 0
+            }
+        return probs
+
     if delta < 0.002:
-        cache[key] = market_probabilities(lh, la)
+        cache[key] = _with_scorers(lh, la)
         return cache[key]
     lo, hi = (0.0, 0.8) if sgn > 0 else (-0.8, 0.0)
     for _ in range(14):
@@ -259,7 +281,7 @@ def _view_probs(c, p_view, cache, min_delta=0.008):
             lo = mid
         else:
             hi = mid
-    cache[key] = market_probabilities(*lam((lo + hi) / 2))
+    cache[key] = _with_scorers(*lam((lo + hi) / 2))
     return cache[key]
 
 

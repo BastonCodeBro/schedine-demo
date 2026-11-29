@@ -5,6 +5,8 @@ Ogni mercato ha un insieme di esiti; ogni esito e' un predicato sul punteggio
 Lo stesso predicato serve sia a calcolare le probabilita' sia a refertare le giocate.
 """
 import math
+import re
+import unicodedata
 from collections import defaultdict
 
 MAX_G = 8  # gol massimi per squadra considerati nella matrice dei punteggi
@@ -69,6 +71,7 @@ def _build():
         {"1": lambda h, a: h > a, "X": lambda h, a: h == a, "2": lambda h, a: h < a})
     for line in (0.5, 1.5):
         add(f"HTOU{line:g}", f"U/O {line:g} primo tempo", "ht", _ou(line))
+    add("SCORER", "Marcatore (Segna sì)", "ft", {}, exclusive=False)
     return m
 
 
@@ -266,10 +269,64 @@ def consensus_probabilities(odds):
     return fair
 
 
+def _norm_player(name):
+    s = unicodedata.normalize("NFD", str(name or ""))
+    s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
+    return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
+
+
+def add_scorer_markets(odds, lh, la, home_scorers=None, away_scorers=None, margin=0.10):
+    """Aggiunge il mercato SCORER (Marcatore nei 90') con quote stimate dal modello di Poisson.
+
+    home_scorers / away_scorers: liste di dict {'name': str, 'share': float, 'goals': int, 'pos': str}
+    Restituisce una mappa {nome_giocatore: {'side': 'home'|'away', 'share': float}} da salvare in extra.
+    """
+    meta = {}
+    if not home_scorers and not away_scorers:
+        return meta
+    for side, lam, plist in (("home", lh, home_scorers or ()), ("away", la, away_scorers or ())):
+        if not lam or lam <= 0.05:
+            continue
+        for pl in plist:
+            name = str(pl.get("name") or "").strip()
+            share = float(pl.get("share") or 0.0)
+            if not name or share <= 0.02:
+                continue
+            p = 1.0 - math.exp(-lam * share)
+            if not 0.08 <= p <= 0.72:
+                continue
+            price = round(max(1.30, min(15.0, 1.0 / (p * (1.0 + margin)))), 2)
+            odds.setdefault("SCORER", {}).setdefault(name, {})[EST_BOOK] = price
+            meta[name] = {"side": side, "share": round(share, 4)}
+    return meta
+
+
 def settle_leg(mkt, sel, score):
     """Esito di una selezione dato il punteggio: 'won', 'lost' o 'void'."""
+    if not score:
+        return "void"
+    if mkt == "SCORER":
+        scorers = score.get("scorers")
+        if scorers is None:
+            return "void"
+        target = _norm_player(sel)
+        if not target:
+            return "void"
+        t_parts = target.split()
+        t_last = t_parts[-1] if t_parts else ""
+        for sc in scorers:
+            ns = _norm_player(sc)
+            if not ns:
+                continue
+            if ns == target:
+                return "won"
+            s_parts = ns.split()
+            if t_last and len(t_last) >= 4 and s_parts and s_parts[-1] == t_last:
+                if len(t_parts) == 1 or len(s_parts) == 1 or t_parts[0][0] == s_parts[0][0]:
+                    return "won"
+        return "lost"
     m = MARKETS.get(mkt)
-    if m is None or sel not in m.sels or not score:
+    if m is None or sel not in m.sels:
         return "void"
     if m.scope == "ht":
         if score.get("hth") is None:

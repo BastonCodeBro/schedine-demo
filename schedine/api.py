@@ -302,7 +302,7 @@ def intel_feed(engine, limit=40):
     return out[:int(limit)]
 
 
-PLAY_MARKETS = ("1X2", "DC", "DNB", "OU1.5", "OU2.5", "OU3.5", "GGNG", "MG", "HT1X2")
+PLAY_MARKETS = ("1X2", "DC", "DNB", "OU1.5", "OU2.5", "OU3.5", "GGNG", "MG", "HT1X2", "SCORER")
 TOP_LEAGUES = {"700", "740", "730", "720", "710", "775", "776", "20296", "715", "725", "3907", "3911",
                "770", "760", "630", "3931", "3914", "3921", "3927", "3918", "3954", "3901", "3955"}
 

@@ -119,6 +119,7 @@ function pickText(l) {
   const m = String(l.market || ""), s = String(l.selection || l.sel || "");
   const ln = x => (Number(x) > 0 ? "+" : "") + Number(x);
   let r;
+  if (m === "SCORER") return `Marcatore: ${s}`;
   if (m === "1X2" || m === "DC") return s;
   if (m === "HT1X2") return `${s} 1°T`;
   if (m === "DNB") return `DNB ${s}`;
@@ -141,6 +142,7 @@ function pickLong(l) {
   const esito = x => x === "1" ? `Vince ${H}` : x === "2" ? `Vince ${A}` : x === "X" ? "Pareggio" : x;
   const gol = n => n === 1 ? "1 gol" : `${n} gol`;
   let r;
+  if (m === "SCORER") return `${s} segna almeno un gol nei 90'`;
   if (m === "1X2") return esito(s);
   if (m === "HT1X2") return s === "X" ? "Pareggio nel primo tempo" : `${esito(s)} il primo tempo`;
   if (m === "DC") return s === "1X" ? `${H} vince o pareggia` : s === "X2" ? `${A} vince o pareggia` : s === "12" ? "Non finisce in pareggio" : s;
@@ -459,6 +461,7 @@ const TOP_ORDER = ["730", "775", "700", "740", "720", "710", "776", "20296", "39
 
 function switchView(v, { scroll = true } = {}) {
   if (!$(`view-${v}`)) v = "dash";
+  if (activeView === "chat" && v !== "chat") stopSofiaChatAudio();
   activeView = v;
   document.body.dataset.view = v;
   document.querySelectorAll(".view").forEach(el => el.hidden = el.id !== `view-${v}`);
@@ -469,6 +472,7 @@ function switchView(v, { scroll = true } = {}) {
   });
   if (v === "live") { fetchLiveScoreboard(true); }
   if (v === "dash") { loadFeed(); }
+  if (v === "chat") { renderSofiaChat(); }
   renderCartBar();
   if (scroll) window.scrollTo({ top: 0, behavior: "smooth" });
 }
@@ -1532,13 +1536,19 @@ function renderFeedTabs() {
   const nf = FOLLOW.size;
   const na = (PODCAST?.daily_posts || []).length;
   $("feedTabs").innerHTML = [
-    ["all", "Per te"],
-    ["audio", na ? `🎙️ Audio (${na})` : "🎙️ Audio"],
+    ["all", "Tutti"],
+    ["slips", "Schedine"],
     ["follow", nf ? `Seguiti (${nf})` : "Seguiti"],
     ["pending", "In corso"],
     ["done", "Concluse"],
+    ["audio", na ? `🎙️ Audio (${na})` : "🎙️ Audio"],
   ].map(([v, l]) => `<button type="button" role="tab" aria-selected="${feedTab === v}" class="${feedTab === v ? "on" : ""}" data-ft="${v}">${l}</button>`).join("");
-  $("feedTabs").querySelectorAll("[data-ft]").forEach(b => b.onclick = () => { feedTab = b.dataset.ft; FEED_ORDER = null; renderFeedTabs(); loadFeed(); });
+  $("feedTabs").querySelectorAll("[data-ft]").forEach(b => b.onclick = () => {
+    feedTab = b.dataset.ft;
+    resetFeedState();
+    renderFeedTabs();
+    loadFeed();
+  });
 }
 
 function renderChart(h) {
@@ -3547,70 +3557,25 @@ function wireAudioPosts(root) {
   });
 }
 let feedSeq = 0;
-async function loadFeed() {
-  const seq = ++feedSeq;
-  let rows = ALLSLIPS || [];
-  if (!STATIC && STATIC !== null) { try { rows = await api("api/slips?limit=120"); } catch (e) {} }
-  if (seq !== feedSeq || !Array.isArray(rows)) return;
-  if (socialBusy()) return;  // non cancellare un commento mentre lo si scrive
-  for (const sl of rows) for (const l of (sl.legs || [])) regLogoPair(l.event_id, l.home, l.away, l.home_logo, l.away_logo);
-  indexTeamLogos();
-  const evMap = playableEvents();
-  const daily = (PODCAST?.daily_posts || []).filter(p => p && p.audio_url);
-  if (feedTab === "audio") {
-    $("feed").innerHTML = daily.length
-      ? daily.map(p => audioPostHTML(p, evMap)).join("")
-      : `<div class="card empty">Nessun post audio pubblicato oggi: arriva al prossimo giro!</div>`;
-    wireDossierButtons($("feed"));
-    wireAudioPosts($("feed"));
-    return;
-  }
-  const entries = feedEntries(rows, daily, evMap);
-  const filtered = entries.filter(x => {
-    if (feedTab === "follow") return FOLLOW.has(x.author);
-    if (feedTab === "pending") return x.slip && x.slip.status === "pending";
-    if (feedTab === "done") return x.slip && x.slip.status !== "pending";
-    return true;
-  });
-  let list, caughtAt = -1;
-  if (feedTab === "all") {
-    list = feedForYou(filtered);
-    caughtAt = list.findIndex((x, i) => i > 0 && x.seenBefore && !list[i - 1].seenBefore);
-  } else {
-    // Seguiti, In corso, Concluse: ordine cronologico (ultimo avvenimento in alto)
-    list = filtered.sort((a, b) => (b.act || 0) - (a.act || 0)).slice(0, 45);
-    $("newPostsPill") && ($("newPostsPill").hidden = true);
-  }
-  let empty = "Nessuna schedina qui per ora.";
-  if (feedTab === "follow" && !FOLLOW.size) empty = "Non segui ancora nessuno. Apri il profilo di un agente o di una persona e premi <b>Segui</b>: qui vedrai solo i loro post.";
-  else if (feedTab === "follow") empty = "Chi segui non ha ancora pubblicato niente.";
-  else if (feedTab === "pending") empty = "Nessuna schedina in corso in questo momento.";
-  const items = [];
-  list.forEach((x, i) => {
-    const h = x.html();
-    if (!h) return;
-    if (i === caughtAt) items.push(`<div class="feed-caught"><span>✓</span><div><b>Sei in pari</b><br>Hai visto tutti i post nuovi: qui sotto quelli già visti.</div></div>`);
-    items.push(`<div class="fi" data-fk="${esc(x.key)}">${h}</div>`);
-  });
-  $("feed").innerHTML = items.length ? items.join("") : `<div class="card empty">${empty}</div>`;
-  wireDossierButtons($("feed"));
-  wireAudioPosts($("feed"));
-  observeFeedSeen();
-}
-
-/* ---------- Feed "Per te": come i social network ----------
-   Ogni post riceve un punteggio = novita' x interesse per te x coinvolgimento:
-   - novita': l'ultimo avvenimento del post (pubblicazione, esito, commenti) perde meta' peso ogni 10 ore;
-   - interesse: chi segui, le tue schedine, le partite che hai giocato anche tu, i post dove hai commentato,
-     le persone con cui interagisci, le partite in diretta adesso;
-   - coinvolgimento: commenti, reazioni e condivisioni (di piu' se recenti).
-   I post gia' visti scendono (a meno di commenti nuovi), lo stesso autore non compare troppe volte di fila
-   e l'ordine non cambia mentre leggi: i post nuovi aspettano il tasto "N nuovi post". */
-const FEED_HALF_LIFE_H = 10;
 let FEED_SEEN = {};
 try { const v = JSON.parse(localStorage.getItem("cb_feed_seen") || "{}"); if (v && typeof v === "object") FEED_SEEN = v; } catch (e) {}
 const FEED_SEEN_START = { ...FEED_SEEN };   // cosa era gia' visto all'apertura del sito
-let FEED_ORDER = null, FEED_RANKED_AT = 0, FEED_PENDING_NEW = [], FEED_FIRST = [];
+let FEED_TAB_ACTIVE = null;
+let FEED_SNAPSHOT_KEYS = null;   // tutte le chiavi note dell'intero feed (evita falsi "nuovi post")
+let FEED_RENDERED_KEYS = [];     // ordine corrente mostrato sullo schermo
+let FEED_PENDING_NEW = [];       // chiavi DAVVERO nuove arrivate dopo il caricamento
+let FEED_LIMIT = 25;
+let FEED_LAST_MAP = new Map();
+
+function resetFeedState() {
+  FEED_TAB_ACTIVE = null;
+  FEED_SNAPSHOT_KEYS = null;
+  FEED_RENDERED_KEYS = [];
+  FEED_PENDING_NEW = [];
+  FEED_LIMIT = 25;
+  renderNewPostsPill();
+}
+
 function saveFeedSeen() {
   const keys = Object.keys(FEED_SEEN);
   if (keys.length > 500) {
@@ -3618,6 +3583,7 @@ function saveFeedSeen() {
   }
   try { localStorage.setItem("cb_feed_seen", JSON.stringify(FEED_SEEN)); } catch (e) {}
 }
+
 let feedObserver = null;
 const feedTimers = new Map();
 function observeFeedSeen() {
@@ -3641,141 +3607,198 @@ function observeFeedSeen() {
   feedTimers.clear();
   $("feed").querySelectorAll(".fi[data-fk]").forEach(el => feedObserver.observe(el));
 }
-function engagementOf(key, now) {
-  const th = threadFor(key), sh = sharesFor(key);
-  const reacts = Object.values(REACTIONS[key] || {}).reduce((n, v) => n + (Number(v) || 0), 0);
-  const lastC = th.all.length ? ts0(th.all[th.all.length - 1].t) : 0;
-  const recentC = th.all.filter(c => now - ts0(c.t) < 3 * 3600_000).length;
-  return { nC: th.all.length, nS: sh.length, nR: reacts, lastC, recentC };
-}
+
 function feedEntries(rows, daily, evMap) {
   const out = [];
-  const social = feedTab === "all" || feedTab === "follow";
+  const slipByKey = new Map();
+  const liveNow = new Set(Object.values(LIVE_BY_ID || {}).filter(m => m && m.state === "in").map(m => m.id));
+
   for (const sl of [...rows, ...USER_SLIPS]) {
     const key = `${sl.bot_id}:${sl.id}`;
-    out.push({ key, kind: "slip", t: ts0(sl.created_at), act: Math.max(ts0(sl.created_at), ts0(sl.settled_at)), author: sl.bot_id, slip: sl, html: () => slipHTML(sl, false, evMap) });
+    const isLive = sl.status === "pending" && (sl.legs || []).some(l => liveNow.has(l.event_id));
+    const entry = {
+      key, kind: "slip",
+      t: ts0(sl.created_at),
+      act: Math.max(ts0(sl.created_at), ts0(sl.settled_at)),
+      author: sl.bot_id,
+      slip: sl,
+      isLive,
+      html: () => slipHTML(sl, false, evMap),
+    };
+    slipByKey.set(key, entry);
+    out.push(entry);
   }
-  if (social) {
+
+  const includeSocial = feedTab === "all" || feedTab === "follow";
+  if (includeSocial) {
+    const seenShareTarget = new Set();
     for (const it of SOCIAL) {
-      if (it.kind === "update") out.push({ key: `upd:${it.id}`, kind: "update", it, t: ts0(it.created_at), act: ts0(it.created_at), author: it.bot_id, html: () => updateHTML(it) });
-      else if (it.kind === "status") out.push({ key: it.post_key, kind: "status", it, t: ts0(it.created_at), act: ts0(it.created_at), author: it.bot_id, html: () => statusHTML(it) });
-      else if (it.kind === "share") out.push({ key: `sha:${it.id}`, kind: "share", target: it.post_key, t: ts0(it.created_at), act: ts0(it.created_at), author: it.bot_id, html: () => shareHTML({ id: it.bot_id, name: it.bot_name, text: it.text, key: it.post_key, t: it.created_at }) });
+      const t = ts0(it.created_at);
+      if (it.kind === "update") {
+        // Evita di duplicare nel feed un aggiornamento live/esito di una schedina gia' recente:
+        // aggiorna semplicemente l'orario di attivita' della schedina originale.
+        const parent = it.post_key ? slipByKey.get(it.post_key) : null;
+        if (parent && Math.abs(t - parent.t) < 24 * 3600_000) {
+          if (t > parent.act) parent.act = t;
+          continue;
+        }
+        out.push({ key: `upd:${it.id}`, kind: "update", it, t, act: t, author: it.bot_id, isLive: it.ref?.what === "live", html: () => updateHTML(it) });
+      } else if (it.kind === "status") {
+        out.push({ key: it.post_key, kind: "status", it, t, act: t, author: it.bot_id, isLive: false, html: () => statusHTML(it) });
+      } else if (it.kind === "share") {
+        // Al massimo una condivisione per lo stesso post per evitare spam ripetitivo
+        if (it.post_key && seenShareTarget.has(it.post_key)) continue;
+        if (it.post_key) seenShareTarget.add(it.post_key);
+        out.push({ key: `sha:${it.id}`, kind: "share", target: it.post_key, t, act: t, author: it.bot_id, isLive: false, html: () => shareHTML({ id: it.bot_id, name: it.bot_name, text: it.text, key: it.post_key, t: it.created_at }) });
+      }
     }
-    for (const x of USHARES) out.push({ key: `shu:${x.id}`, kind: "share", target: x.post_key, t: ts0(x.created_at), act: ts0(x.created_at), author: x.user_id, html: () => shareHTML({ id: x.user_id, name: x.username || "Giocatore", text: x.body, key: x.post_key, t: x.created_at }) });
+    for (const x of USHARES) {
+      const t = ts0(x.created_at);
+      out.push({ key: `shu:${x.id}`, kind: "share", target: x.post_key, t, act: t, author: x.user_id, isLive: false, html: () => shareHTML({ id: x.user_id, name: x.username || "Giocatore", text: x.body, key: x.post_key, t: x.created_at }) });
+    }
     for (const p of daily) {
       const t = ts0(p.created_at) || ts0(PODCAST?.daily_date);
-      out.push({ key: `audio:${p.id}`, kind: "audio", t, act: t, author: p.bot_id, html: () => audioPostHTML(p, evMap) });
+      out.push({ key: `audio:${p.id}`, kind: "audio", t, act: t, author: p.bot_id, isLive: false, html: () => audioPostHTML(p, evMap) });
     }
   }
   return out;
 }
-function feedScore(x, ctx) {
-  const now = ctx.now;
-  const engKey = x.kind === "share" ? x.target : x.key;
-  const e = engagementOf(engKey, now);
-  const act = Math.max(x.act || x.t || 0, e.lastC);
-  const ageH = Math.max(0, (now - act) / 3600_000);
-  if (ageH > 96) return 0;
-  const fresh = Math.pow(0.5, ageH / FEED_HALF_LIFE_H) + 0.02;
 
-  let base = 1;
-  const sl = x.slip;
-  if (x.kind === "slip") {
-    if (sl.status === "pending") base = (sl.legs || []).some(l => ctx.liveNow.has(l.event_id)) ? 1.6 : 1.0;
-    else base = sl.status === "won" ? (Number(sl.total_odds) >= 3 ? 1.15 : 0.9) : 0.7;
-  } else if (x.kind === "update") base = (x.it?.ref?.status === "won" ? 1.3 : 1.0) * (x.it?.ref?.what === "live" ? 1.25 : 1);
-  else if (x.kind === "share") base = 0.85;
-  else if (x.kind === "status") base = x.it?.ref?.topic === "domanda" || x.it?.ref?.to_user === ctx.me ? 1.2 : 0.95;
-  else if (x.kind === "audio") base = 0.95;
-
-  let aff = 1;
-  if (FOLLOW.has(x.author)) aff += 1.2;
-  if (ctx.me && x.author === ctx.me) aff += 0.7;
-  if (ctx.me && x.kind === "share" && String(x.target || "").startsWith(ctx.me + ":")) aff += 1.2;   // hanno condiviso un tuo post
-  if (ctx.commented.has(engKey)) aff += 0.6;
-  if (ctx.talkedWith.has(x.author)) aff += 0.3;
-  const legs = sl ? (sl.legs || []) : x.kind === "update" ? (postByKey(x.it?.post_key)?.legs || []) : [];
-  if (legs.some(l => ctx.myEvents.has(l.event_id))) aff += 1.0;   // parla di una partita che hai giocato anche tu
-  if (ctx.topAgents.has(x.author)) aff += 0.1;
-
-  const eng = 1 + Math.min(1.5, 0.12 * e.nC + 0.08 * e.nR + 0.2 * e.nS) + Math.min(0.9, 0.3 * e.recentC);
-
-  let seen = 1;
-  const sAt = FEED_SEEN[x.key];
-  if (sAt && now - sAt > 5 * 60_000 && !(e.lastC > sAt)) seen = 0.3;
-  return base * aff * eng * fresh * seen;
+function sortFeedClean(entries) {
+  // Ordine cronologico pulito: prima eventuali schedine con partite in diretta adesso (se recenti),
+  // poi tutto il resto in ordine rigorosamente dal piu' recente al meno recente.
+  const now = Date.now();
+  return [...entries].sort((a, b) => {
+    const aLive = a.isLive && (now - (a.act || a.t || 0) < 36 * 3600_000) ? 1 : 0;
+    const bLive = b.isLive && (now - (b.act || b.t || 0) < 36 * 3600_000) ? 1 : 0;
+    if (aLive !== bLive) return bLive - aLive;
+    return (b.act || b.t || 0) - (a.act || a.t || 0);
+  });
 }
-function feedContext() {
-  const me = ME?.id || "";
-  const myEvents = new Set(myBetLegsByEvent().keys());
-  if (me) for (const s of USER_SLIPS) if (s.bot_id === me) for (const l of (s.legs || [])) if (l.event_id) myEvents.add(l.event_id);
-  const commented = new Set(), talkedWith = new Set();
-  if (me) for (const c of UCOMMENTS) if (c.user_id === me) {
-    commented.add(c.post_key);
-    const owner = String(c.post_key || "").split(":")[0];
-    if (owner && owner !== me) talkedWith.add(owner);
+
+function renderFeedList() {
+  const byKey = FEED_LAST_MAP;
+  const visibleKeys = FEED_RENDERED_KEYS.slice(0, FEED_LIMIT);
+  const list = visibleKeys.map(k => byKey.get(k)).filter(Boolean);
+  for (const x of list) x.seenBefore = Boolean(FEED_SEEN_START[x.key]);
+  const caughtAt = (feedTab === "all" || feedTab === "slips")
+    ? list.findIndex((x, i) => i > 0 && x.seenBefore && !list[i - 1].seenBefore)
+    : -1;
+
+  let empty = "Nessuna schedina qui per ora.";
+  if (feedTab === "follow" && !FOLLOW.size) empty = "Non segui ancora nessuno. Apri il profilo di un agente o di una persona e premi <b>Segui</b>: qui vedrai solo i loro post.";
+  else if (feedTab === "follow") empty = "Chi segui non ha ancora pubblicato niente.";
+  else if (feedTab === "pending") empty = "Nessuna schedina in corso in questo momento.";
+
+  const items = [];
+  list.forEach((x, i) => {
+    const h = x.html();
+    if (!h) return;
+    if (i === caughtAt) items.push(`<div class="feed-caught"><span>✓</span><div><b>Sei in pari</b><br>Hai visto tutti i post nuovi: qui sotto quelli già visti.</div></div>`);
+    items.push(`<div class="fi" data-fk="${esc(x.key)}">${h}</div>`);
+  });
+
+  const remaining = FEED_RENDERED_KEYS.length - visibleKeys.length;
+  if (remaining > 0) {
+    items.push(`<button type="button" class="btn" id="feedMoreBtn" style="width:100%;margin:4px 0 12px">Mostra altri post (${remaining} rimasti)</button>`);
   }
-  const liveNow = new Set(Object.values(LIVE_BY_ID || {}).filter(m => m && m.state === "in").map(m => m.id));
-  const topAgents = new Set([...(S?.bots || [])].sort((a, b) => (b.equity || 0) - (a.equity || 0)).slice(0, 2).map(b => b.id));
-  return { now: Date.now(), me, myEvents, commented, talkedWith, liveNow, topAgents };
+
+  $("feed").innerHTML = items.length ? items.join("") : `<div class="card empty">${empty}</div>`;
+  wireDossierButtons($("feed"));
+  wireAudioPosts($("feed"));
+  if ($("feedMoreBtn")) $("feedMoreBtn").onclick = () => { FEED_LIMIT += 25; renderFeedList(); };
+  observeFeedSeen();
 }
-function rankForYou(entries) {
-  const ctx = feedContext();
-  const pool = entries.map(x => ({ x, s: feedScore(x, ctx) })).filter(o => o.s > 0);
-  // varieta': lo stesso autore perde punti se e' appena comparso
-  const out = [], recent = [];
-  while (pool.length && out.length < 45) {
-    let bi = 0, bv = -1;
-    for (let i = 0; i < pool.length; i++) {
-      const rep = recent.filter(a => a === pool[i].x.author).length;
-      const v = pool[i].s * Math.pow(0.6, rep);
-      if (v > bv) { bv = v; bi = i; }
-    }
-    const o = pool.splice(bi, 1)[0];
-    out.push(o.x);
-    recent.push(o.x.author); if (recent.length > 4) recent.shift();
-  }
-  return out;
-}
-function feedForYou(entries) {
-  const byKey = new Map(entries.map(x => [x.key, x]));
-  for (const x of entries) x.seenBefore = Boolean(FEED_SEEN_START[x.key]);
-  const atTop = (window.scrollY || 0) < 120;
-  const stale = Date.now() - FEED_RANKED_AT > 5 * 60_000;
-  if (!FEED_ORDER || FEED_ORDER.tab !== feedTab || (atTop && stale && !socialBusy())) {
-    let ranked = rankForYou(entries);
-    if (FEED_FIRST.length) {   // dopo "N nuovi post": i nuovi in cima
-      const first = new Set(FEED_FIRST);
-      ranked = [...ranked.filter(x => first.has(x.key)), ...ranked.filter(x => !first.has(x.key))];
-      FEED_FIRST = [];
-    }
-    FEED_ORDER = { tab: feedTab, keys: ranked.map(x => x.key) };
-    FEED_RANKED_AT = Date.now(); FEED_PENDING_NEW = [];
-    renderNewPostsPill();
-    return ranked;
-  }
-  // ordine fermo mentre leggi: i tuoi post nuovi vanno subito in alto, gli altri aspettano il tasto
-  const known = new Set(FEED_ORDER.keys);
-  const fresh = entries.filter(x => !known.has(x.key)).sort((a, b) => (b.act || 0) - (a.act || 0));
-  const mineNew = fresh.filter(x => ME && x.author === ME.id);
-  FEED_PENDING_NEW = fresh.filter(x => !(ME && x.author === ME.id) && Date.now() - (x.act || 0) < 6 * 3600_000).map(x => x.key);
-  if (mineNew.length) FEED_ORDER.keys = [...mineNew.map(x => x.key), ...FEED_ORDER.keys];
-  renderNewPostsPill();
-  return FEED_ORDER.keys.map(k => byKey.get(k)).filter(Boolean);
-}
+
 function renderNewPostsPill() {
   const pill = $("newPostsPill");
   if (!pill) return;
-  const n = feedTab === "all" ? FEED_PENDING_NEW.length : 0;
+  const n = FEED_PENDING_NEW.length;
   pill.hidden = n === 0;
   pill.textContent = `↑ ${n === 1 ? "1 nuovo post" : `${n} nuovi post`}`;
 }
+
 if ($("newPostsPill")) $("newPostsPill").onclick = () => {
-  FEED_FIRST = FEED_PENDING_NEW; FEED_ORDER = null; FEED_PENDING_NEW = [];
+  if (!FEED_PENDING_NEW.length) { renderNewPostsPill(); return; }
+  const toPrepend = FEED_PENDING_NEW.filter(k => FEED_LAST_MAP.has(k));
+  const prepSet = new Set(toPrepend);
+  if (FEED_SNAPSHOT_KEYS) for (const k of toPrepend) FEED_SNAPSHOT_KEYS.add(k);
+  FEED_RENDERED_KEYS = [...toPrepend, ...FEED_RENDERED_KEYS.filter(k => !prepSet.has(k))];
+  FEED_LIMIT = Math.max(FEED_LIMIT, 25 + toPrepend.length);
+  FEED_PENDING_NEW = [];
   renderNewPostsPill();
+  renderFeedList();
   window.scrollTo({ top: 0, behavior: "smooth" });
-  loadFeed();
 };
+
+async function loadFeed() {
+  const seq = ++feedSeq;
+  let rows = ALLSLIPS || [];
+  if (!STATIC && STATIC !== null) { try { rows = await api("api/slips?limit=120"); } catch (e) {} }
+  if (seq !== feedSeq || !Array.isArray(rows)) return;
+  if (socialBusy()) return;  // non cancellare un commento mentre lo si scrive
+  for (const sl of rows) for (const l of (sl.legs || [])) regLogoPair(l.event_id, l.home, l.away, l.home_logo, l.away_logo);
+  indexTeamLogos();
+  const evMap = playableEvents();
+  const daily = (PODCAST?.daily_posts || []).filter(p => p && p.audio_url);
+  if (feedTab === "audio") {
+    FEED_PENDING_NEW = [];
+    renderNewPostsPill();
+    $("feed").innerHTML = daily.length
+      ? daily.map(p => audioPostHTML(p, evMap)).join("")
+      : `<div class="card empty">Nessun post audio pubblicato oggi: arriva al prossimo giro!</div>`;
+    wireDossierButtons($("feed"));
+    wireAudioPosts($("feed"));
+    return;
+  }
+
+  const entries = feedEntries(rows, daily, evMap);
+  const filtered = entries.filter(x => {
+    if (feedTab === "slips") return x.kind === "slip";
+    if (feedTab === "follow") return FOLLOW.has(x.author);
+    if (feedTab === "pending") return x.slip && x.slip.status === "pending";
+    if (feedTab === "done") return x.slip && x.slip.status !== "pending";
+    return true;
+  });
+
+  const sorted = sortFeedClean(filtered);
+  const byKey = new Map(sorted.map(x => [x.key, x]));
+  FEED_LAST_MAP = byKey;
+
+  if (!FEED_SNAPSHOT_KEYS || FEED_TAB_ACTIVE !== feedTab) {
+    // Primo caricamento del tab: salva TUTTE le chiavi presenti nello snapshot (nessun falso "nuovo post")
+    FEED_TAB_ACTIVE = feedTab;
+    FEED_SNAPSHOT_KEYS = new Set(sorted.map(x => x.key));
+    FEED_RENDERED_KEYS = sorted.map(x => x.key);
+    FEED_PENDING_NEW = [];
+    renderNewPostsPill();
+    renderFeedList();
+    return;
+  }
+
+  // Aggiornamento in background mentre l'utente legge:
+  // individua solo i post DAVVERO assenti dallo snapshot precedente
+  const trulyNew = sorted.filter(x => !FEED_SNAPSHOT_KEYS.has(x.key));
+  const mineNew = trulyNew.filter(x => ME && x.author === ME.id);
+  const othersNew = trulyNew.filter(x => !(ME && x.author === ME.id));
+
+  if (mineNew.length) {
+    const mineKeys = mineNew.map(x => x.key);
+    for (const k of mineKeys) FEED_SNAPSHOT_KEYS.add(k);
+    const mSet = new Set(mineKeys);
+    FEED_RENDERED_KEYS = [...mineKeys, ...FEED_RENDERED_KEYS.filter(k => !mSet.has(k))];
+  }
+
+  // Mantieni solo chiavi ancora esistenti nei nuovi pendenti + aggiungi eventuali nuovi arrivati
+  const pendSet = new Set(FEED_PENDING_NEW.filter(k => byKey.has(k) && !FEED_SNAPSHOT_KEYS.has(k)));
+  for (const x of othersNew) pendSet.add(x.key);
+  FEED_PENDING_NEW = [...pendSet].sort((a, b) => ((byKey.get(b)?.act || 0) - (byKey.get(a)?.act || 0)));
+
+  // Aggiorna i contenuti delle card gia' renderizzate (es. nuovi commenti o esiti) senza spostare l'ordine
+  FEED_RENDERED_KEYS = FEED_RENDERED_KEYS.filter(k => byKey.has(k));
+  renderNewPostsPill();
+  renderFeedList();
+}
 
 function renderMarkets(rows) {
   $("markets").innerHTML = `<tr><th>Tipo di giocata</th><th class="r">Giocate</th><th class="r">Indovinate</th><th class="r">Rendimento</th></tr>` +
@@ -4854,37 +4877,51 @@ function localSofiaReply(msg) {
     return { text: `Valutazione della tua bozza (${CART.length} selezioni): ${chk?.badge || "OK"} (~${chk?.probPct || "?"}%).\n${lines}`, picks: [] };
   }
   const evMap = playableEvents();
-  const hits = INTEL.filter(r => evMap.has(r.event_id) && q.split(/\s+/).some(w => w.length >= 4 && `${r.home} ${r.away} ${r.league}`.toLowerCase().includes(w))).slice(0, 2);
-  const pool = hits.length ? hits : INTEL.filter(r => evMap.has(r.event_id)).slice(0, 2);
-  if (!pool.length) return { text: "Non ci sono ancora abbastanza quote aperte in questo momento.", picks: [] };
+  const wantScorer = /marcat|segn|bomber|attaccant/.test(q);
+  const countM = q.match(/\b([1-8])\b/);
+  const wantedN = countM ? Math.min(6, Math.max(1, Number(countM[1]))) : (q.includes("singola") ? 1 : 2);
+  const words = q.split(/\s+/).filter(w => w.length >= 4);
+  const scored = [...evMap.values()].map(ev => {
+    const hay = `${ev.home} ${ev.away} ${ev.league} ${ev.country} ${Object.keys(ev.odds?.SCORER || {}).join(" ")}`.toLowerCase();
+    const hit = words.reduce((acc, w) => acc + (hay.includes(w) ? 1 : 0), 0);
+    const hasSc = wantScorer && ev.odds?.SCORER ? 1 : 0;
+    return { ev, hit, hasSc };
+  }).sort((a, b) => (b.hit - a.hit) || (b.hasSc - a.hasSc) || (Date.parse(a.ev.kickoff) - Date.parse(b.ev.kickoff)));
+  if (!scored.length) return { text: "Non ci sono ancora abbastanza quote aperte in questo momento.", picks: [] };
   const picks = [];
   const lines = [];
   let tot = 1;
-  for (const r of pool) {
-    const ev = evMap.get(r.event_id);
-    if (!ev) continue;
+  for (const { ev } of scored) {
+    if (picks.length >= wantedN) break;
     let chosen = null;
-    for (const [m, sels] of [["1X2", ["1", "2", "X"]], ["DC", ["1X", "X2"]], ["OU2.5", ["Over", "Under"]], ["GGNG", ["GG", "NG"]]]) {
-      for (const s of sels) {
-        const pk = ev.odds?.[m]?.[s];
-        if (pk && pk.o >= 1.15 && pk.o <= 4.5) { chosen = { m, s, pk }; break; }
+    if (wantScorer && ev.odds?.SCORER) {
+      const sc = Object.entries(ev.odds.SCORER).filter(([, pk]) => pk && pk.o >= 1.4 && pk.o <= 5.0).sort((a, b) => a[1].o - b[1].o)[0];
+      if (sc) chosen = { m: "SCORER", s: sc[0], pk: sc[1] };
+    }
+    if (!chosen) {
+      for (const [m, sels] of [["1X2", ["1", "2", "X"]], ["DC", ["1X", "X2"]], ["OU2.5", ["Over", "Under"]], ["GGNG", ["GG", "NG"]]]) {
+        for (const s of sels) {
+          const pk = ev.odds?.[m]?.[s];
+          if (pk && pk.o >= 1.15 && pk.o <= 4.5) { chosen = { m, s, pk }; break; }
+        }
+        if (chosen) break;
       }
-      if (chosen) break;
     }
     if (!chosen) continue;
+    const it = INTEL.find(r => r.event_id === ev.id);
     const lbl = pickText({ market: chosen.m, selection: chosen.s });
     tot *= chosen.pk.o;
     picks.push({
       event_id: ev.id, home: ev.home, away: ev.away, league: ev.league, kickoff: ev.kickoff,
-      market: chosen.m, market_label: (CATALOG.labels || {})[chosen.m] || chosen.m, selection: chosen.s,
+      market: chosen.m, market_label: (CATALOG.labels || {})[chosen.m] || (chosen.m === "SCORER" ? "Marcatore (Segna sì)" : chosen.m), selection: chosen.s,
       pick_label: lbl, odds: Math.round(chosen.pk.o * 100) / 100, bookmaker: chosen.pk.b, estimated: !!chosen.pk.e,
-      reason: plainText(r.sintesi) || "gara interessante",
+      reason: plainText(it?.sintesi) || "gara interessante",
     });
-    lines.push(`• **${ev.home} – ${ev.away}** → Giocata **${lbl}** (@${odd(chosen.pk.o)}): ${plainText(r.sintesi) || "sfida equilibrata"}`);
+    lines.push(`• **${ev.home} – ${ev.away}** → **${lbl}** (@${odd(chosen.pk.o)}): ${plainText(it?.sintesi) || "buona quota nel palinsesto"}`);
   }
-  if (!picks.length) return { text: "Al momento non ho quote aperte pronte per una schedina.", picks: [] };
+  if (!picks.length) return { text: "Al momento non ho quote aperte pronte per questa richiesta.", picks: [] };
   return {
-    text: `Ecco una proposta a formato schedina:\n${lines.join("\n")}\nQuota totale stimata: **${odd(tot)}** (solo euro virtuali).`,
+    text: `Ecco la proposta richiesta:\n${lines.join("\n")}\nQuota totale stimata: **${odd(tot)}** (solo euro virtuali).`,
     picks,
   };
 }
@@ -4916,7 +4953,6 @@ function addPicksToCart(picks, fromWho = "Sofia") {
 }
 function loadSofiaPicks(picks) {
   addPicksToCart(picks, "Sofia");
-  closeSofiaModal();
 }
 async function speakSofiaChat(idx, btn) {
   const txt = SOFIA_CHAT[idx]?.text || "";
@@ -4961,15 +4997,17 @@ async function speakSofiaChat(idx, btn) {
   }
 }
 function renderSofiaChat() {
+  if (!$("sofiaLog")) return;
   const chips = [
-    "Consigliami una schedina per oggi",
+    "Consigliami 2 marcatori per oggi",
+    "Schedina da 3 partite per oggi",
     "Chi ha assenze pesanti oggi?",
     ...(CART.length ? ["Cosa ne pensi della mia schedina?"] : []),
   ];
   $("sofiaChips").innerHTML = chips.map(c => `<button type="button" class="seg" data-sc="${esc(c)}">${esc(c)}</button>`).join("");
   $("sofiaChips").querySelectorAll("[data-sc]").forEach(b => b.onclick = () => sendSofiaMsg(b.dataset.sc));
   if (!SOFIA_CHAT.length) {
-    SOFIA_CHAT.push({ role: "bot", text: "Ciao! Sono Sofia. Chiedimi una mini-schedina pronta per oggi, info sulle assenze o un parere sulla tua bozza.", picks: [] });
+    SOFIA_CHAT.push({ role: "bot", text: "Ciao! Sono Sofia. Chiedimi una schedina su misura (numero partite, campionato, quota o marcatori), info sulle assenze o un parere sulla tua bozza.", picks: [] });
   }
   const evMap = playableEvents();
   $("sofiaLog").innerHTML = SOFIA_CHAT.map((m, idx) => {
@@ -4992,25 +5030,17 @@ function renderSofiaChat() {
   $("sofiaLog").querySelectorAll("[data-load-picks]").forEach(b => b.onclick = () => loadSofiaPicks(SOFIA_CHAT[+b.dataset.loadPicks]?.picks));
   $("sofiaLog").scrollTop = $("sofiaLog").scrollHeight;
 }
-function openSofiaModal() {
-  if ($("sofiaModal").hidden) overlayOpened();
-  $("sofiaModal").hidden = false;
-  document.body.classList.add("lock");
-  renderSofiaChat();
-  $("sofiaInput").focus();
-}
-function closeSofiaModal(fromPop = false) {
-  if ($("sofiaModal").hidden) return;
-  stopSofiaChatAudio();
-  if (fromPop !== true) overlayClosed();
-  $("sofiaModal").hidden = true;
-  if (!drawerBot && !mmState && $("authModal").hidden && $("appModal").hidden) document.body.classList.remove("lock");
-}
+function closeSofiaModal() {}
 async function sendSofiaMsg(text) {
   const q = String(text || "").trim();
   if (!q) return;
+  const history = SOFIA_CHAT.filter(m => !m.pending).slice(-8).map(m => ({
+    role: m.role,
+    text: String(m.text || "").slice(0, 320),
+    picks: Array.isArray(m.picks) ? m.picks.map(p => ({ event_id: p.event_id, market: p.market, selection: p.selection })) : [],
+  }));
   SOFIA_CHAT.push({ role: "user", text: q });
-  const waitIdx = SOFIA_CHAT.push({ role: "bot", text: "Sto studiando palinsesto e quote...", picks: [], pending: true }) - 1;
+  const waitIdx = SOFIA_CHAT.push({ role: "bot", text: "Sto studiando palinsesto, marcatori e quote...", picks: [], pending: true }) - 1;
   $("sofiaInput").value = "";
   $("sofiaSend").disabled = true;
   renderSofiaChat();
@@ -5019,7 +5049,7 @@ async function sendSofiaMsg(text) {
     const r = await fetch(`${SB_URL}/functions/v1/chat-sofia`, {
       method: "POST",
       headers: { ...sbHeaders(), "Content-Type": "application/json" },
-      body: JSON.stringify({ message: q, cart: CART, active_event_id: mmState?.eventId || "" }),
+      body: JSON.stringify({ message: q, history, cart: CART, active_event_id: mmState?.eventId || "" }),
     });
     if (r.ok) {
       const d = await r.json();
@@ -5036,9 +5066,12 @@ async function sendSofiaMsg(text) {
   $("sofiaSend").disabled = false;
   renderSofiaChat();
 }
-if ($("sofiaFab")) $("sofiaFab").onclick = openSofiaModal;
-if ($("sofiaClose")) $("sofiaClose").onclick = () => closeSofiaModal();
-if ($("sofiaModal")) $("sofiaModal").onclick = e => { if (e.target === $("sofiaModal")) closeSofiaModal(); };
+if ($("sofiaReset")) $("sofiaReset").onclick = () => {
+  stopSofiaChatAudio();
+  SOFIA_CHAT.length = 0;
+  renderSofiaChat();
+  $("sofiaInput")?.focus();
+};
 if ($("sofiaForm")) $("sofiaForm").onsubmit = e => { e.preventDefault(); sendSofiaMsg($("sofiaInput").value); };
 if ($("sofiaMic")) {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;

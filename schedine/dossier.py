@@ -365,10 +365,21 @@ def dossier_guardrail(dossier, intel_item, market, sel, odds, model_p=None, mark
     flags = set(dos.get("flags") or ())
     it = intel_item or {}
 
-    # 1. Veto esplicito dall'analisi notizie (sconsigliato_su)
+    # 1. Veto esplicito dall'analisi notizie (sconsigliato_su) e assenza marcatore
     avoid = {str(x).strip().lower() for x in (it.get("sconsigliato_su") or ())}
     if sel.lower() in avoid or f"{market}:{sel}".lower() in avoid:
         return False, 0.0, [f"esito {sel} sconsigliato dalle notizie"]
+    if market == "SCORER":
+        all_inj = " ".join(str(x).lower() for x in (
+            list(it.get("assenze_casa") or ()) + list(it.get("assenze_ospite") or ())
+            + list(dos.get("injuries_home") or ()) + list(dos.get("injuries_away") or ())
+        ))
+        parts = [p for p in sel.lower().split() if len(p) >= 4]
+        if all_inj and (sel.lower() in all_inj or (parts and parts[-1] in all_inj)):
+            return False, 0.0, [f"marcatore {sel} tra gli assenti/infortunati"]
+        if odds > 5.0:
+            return False, 0.0, ["marcatore a quota troppo alta"]
+        return True, 0.0, warnings
 
     side = None
     if (market in ("1X2", "DNB", "HT1X2") or market.startswith("AH")) and sel in ("1", "2"):

@@ -461,9 +461,9 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
 MENU = [("1X2", None), ("DC", None), ("DNB", None), ("OU1.5", None), ("OU2.5", None), ("OU3.5", None),
         ("GGNG", None)]
 # Mercati secondari (quote stimate dal modello se i bookmaker non li quotano): Sofia gioca tutti i mercati
-EXTRA_MENU = ("MG", "COMBO", "AH-1.5", "AH+1.5", "AH-2.5", "AH+2.5", "HOU0.5", "HOU1.5", "AOU0.5", "AOU1.5",
+EXTRA_MENU = ("SCORER", "MG", "COMBO", "AH-1.5", "AH+1.5", "AH-2.5", "AH+2.5", "HOU0.5", "HOU1.5", "AOU0.5", "AOU1.5",
               "HT1X2", "HTOU0.5", "HTOU1.5", "OU0.5", "OU4.5", "PD", "CS")
-EXTRA_PER_EVENT = 9
+EXTRA_PER_EVENT = 11
 
 
 def _track_record(db, bot_id="ia"):
@@ -541,11 +541,15 @@ def _menu(cands, used, ctx, max_events=28):
                     sharp = f", sharp {c.sharp * 100:.0f}%" if c.sharp else ""
                     lines.append(f"  {mkt}:{c.sel} @{c.odds:.2f} prob {c.prob * 100:.0f}%{sharp}")
                     index[(f"P{n}", mkt, c.sel)] = c
-        extra = [c for c in cs if c.market in EXTRA_MENU and 1.30 <= c.odds <= 3.60 and 0.27 <= c.prob <= 0.78]
+        extra = [c for c in cs if c.market in EXTRA_MENU and (
+            (c.market == "SCORER" and 1.50 <= c.odds <= 4.50)
+            or (c.market != "SCORER" and 1.30 <= c.odds <= 3.60 and 0.27 <= c.prob <= 0.78)
+        )]
         extra.sort(key=lambda c: (EXTRA_MENU.index(c.market), -c.prob))
         picked, fams = [], {}
-        for c in extra:  # al massimo 2 esiti per mercato, per lasciare spazio a tutti
-            if fams.get(c.market, 0) >= 2:
+        for c in extra:  # al massimo 2 esiti per mercato (4 per i marcatori), per lasciare spazio a tutti
+            cap = 4 if c.market == "SCORER" else 2
+            if fams.get(c.market, 0) >= cap:
                 continue
             fams[c.market] = fams.get(c.market, 0) + 1
             picked.append(c)
@@ -570,7 +574,7 @@ Codici: 1X2, DC doppia chance, DNB draw no bet, OUx Under/Over x gol, GGNG goal/
 MG multigol (es. MG:2-4 = da 2 a 4 gol totali), COMBO esito+U/O 2.5 (es. COMBO:1+Over),
 AH handicap sulla casa (AH-1.5:1 = casa vince con 2+ gol di scarto; AH+1.5:2 = l'ospite non perde con 2+ gol di scarto),
 HOUx/AOUx gol della squadra di casa/ospite Under/Over x, HT1X2 esito del primo tempo, HTOUx Under/Over x nel primo tempo,
-PD pari/dispari dei gol totali, CS risultato esatto. Le quote con ~ sono stimate dal modello (in linea con i bookmaker).
+PD pari/dispari dei gol totali, CS risultato esatto, SCORER marcatore nei 90' (es. SCORER:Lautaro Martínez = segna almeno 1 gol). Le quote con ~ sono stimate dal modello (in linea con i bookmaker).
 {menu}
 
 REGOLE FERREE DI QUALITÀ:
@@ -582,9 +586,9 @@ REGOLE FERREE DI QUALITÀ:
    - "sistema": da 3 a 5 selezioni con correzione d'errore ("2/3", "3/4", "4/5", "3/5"), integrali ("trixie", "yankee") oppure con fisse ("fisse", mettendo le 1-2 fisse come prime selezioni nella lista e specificando "fisse": 1 o 2).
 5. Verifica con la ricerca Google eventuali formazioni ufficiali o assenze dell'ultima ora se possibile.
 6. Se non trovi almeno 2 selezioni davvero convincenti, restituisci 0 schedine.
-7. USA TUTTI I MERCATI: per ogni partita scegli il mercato che esprime meglio la tua lettura (favorita che domina -> AH-1.5 o HOU1.5;
-   partita aperta -> GG, MG:3-5 o COMBO; partita bloccata -> NG, MG:1-3, Under o HTOU; outsider solida -> DC/DNB/AH+1.5).
-   Non fare schedine composte solo da 1X2 e Over/Under: varia i mercati tra le selezioni.
+7. USA TUTTI I MERCATI: per ogni partita scegli il mercato che esprime meglio la tua lettura (favorita che domina -> AH-1.5, HOU1.5 o SCORER sul suo bomber;
+   partita aperta -> GG, MG:3-5, COMBO o SCORER; partita bloccata -> NG, MG:1-3, Under o HTOU; outsider solida -> DC/DNB/AH+1.5).
+   Non fare schedine composte solo da 1X2 e Over/Under: varia i mercati tra le selezioni, includendo anche i Marcatori (SCORER) quando un attaccante in forma affronta una difesa fragile.
 
 Componi da 0 a {left} schedine (preferisci 1 sistema ragionato + 1 multipla, o 2 multiple/sistemi diversi).
 Puntata per schedina tra 1.0 e 3.5 (% del saldo).

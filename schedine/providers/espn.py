@@ -14,11 +14,13 @@ import time
 import urllib.request
 from datetime import datetime, timedelta
 
-from ..markets import add_estimated_markets, consensus_probabilities, fit_lambdas
+from ..dossier import CORE_LEAGUES
+from ..markets import add_estimated_markets, add_scorer_markets, consensus_probabilities, fit_lambdas
 from . import oddsapi
 
 SCOREBOARD = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard"
 LEAGUES = "https://site.api.espn.com/apis/site/v2/leagues/dropdown?sport=soccer&limit=1000"
+ROSTER_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/teams/{tid}/roster"
 
 COUNTRY = {
     "ita": "Italia", "eng": "Inghilterra", "esp": "Spagna", "ger": "Germania", "fra": "Francia",
@@ -164,17 +166,27 @@ def parse_score(comp, status_name):
         mnt = _minute((d.get("clock") or {}).get("displayValue"))
         if side is None or mnt is None:
             continue
-        goals.append((side, mnt, bool(d.get("ownGoal"))))
+        own = bool(d.get("ownGoal"))
+        aths = d.get("athletesInvolved") or []
+        scorer = (aths[0].get("displayName") or aths[0].get("shortName") or "").strip() if aths and not own else ""
+        goals.append((side, mnt, own, scorer))
 
     def count(flip_own, upto):
         c = {"home": 0, "away": 0}
-        for side, mnt, own in goals:
+        for side, mnt, own, _ in goals:
             if mnt > upto:
                 continue
             if own and flip_own:
                 side = "away" if side == "home" else "home"
             c[side] += 1
         return c
+
+    def scorers_upto(upto):
+        seen_sc = []
+        for _, mnt, own, sc in goals:
+            if mnt <= upto and not own and sc and sc not in seen_sc:
+                seen_sc.append(sc)
+        return seen_sc
 
     def consistent(flip):
         c = count(flip, 999)
@@ -186,7 +198,7 @@ def parse_score(comp, status_name):
     elif consistent(True):
         flip = True
     if status_name in FINAL:
-        score = {"h": final["home"], "a": final["away"], "hth": None, "hta": None}
+        score = {"h": final["home"], "a": final["away"], "hth": None, "hta": None, "scorers": scorers_upto(999)}
         if flip is not None:
             ht = count(flip, 45)
             score["hth"], score["hta"] = ht["home"], ht["away"]
@@ -195,7 +207,7 @@ def parse_score(comp, status_name):
     if flip is None:
         return None
     ft, ht = count(flip, 90), count(flip, 45)
-    return {"h": ft["home"], "a": ft["away"], "hth": ht["home"], "hta": ht["away"]}
+    return {"h": ft["home"], "a": ft["away"], "hth": ht["home"], "hta": ht["away"], "scorers": scorers_upto(90)}
 
 
 class EspnProvider:
@@ -281,7 +293,7 @@ class EspnProvider:
             "country": COUNTRY.get(slug.split(".")[0], slug.split(".")[0].upper()),
             "home": home, "away": away,
             "kickoff": kick.strftime("%Y-%m-%dT%H:%M:00Z"), "odds": odds,
-            "extra": {"espn_id": e["id"], "date": e["date"][:10],
+            "extra": {"espn_id": e["id"], "date": e["date"][:10], "league_slug": slug,
                       "home_id": hc["team"].get("id"), "away_id": ac["team"].get("id"),
                       "home_logo": hc["team"].get("logo", ""), "away_logo": ac["team"].get("logo", ""),
                       "venue_city": ((comp.get("venue") or {}).get("address") or {}).get("city", ""),
@@ -290,9 +302,101 @@ class EspnProvider:
                       "home_rec": rec(hc), "away_rec": rec(ac), "open_1x2": open_1x2(comp)},
         }
 
+    def _fetch_team_scorers(self, slug, tid):
+        """Legge la rosa ESPN e stima la quota gol dei 4 giocatori piu' pericolosi."""
+        if not slug or not tid:
+            return []
+        data = _fetch(ROSTER_URL.format(slug=slug, tid=tid))
+        if not data:
+            return []
+        athletes = data.get("athletes") or []
+        if not athletes:
+            return []
+        pos_prior = {"F": 1.4, "M": 0.55, "D": 0.12, "G": 0.0}
+        scored = []
+        max_apps = 1.0
+        for a in athletes:
+            pos = ((a.get("position") or {}).get("abbreviation") or "").upper()
+            if pos == "G":
+                continue
+            name = (a.get("displayName") or a.get("fullName") or "").strip()
+            if not name:
+                continue
+            stats = {}
+            for cat in ((a.get("statistics") or {}).get("splits") or {}).get("categories") or []:
+                for st in cat.get("stats") or []:
+                    if st.get("name"):
+                        stats[st["name"]] = float(st.get("value") or 0.0)
+            goals = stats.get("totalGoals", 0.0)
+            apps = stats.get("appearances", 0.0)
+            sot = stats.get("shotsOnTarget", 0.0)
+            if apps > max_apps:
+                max_apps = apps
+            scored.append((name, pos, goals, apps, sot))
+        if not scored:
+            return []
+        weights = []
+        tot_w = 0.0
+        for name, pos, goals, apps, sot in scored:
+            prior = pos_prior.get(pos, 0.3)
+            # giocatori regolari pesano di piu' di chi ha pochissime presenze
+            play_rate = max(0.25, min(1.0, (apps + 2.0) / (max_apps + 2.0))) if max_apps >= 3 else 0.75
+            w = (goals * 1.35 + sot * 0.14 + prior) * play_rate
+            if w > 0:
+                weights.append((w, name, pos, int(goals), int(apps)))
+                tot_w += w
+        if tot_w <= 0:
+            return []
+        weights.sort(reverse=True)
+        out = []
+        for w, name, pos, goals, apps in weights[:4]:
+            # share realistica (max 0.36 per singolo attaccante)
+            share = min(0.36, max(0.06, (w / tot_w) * 1.15))
+            out.append({"name": name, "pos": pos, "goals": goals, "apps": apps, "share": round(share, 4)})
+        return out
+
+    def _load_scorers_for_events(self, events):
+        """Carica e mette in cache (24h) i probabili marcatori delle squadre nei campionati principali."""
+        now_ts = time.time()
+        raw_cache = self.db.get_meta("espn_rosters") or {}
+        cache = {k: v for k, v in raw_cache.items() if isinstance(v, dict) and now_ts - v.get("t", 0) < 24 * 3600}
+        cutoff_hi = (self.now() + timedelta(hours=72)).strftime("%Y-%m-%dT%H:%M")
+        # priorita' alle gare nei prossimi 3 giorni nei campionati principali
+        todo = []
+        seen_t = set()
+        for ev in events:
+            if ev.get("league_key") not in CORE_LEAGUES:
+                continue
+            if (ev.get("kickoff") or "")[:16] > cutoff_hi:
+                continue
+            ex = ev.get("extra") or {}
+            slug = ex.get("league_slug") or ""
+            if not slug:
+                continue
+            for side in ("home_id", "away_id"):
+                tid = str(ex.get(side) or "")
+                key = f"{slug}:{tid}"
+                if tid and key not in cache and key not in seen_t:
+                    seen_t.add(key)
+                    todo.append((key, slug, tid))
+        fetched = 0
+        for key, slug, tid in todo[:40]:
+            try:
+                pl = self._fetch_team_scorers(slug, tid)
+                cache[key] = {"t": now_ts, "p": pl}
+                fetched += 1
+            except Exception:
+                cache[key] = {"t": now_ts, "p": []}
+        if fetched or len(cache) != len(raw_cache):
+            self.db.set_meta("espn_rosters", cache)
+        if fetched:
+            print(f"[espn] rose marcatori aggiornate: {fetched} squadre (cache {len(cache)})")
+        return cache
+
     def _store(self, seen):
         self.last_error = None
         extra_odds = oddsapi.fetch_daily(self.db, self.odds_key, seen) if self.odds_key else {}
+        rosters = self._load_scorers_for_events(seen)
         ratings, stored = None, 0
         for ev in seen:
             for mkt, sels in extra_odds.get(ev["id"], {}).items():
@@ -315,6 +419,12 @@ class EspnProvider:
                 lh, la = lam
             ev["extra"].update({"lh": round(lh, 3), "la": round(la, 3)})
             add_estimated_markets(ev["odds"], lh, la)
+            slug = ev["extra"].get("league_slug") or ""
+            h_sc = (rosters.get(f"{slug}:{ev['extra'].get('home_id')}") or {}).get("p") or []
+            a_sc = (rosters.get(f"{slug}:{ev['extra'].get('away_id')}") or {}).get("p") or []
+            sc_meta = add_scorer_markets(ev["odds"], lh, la, h_sc, a_sc)
+            if sc_meta:
+                ev["extra"]["scorers"] = sc_meta
             self.db.upsert_event(ev, commit=False)
             stored += 1
         self.db.commit()
