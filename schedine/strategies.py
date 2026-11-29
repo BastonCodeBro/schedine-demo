@@ -1096,13 +1096,13 @@ class Davide(Bot):
 
 
 # --- Gli stravaganti -----------------------------------------------------------------------
-# Quattro portafogli che giocano col carattere invece che coi numeri: le loro schedine sono
-# strane quanto loro (ma sempre su partite e quote vere). Puntate piccole: si divertono.
+# Portafogli che giocano col carattere invece che coi numeri: le loro schedine sono strane quanto loro,
+# su qualsiasi partita di qualsiasi campionato (anche con quote stimate, marcatori compresi). Puntate piccole.
 
 def _quirky_ok(ev, ctx):
-    """Come _eligible_event ma senza chiedere l'analisi delle notizie: gli stravaganti non le leggono,
-    cosi' giocano anche quando la quota gratuita di Gemini e' finita."""
-    return _eligible_event(ev, dict(ctx, has_gemini=False))
+    """Gli stravaganti hanno copertura globale: giocano il carattere, non i numeri, quindi vanno bene tutte le
+    partite di tutti i campionati, anche quelle con sole quote stimate e senza Dossier ne' notizie."""
+    return True
 
 
 def _quirky_pool(cands, used, ctx, odds=(1.30, 13.0), markets=None):
@@ -1141,6 +1141,8 @@ class ElLoco(Bot):
             return s in ("2", "X") and c.odds >= 2.6
         if m in ("COMBO", "HT1X2", "MG"):
             return True
+        if m == "SCORER":
+            return c.odds >= 2.6  # il bomber dell'outsider o il difensore goleador
         if m.startswith("OU"):
             return s == "Over" and float(m[2:]) >= 3.5
         return m.startswith(("AH", "HOU", "AOU", "HTOU"))

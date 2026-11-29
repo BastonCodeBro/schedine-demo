@@ -307,6 +307,13 @@ def intel_feed(engine, limit=40):
 
 
 PLAY_MARKETS = ("1X2", "DC", "DNB", "OU1.5", "OU2.5", "OU3.5", "GGNG", "MG", "HT1X2", "SCORER")
+
+
+def _catalog_markets():
+    """Tutti i mercati giocabili, nell'ordine della dashboard: prima i principali, poi tutti gli altri."""
+    from .markets import MARKETS
+    rest = [m for m in MARKETS if m not in PLAY_MARKETS]
+    return list(PLAY_MARKETS) + rest
 TOP_LEAGUES = {"700", "740", "730", "720", "710", "775", "776", "20296", "715", "725", "3907", "3911",
                "770", "760", "630", "3931", "3914", "3921", "3927", "3918", "3954", "3901", "3955"}
 
@@ -326,9 +333,10 @@ def events_catalog(engine):
     events.sort(key=lambda ev: ((ev.get("kickoff") or "")[:10], 0 if ev.get("league_key") in TOP_LEAGUES else 1, ev.get("kickoff") or ""))
     logos_map = _team_logos_map(db)
     out = []
+    all_mkts = _catalog_markets()
     for ev in events:
         mkts = {}
-        for mkt in PLAY_MARKETS:
+        for mkt in all_mkts:
             sels = (ev.get("odds") or {}).get(mkt)
             if not sels:
                 continue
@@ -364,7 +372,7 @@ def events_catalog(engine):
             "weather": dos.get("weather"),
             "odds": mkts,
         })
-    return {"labels": {m: market_label(m) for m in PLAY_MARKETS}, "events": out}
+    return {"labels": {m: market_label(m) for m in all_mkts}, "events": out}
 
 
 def dossiers_map(engine):

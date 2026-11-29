@@ -18,6 +18,10 @@ MIN_MATCHES = 50    # partite minime nel campionato
 MIN_TEAM = 6        # partite minime per squadra
 TIER_STEP = 1.25    # una divisione di differenza (stesso paese): circa +25% di gol attesi per la piu' forte
 UNKNOWN_ATT, UNKNOWN_DEF = 0.62, 1.45  # squadra senza dati in coppa (di solito una serie minore o dilettanti)
+ELO_HOME = 60       # vantaggio campo in punti Elo
+ELO_K = 22
+ELO_MIN_GAMES = 6   # partite minime di una squadra per fidarsi del suo Elo
+ELO_TIER_PRIOR = {1: 1560, 2: 1470, 3: 1400}  # punto di partenza per divisione; 4a in giu' 1340, coppe 1450
 
 
 def _tier(slug):
@@ -115,6 +119,11 @@ class Ratings:
         for r in db.q("SELECT day, league_key, home_id, away_id, hg, ag FROM results"):
             by[r["league_key"]].append(r)
         self.leagues = {}
+        self.last_src = None
+        self._all_rows = [r for rows in by.values() for r in rows]
+        self.league_total = {lid: sum(r["hg"] + r["ag"] for r in rows) / len(rows) for lid, rows in by.items() if len(rows) >= 12}
+        n_all = len(self._all_rows)
+        self.global_total = (sum(r["hg"] + r["ag"] for r in self._all_rows) / n_all) if n_all else 2.65
         for lid, rows in by.items():
             fit = fit_league(rows)
             if fit:
@@ -132,6 +141,41 @@ class Ratings:
                 key = (tier is not None, fit["games"].get(t, 0))
                 if t not in self.home_league or key > self.home_league[t][0]:
                     self.home_league[t] = (key, lid, country, tier)
+        self._fit_elo()
+
+    def _fit_elo(self):
+        """Elo mondiale su tutti i risultati (campionati, coppe, coppe continentali, nazionali): le partite tra
+        paesi diversi collegano i campionati, cosi' si confrontano anche squadre che non si sono mai incontrate."""
+        self.elo, self.elo_games, self.team_total = {}, defaultdict(int), {}
+        tot_by_team = defaultdict(list)
+        samples = []
+        for r in sorted(self._all_rows, key=lambda r: r["day"]):
+            h, a = r["home_id"], r["away_id"]
+            for t in (h, a):
+                if t not in self.elo:
+                    _c, tier = _tier(self.slugs.get(str(r["league_key"])))
+                    self.elo[t] = ELO_TIER_PRIOR.get(tier, 1340 if tier else 1450)
+            d = self.elo[h] + ELO_HOME - self.elo[a]
+            gd = r["hg"] - r["ag"]
+            if self.elo_games[h] >= 8 and self.elo_games[a] >= 8:
+                samples.append((d, gd))
+            exp_h = 1.0 / (1.0 + 10 ** (-d / 400.0))
+            res = 1.0 if gd > 0 else (0.5 if gd == 0 else 0.0)
+            mult = 1.0 if abs(gd) <= 1 else (1.5 if abs(gd) == 2 else (11 + abs(gd)) / 8.0)
+            delta = ELO_K * mult * (res - exp_h)
+            self.elo[h] += delta
+            self.elo[a] -= delta
+            self.elo_games[h] += 1
+            self.elo_games[a] += 1
+            tot_by_team[h].append(r["hg"] + r["ag"])
+            tot_by_team[a].append(r["hg"] + r["ag"])
+        # gol di scarto attesi per punto Elo di differenza, stimati dagli stessi risultati
+        den = sum(d * d for d, _ in samples)
+        self.elo_slope = (sum(d * g for d, g in samples) / den) if den > 0 and len(samples) > 300 else 0.0045
+        self.elo_slope = max(0.002, min(0.008, self.elo_slope))
+        for t, tots in tot_by_team.items():
+            recent = tots[-12:]
+            self.team_total[t] = sum(recent) / len(recent)
 
     def _team(self, tid):
         hit = self.home_league.get(tid)
@@ -149,9 +193,82 @@ class Ratings:
         loro campionato di casa, corrette per la differenza di divisione (solo per stimare le quote).
         """
         lam = self._predict_league(event)
-        if lam or not fallback:
+        self.last_src = "campionato" if lam else None
+        if not fallback:
             return lam
-        return self._predict_cross(event)
+        # Per stimare le quote che mancano: l'Elo mondiale e' il piu' vicino ai bookmaker (confronto sulle partite
+        # con quote vere: scarto medio ~5 punti % sull'1X2 e ~4 sull'Over 2.5), con un 20% del modello per campionato.
+        other, other_src = (lam, "campionato") if lam else (self._predict_cross(event), "coppa")
+        elo = self._predict_elo(event)
+        if elo and other:
+            self.last_src = "elo+" + other_src
+            return self._split(elo[0] + elo[1], 0.8 * (elo[0] - elo[1]) + 0.2 * (other[0] - other[1]))
+        if elo or other:
+            self.last_src = "elo" if elo else other_src
+            return elo or other
+        lam = self._predict_base(event)
+        self.last_src = "base" if lam else None
+        return lam
+
+    def _total(self, event, *tids):
+        """Gol totali attesi: media del campionato della partita e di quelle recenti delle due squadre."""
+        vals = [self.league_total.get(event.get("league_key"))]
+        vals += [self.team_total.get(t) for t in tids if self.elo_games.get(t, 0) >= ELO_MIN_GAMES]
+        vals = [v for v in vals if v]
+        t = sum(vals) / len(vals) if vals else self.global_total
+        return max(1.6, min(4.2, 0.8 * t + 0.2 * self.global_total))
+
+    @staticmethod
+    def _split(total, sup):
+        sup = max(-2.6, min(2.6, sup))
+        lh, la = (total + sup) / 2.0, (total - sup) / 2.0
+        if la < 0.18:
+            lh, la = lh + (0.18 - la) * 0.5, 0.18
+        if lh < 0.18:
+            la, lh = la + (0.18 - lh) * 0.5, 0.18
+        return round(lh, 3), round(la, 3)
+
+    def _predict_elo(self, event):
+        ex = event.get("extra") or {}
+        hid, aid = ex.get("home_id"), ex.get("away_id")
+        gh, ga = self.elo_games.get(hid, 0), self.elo_games.get(aid, 0)
+        if gh < ELO_MIN_GAMES and ga < ELO_MIN_GAMES:
+            return None
+        rh = self.elo.get(hid) if gh >= ELO_MIN_GAMES else None
+        ra = self.elo.get(aid) if ga >= ELO_MIN_GAMES else None
+        if rh is None or ra is None:
+            slug = ex.get("league_slug") or self.slugs.get(str(event.get("league_key")), "") or ""
+            if _tier(slug)[1] is not None:
+                return None  # in campionato una squadra senza storia: meglio la stima di base
+            # in coppa chi non ha storia e' quasi sempre di una serie minore
+            known = rh if rh is not None else ra
+            rh = rh if rh is not None else known - 220
+            ra = ra if ra is not None else known - 220
+        sup = self.elo_slope * (rh + ELO_HOME - ra)
+        return self._split(self._total(event, hid, aid), sup)
+
+    def _predict_base(self, event):
+        """Ultima risorsa: media gol della competizione, vantaggio campo e punti a partita dal record ESPN."""
+        ex = event.get("extra") or {}
+
+        def ppg(rec, form):
+            m = re.match(r"^(\d+)-(\d+)-(\d+)$", str(rec or "").strip())
+            if m:
+                w, d, l = (int(x) for x in m.groups())
+                if w + d + l >= 3:
+                    return (3 * w + d) / (w + d + l), w + d + l
+            f = [c for c in str(form or "").upper() if c in "WDL"]
+            if len(f) >= 3:
+                return sum(3 if c == "W" else (1 if c == "D" else 0) for c in f) / len(f), len(f)
+            return None, 0
+
+        ph, nh = ppg(ex.get("home_rec"), ex.get("home_form"))
+        pa, na = ppg(ex.get("away_rec"), ex.get("away_form"))
+        sup = 0.28  # vantaggio campo medio
+        if ph is not None and pa is not None:
+            w = min(1.0, min(nh, na) / 10.0)  # pochi risultati = differenza attenuata
+            sup += 0.55 * w * (ph - pa)
+        return self._split(self._total(event), sup)
 
     def _predict_league(self, event):
         ex = event.get("extra") or {}

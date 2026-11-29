@@ -1,6 +1,6 @@
 // Controllo di ogni minuto (pg_cron) e di ogni giro su GitHub:
 // 1) gol in diretta nelle partite delle schedine delle persone -> notifica "gol"
-// 2) refertazione delle partite finite -> vincite accreditate subito sul saldo
+// 2) refertazione delle partite finite (inclusi Marcatori SCORER) -> vincite accreditate subito sul saldo
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const ALLOWED_ORIGINS = new Set([
@@ -37,10 +37,18 @@ const FINAL = new Set(["STATUS_FULL_TIME", "STATUS_FINAL"]);
 const EXTRA = new Set(["STATUS_FINAL_AET", "STATUS_FINAL_PEN", "STATUS_END_OF_EXTRATIME"]);
 const DEAD = new Set(["STATUS_POSTPONED", "STATUS_CANCELED", "STATUS_ABANDONED", "STATUS_FORFEIT", "STATUS_SUSPENDED"]);
 const ESPN = "https://site.api.espn.com/apis/site/v2/sports/soccer/all";
-// Stessa identificazione che usa il motore Python di CombiBet (schedine/providers/espn.py)
 const ESPN_HEADERS = { "User-Agent": "Mozilla/5.0 CombiBet/2.0", "Accept": "application/json" };
 
-type Score = { h: number; a: number; hth: number | null; hta: number | null };
+type Score = { h: number; a: number; hth: number | null; hta: number | null; scorers?: string[] };
+
+function normPlayer(name: string): string {
+  return String(name || "")
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
 
 function parseMinute(disp: unknown): number | null {
   const m = /^\s*(\d+)/.exec(String(disp ?? ""));
@@ -66,14 +74,24 @@ function parseEspnSummary(d: any): { dead?: boolean; score?: Score | null } | nu
   };
   const finalScore = { home: Number(hc.score || 0), away: Number(ac.score || 0) };
   const details = d?.keyEvents || d?.scoringPlays || comp?.details || [];
-  const goals: Array<{ side: "home" | "away"; min: number; own: boolean }> = [];
+  const goals: Array<{ side: "home" | "away"; min: number; own: boolean; scorer: string }> = [];
 
   for (const item of details) {
     if (!item?.scoringPlay || item?.shootout) continue;
     const side = teams[String(item?.team?.id)];
     const min = parseMinute(item?.clock?.displayValue);
     if (!side || min === null) continue;
-    goals.push({ side, min, own: Boolean(item.ownGoal) });
+    const typeTxt = String(item?.type?.text || "").toLowerCase();
+    const own = Boolean(item.ownGoal) || typeTxt.includes("own goal");
+    const scorer = own
+      ? ""
+      : String(
+          item?.participants?.[0]?.athlete?.displayName
+            || item?.athletesInvolved?.[0]?.displayName
+            || item?.athletesInvolved?.[0]?.shortName
+            || "",
+        ).trim();
+    goals.push({ side, min, own, scorer });
   }
 
   const count = (flipOwn: boolean, upto: number) => {
@@ -84,6 +102,13 @@ function parseEspnSummary(d: any): { dead?: boolean; score?: Score | null } | nu
       c[side] += 1;
     }
     return c;
+  };
+  const scorersUpto = (upto: number): string[] => {
+    const out: string[] = [];
+    for (const g of goals) {
+      if (g.min <= upto && !g.own && g.scorer && !out.includes(g.scorer)) out.push(g.scorer);
+    }
+    return out;
   };
   const consistent = (flip: boolean) => {
     const c = count(flip, 999);
@@ -96,16 +121,41 @@ function parseEspnSummary(d: any): { dead?: boolean; score?: Score | null } | nu
 
   if (FINAL.has(stName)) {
     const ht = flip !== null ? count(flip, 45) : null;
-    return { score: { h: finalScore.home, a: finalScore.away, hth: ht ? ht.home : null, hta: ht ? ht.away : null } };
+    return {
+      score: {
+        h: finalScore.home,
+        a: finalScore.away,
+        hth: ht ? ht.home : null,
+        hta: ht ? ht.away : null,
+        scorers: scorersUpto(999),
+      },
+    };
   }
   if (flip === null) return { score: null };
   const ft = count(flip, 90);
   const ht = count(flip, 45);
-  return { score: { h: ft.home, a: ft.away, hth: ht.home, hta: ht.away } };
+  return { score: { h: ft.home, a: ft.away, hth: ht.home, hta: ht.away, scorers: scorersUpto(90) } };
 }
 
 function settleOutcome(market: string, sel: string, sc: Score | null): "won" | "lost" | "void" {
   if (!sc) return "void";
+  if (market === "SCORER") {
+    if (!Array.isArray(sc.scorers)) return "void";
+    const target = normPlayer(sel);
+    if (!target) return "void";
+    const tParts = target.split(" ");
+    const tLast = tParts[tParts.length - 1] || "";
+    for (const raw of sc.scorers) {
+      const ns = normPlayer(raw);
+      if (!ns) continue;
+      if (ns === target) return "won";
+      const sParts = ns.split(" ");
+      if (tLast.length >= 4 && sParts[sParts.length - 1] === tLast) {
+        if (tParts.length === 1 || sParts.length === 1 || tParts[0][0] === sParts[0][0]) return "won";
+      }
+    }
+    return "lost";
+  }
   let h = sc.h, a = sc.a;
   if (market.startsWith("HT")) {
     if (sc.hth === null || sc.hta === null) return "void";
@@ -219,7 +269,6 @@ Deno.serve(async (req: Request) => {
   let goals = 0;
   try { goals = await liveGoals(admin); } catch (e) { console.error("live goals:", e); }
 
-  // Una partita dura almeno ~95 minuti dal calcio d'inizio: prima non serve chiedere il risultato finale
   const cutoff = new Date(Date.now() - 95 * 60_000).toISOString();
   const { data: pending, error: qErr } = await admin
     .from("user_legs")

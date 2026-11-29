@@ -160,7 +160,7 @@ function validatePicks(rawPicks: any, ctx: CtxData) {
   const evMap = playableEventsMap(ctx);
   const seen = new Set<string>();
   const out: Array<Record<string, unknown>> = [];
-  for (const item of rawPicks.slice(0, 5)) {
+  for (const item of rawPicks.slice(0, 10)) {
     const eid = String(item?.event_id || "").trim();
     const market = String(item?.market || "").trim();
     const selection = String(item?.selection || "").trim();
@@ -208,38 +208,48 @@ function localFallbackReply(message: string, ctx: CtxData, cart: any[]): { reply
   }
 
   const evMap = playableEventsMap(ctx);
-  const words = q.split(/\s+/).filter((w) => w.length >= 4);
-  const ordered: any[] = [];
-  for (const r of ctx.intel) {
-    if (!evMap.has(r.event_id)) continue;
-    const hay = `${r.home} ${r.away} ${r.league} ${r.country}`.toLowerCase();
-    const hit = words.some((w) => hay.includes(w));
-    ordered.push({ hit, r, ev: evMap.get(r.event_id)! });
-  }
-  ordered.sort((a, b) => Number(b.hit) - Number(a.hit));
+  const w = readWish(message);
+  const asked = askedEvents(ctx, w);
+  const intelIds = new Set(ctx.intel.map((r) => r.event_id));
+  const dayOk = (ev: CatalogEvent) => w.day === null || romeDayOffset(ev.kickoff) === w.day;
+  const realOdds = (ev: CatalogEvent) => Object.values(ev.odds?.["1X2"] || {}).some((v) => v && !v.e);
+  // senza richieste precise: prima le partite con notizie analizzate, poi quelle con quote vere, poi le altre
+  const ordered = asked.length ? asked : [...evMap.values()].filter(dayOk).sort((a, b) =>
+    Number(intelIds.has(b.id)) - Number(intelIds.has(a.id)) || Number(realOdds(b)) - Number(realOdds(a)) ||
+    Date.parse(a.kickoff) - Date.parse(b.kickoff));
   const picks: any[] = [];
   const lines: string[] = [];
   let tot = 1;
-  for (const { r, ev } of ordered.slice(0, 2)) {
-    const pk = firstOdd(ev);
+  for (const ev of ordered.slice(0, 3)) {
+    let pk: { market: string; selection: string; odds: number } | null = null;
+    for (const m of w.markets) {
+      const sels = Object.entries(ev.odds?.[m] || {}).filter(([s, v]) => v && v.o >= 1.3 && v.o <= (m === "CS" ? 12 : 6) && s !== "Altro")
+        .sort((a, b) => a[1].o - b[1].o);
+      if (sels.length) { pk = { market: m, selection: sels[0][0], odds: sels[0][1].o }; break; }
+    }
+    pk = pk || firstOdd(ev);
     if (!pk) continue;
+    const r = ctx.intel.find((x) => x.event_id === ev.id) || {};
     const lbl = pickLabel(pk.market, pk.selection);
     const o = Math.round(pk.odds * 100) / 100;
+    const info = ev.odds[pk.market][pk.selection];
     tot *= o;
     picks.push({
       event_id: ev.id, home: ev.home, away: ev.away, league: ev.league, kickoff: ev.kickoff,
       market: pk.market, market_label: ctx.labels[pk.market] || pk.market, selection: pk.selection,
-      pick_label: lbl, odds: o, bookmaker: ev.odds[pk.market][pk.selection].b,
-      estimated: Boolean(ev.odds[pk.market][pk.selection].e),
-      reason: String(r.sintesi || "gara interessante da dossier").slice(0, 120),
+      pick_label: lbl, odds: o, bookmaker: info.b, estimated: Boolean(info.e),
+      reason: String(r.sintesi || "scelta coerente con i numeri della partita").slice(0, 120),
     });
-    lines.push(`• **${ev.home} – ${ev.away}** → Giocata **${lbl}** (@${o.toFixed(2)}): ${r.sintesi || "buon equilibrio nei numeri."}`);
+    lines.push(`• **${ev.home} – ${ev.away}** → Giocata **${lbl}** (@${o.toFixed(2)}${info.e ? ", quota stimata" : ""}): ${r.sintesi || "buon equilibrio nei numeri."}`);
+    if (!asked.length && picks.length >= 2) break;
   }
   if (!picks.length) {
     return { reply: "Al momento non ho abbastanza quote aperte in palinsesto per comporre una schedina: riprova dopo il prossimo aggiornamento orario!", picks: [] };
   }
   return {
-    reply: `Ecco una proposta a formato schedina sulle gare giocabili di oggi:\n${lines.join("\n")}\nQuota totale stimata: **${tot.toFixed(2)}** (solo euro virtuali).`,
+    reply: `${!asked.length && (w.tokens.length || w.leagues.length || w.day !== null)
+      ? "Non trovo in palinsesto partite che corrispondono alla tua richiesta: ecco l'alternativa più vicina."
+      : "Ecco una proposta a formato schedina:"}\n${lines.join("\n")}\nQuota totale: **${tot.toFixed(2)}** (solo euro virtuali).`,
     picks,
   };
 }
@@ -377,7 +387,7 @@ async function askGemini(apiKey: string, prompt: string): Promise<{ text: string
       if (inter.skipFallback) continue;
     }
     try {
-      const genCfg: Record<string, unknown> = { maxOutputTokens: 650 };
+      const genCfg: Record<string, unknown> = { maxOutputTokens: 1000 };
       if (!model.startsWith("gemini-4-")) genCfg.temperature = 0.4;
       const r = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
@@ -471,36 +481,157 @@ async function synthesizeSofiaSpeech(apiKey: string, text: string): Promise<{ au
   return null;
 }
 
-function buildMatchMenu(ctx: CtxData): string {
+// --- Capire cosa chiede la persona: squadre, campionati, giocatori, mercati, giorno ---------------
+const norm = (t: string) =>
+  String(t || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9.]+/g, " ").trim();
+
+const STOP = new Set(("che per una uno con del della delle dei degli nel nella sul sulla tra fra come cosa quale quali " +
+  "partita partite gioco giocare gioca giocata giocate oggi domani dopodomani stasera stanotte settimana weekend quota " +
+  "quote consiglio consigli consigliami schedina schedine multipla singola doppia tripla sofia ciao grazie favore vorrei " +
+  "voglio fammi dammi puoi potresti migliore migliori sicura sicure marcatore marcatori segna segnano segnera gol goal " +
+  "over under primo tempo risultato esatto handicap multigol campionato lega coppa squadra squadre vince vincente " +
+  "vittoria pareggio sono tutte tutti anche solo piu meno alta bassa bassi alti mia mio tua tuo chi contro casa " +
+  "trasferta ospite partenza secondo").split(" "));
+
+// nomi italiani o abbreviati -> come li scrive ESPN
+const ALIAS: Record<string, string> = {
+  juve: "juventus", inter: "internazionale", psg: "paris saint germain", barca: "barcelona", siviglia: "sevilla",
+  atletico: "atletico madrid", bayern: "bayern munich", lipsia: "leipzig", colonia: "cologne", francoforte: "frankfurt",
+  spurs: "tottenham", lisbona: "sporting", gladbach: "monchengladbach", stoccarda: "stuttgart", friburgo: "freiburg",
+  magonza: "mainz", brema: "werder bremen", amburgo: "hamburg", maiorca: "mallorca", betis: "real betis",
+  city: "manchester city", united: "manchester united", wolfsburgo: "wolfsburg", leverkusen: "leverkusen",
+};
+const LEAGUE_WORDS: Record<string, string[]> = {
+  "serie a": ["italian serie a"], "serie b": ["italian serie b"], "coppa italia": ["coppa italia"],
+  "premier": ["english premier league"], "championship": ["english league championship"],
+  "liga": ["spanish laliga"], "laliga": ["spanish laliga"], "bundesliga": ["german bundesliga"],
+  "ligue 1": ["french ligue 1"], "eredivisie": ["dutch eredivisie"], "champions": ["uefa champions league"],
+  "europa league": ["uefa europa league"], "conference": ["uefa europa conference league"],
+  "brasile": ["brazil"], "brasiliano": ["brazil"], "argentina": ["argentin"], "mls": ["mls"], "messico": ["mexican"],
+  "portogallo": ["portuguese"], "olanda": ["dutch"], "turchia": ["turkish"], "scozia": ["scottish"],
+  "spagna": ["spanish"], "inghilterra": ["english"], "germania": ["german"], "francia": ["french"], "italia": ["italian"],
+  "belgio": ["belgian"], "austria": ["austrian"], "svizzera": ["swiss"], "grecia": ["greek"], "giappone": ["japanese"],
+  "saudita": ["saudi"], "femminile": ["women"], "donne": ["women"], "nazionali": ["fifa", "uefa nations", "friendly"],
+};
+
+const MARKET_HINTS: Array<[RegExp, string[]]> = [
+  [/marcator|segna|segnera|goleador|bomber|rete di|in gol/, ["SCORER"]],
+  [/esatt/, ["CS"]],
+  [/primo tempo|\b1 ?t\b|intervallo|\bht\b|parziale/, ["HT1X2", "HTOU0.5", "HTOU1.5"]],
+  [/handicap|\bah\b/, ["AH-0.5", "AH+0.5", "AH-1.5", "AH+1.5", "AH-2.5", "AH+2.5"]],
+  [/multigol|multi gol/, ["MG"]],
+  [/\bpari\b|dispari/, ["PD"]],
+  [/combo/, ["COMBO"]],
+  [/draw no bet|\bdnb\b|rimborso/, ["DNB"]],
+  [/doppia chance|\b1x\b|\bx2\b/, ["DC"]],
+  [/gol (della )?casa|gol (dell )?ospite|segna (la )?(squadra|casa|ospite)/, ["HOU0.5", "HOU1.5", "AOU0.5", "AOU1.5"]],
+  [/over|under|gol totali|tanti gol|pochi gol/, ["OU1.5", "OU2.5", "OU3.5", "OU4.5"]],
+  [/\bgoal\b|\bgg\b|\bng\b|entrambe|no goal/, ["GGNG"]],
+];
+const BASE_MKTS = ["1X2", "DC", "OU2.5", "GGNG", "MG", "COMBO"];
+
+type Wish = { tokens: string[]; leagues: string[]; markets: string[]; day: number | null };
+
+function readWish(message: string): Wish {
+  const raw = norm(message);
+  const markets: string[] = [];
+  for (const [re, ms] of MARKET_HINTS) if (re.test(raw)) for (const m of ms) if (!markets.includes(m)) markets.push(m);
+  for (const m of [...raw.matchAll(/(over|under) ?(\d)[ .,]?5/g)].reverse()) {
+    const k = `OU${m[2]}.5`;
+    if (markets.includes(k)) markets.splice(markets.indexOf(k), 1);
+    markets.unshift(k); // la linea chiesta per prima
+  }
+  const leagues: string[] = [];
+  for (const [w, ls] of Object.entries(LEAGUE_WORDS)) if (new RegExp(`\\b${w}\\b`).test(raw)) leagues.push(...ls);
+  const tokens = raw.split(" ").filter((w) => w.length >= 3 && !STOP.has(w) && !/^\d/.test(w)).map((w) => ALIAS[w] || w);
+  const day = /dopodomani/.test(raw) ? 2 : /\boggi\b|stasera|stanotte/.test(raw) ? 0 : /\bdomani\b/.test(raw) ? 1 : null;
+  return { tokens, leagues, markets, day };
+}
+
+function romeDayOffset(iso: string): number {
+  const fmt = (d: Date) => d.toLocaleDateString("en-CA", { timeZone: "Europe/Rome" });
+  return Math.round((Date.parse(fmt(new Date(iso))) - Date.parse(fmt(new Date()))) / 86400_000);
+}
+
+const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+function wishScore(ev: CatalogEvent, w: Wish): number {
+  if (w.day !== null && romeDayOffset(ev.kickoff) !== w.day) return 0;
+  const teams = ` ${norm(ev.home)} ${norm(ev.away)} `;
+  const lg = norm(`${ev.league} ${ev.country}`);
+  const players = Object.keys(ev.odds?.SCORER || {}).map(norm);
+  let sc = 0;
+  for (const t of w.tokens) {
+    if (t.includes(" ") ? teams.includes(` ${t}`) : new RegExp(`\\b${esc(t)}`).test(teams)) sc += 3;
+    else if (players.some((p) => p.split(" ").some((x) => x.length >= 4 && x === t))) sc += 3;
+    else if (t.length >= 4 && new RegExp(`\\b${esc(t)}`).test(lg)) sc += 1;
+  }
+  // nomi di piu' parole scritti per intero ("real madrid", "manchester city") contano molto di piu'
+  for (let k = 0; k + 1 < w.tokens.length; k++) {
+    if (teams.includes(` ${w.tokens[k]} ${w.tokens[k + 1]}`)) sc += 5;
+  }
+  for (const l of w.leagues) if (lg.includes(l)) sc += 1.5;
+  return sc;
+}
+
+function optionsFor(ev: CatalogEvent, markets: string[], max: number, wantPlayer: string[] = []): string[] {
+  const opts: string[] = [];
+  for (const m of markets) {
+    const mOdds = ev.odds?.[m];
+    if (!mOdds) continue;
+    let entries = Object.entries(mOdds).filter(([, v]) => v && Number.isFinite(v.o) && v.o >= 1.05 && v.o <= 26);
+    if (m === "SCORER") {
+      const hit = (n: string) => (wantPlayer.some((t) => norm(n).split(" ").includes(t)) ? 0 : 1);
+      entries.sort((a, b) => hit(a[0]) - hit(b[0]) || a[1].o - b[1].o);
+      entries = entries.slice(0, 8);
+    }
+    for (const [sel, v] of entries) opts.push(`${m}:${sel}@${v.o.toFixed(2)}${v.e ? "~" : ""}`);
+  }
+  return opts.slice(0, max);
+}
+
+function askedEvents(ctx: CtxData, w: Wish): CatalogEvent[] {
+  const evMap = playableEventsMap(ctx);
+  const scored = [...evMap.values()].map((ev) => ({ ev, s: wishScore(ev, w) })).filter((x) => x.s > 0);
+  if (!scored.length) return [];
+  const best = Math.max(...scored.map((x) => x.s));
+  // una squadra o un giocatore nominati valgono piu' di un campionato: si tengono le partite piu' vicine al meglio
+  return scored.filter((x) => x.s >= Math.max(1, best * 0.6))
+    .sort((a, b) => b.s - a.s || Date.parse(a.ev.kickoff) - Date.parse(b.ev.kickoff)).slice(0, 12).map((x) => x.ev);
+}
+
+function buildMatchMenu(ctx: CtxData, w: Wish, cart: any[], activeId: string): { text: string; asked: number } {
   const evMap = playableEventsMap(ctx);
   const intelByEv = new Map<string, any>();
-  for (const r of ctx.intel) {
-    if (r?.event_id) intelByEv.set(r.event_id, r);
-  }
-  const ordered = [...evMap.values()].sort((a, b) => {
-    const ai = intelByEv.has(a.id) || ctx.dossiers[a.id] ? 1 : 0;
-    const bi = intelByEv.has(b.id) || ctx.dossiers[b.id] ? 1 : 0;
-    if (ai !== bi) return bi - ai;
-    return Date.parse(a.kickoff) - Date.parse(b.kickoff);
-  });
-  const rows: string[] = [];
-  for (const ev of ordered.slice(0, 18)) {
-    const opts: string[] = [];
-    for (const m of ["1X2", "DC", "OU2.5", "GGNG", "MG", "COMBO"]) {
-      const mOdds = ev.odds?.[m];
-      if (!mOdds) continue;
-      for (const [sel, v] of Object.entries(mOdds)) {
-        if (v && Number.isFinite(v.o) && v.o >= 1.15 && v.o <= 8) {
-          opts.push(`${m}:${sel}@${v.o.toFixed(2)}`);
-        }
-      }
-    }
+  for (const r of ctx.intel) if (r?.event_id) intelByEv.set(r.event_id, r);
+  const asked = askedEvents(ctx, w);
+  const askedIds = new Set(asked.map((e) => e.id));
+  const pinned = [...new Set([...cart.map((c: any) => String(c.event_id || "")), activeId])]
+    .filter((id) => id && evMap.has(id) && !askedIds.has(id)).map((id) => evMap.get(id)!);
+  const pinnedIds = new Set(pinned.map((e) => e.id));
+  const dayOk = (ev: CatalogEvent) => w.day === null || romeDayOffset(ev.kickoff) === w.day;
+  const rest = [...evMap.values()].filter((ev) => !askedIds.has(ev.id) && !pinnedIds.has(ev.id) && dayOk(ev)).sort((a, b) => {
+    const ai = (intelByEv.has(a.id) ? 2 : 0) + (ctx.dossiers[a.id] ? 1 : 0);
+    const bi = (intelByEv.has(b.id) ? 2 : 0) + (ctx.dossiers[b.id] ? 1 : 0);
+    return bi - ai || Date.parse(a.kickoff) - Date.parse(b.kickoff);
+  }).slice(0, Math.max(6, 20 - asked.length - pinned.length));
+  const wantMk = w.markets.length ? [...w.markets, ...BASE_MKTS.filter((m) => !w.markets.includes(m))] : BASE_MKTS;
+  const row = (ev: CatalogEvent, tag: string, rich: boolean) => {
     const it = intelByEv.get(ev.id) || ctx.dossiers[ev.id]?.intel;
     const ass = [...(it?.assenze_casa || []), ...(it?.assenze_ospite || [])].slice(0, 3).join(", ");
-    const sint = it?.sintesi ? ` | ${String(it.sintesi).slice(0, 140)}` : "";
-    rows.push(`id=${ev.id} | ${ev.home} - ${ev.away} (${ev.league})${sint}${ass ? ` | assenti: ${ass}` : ""} | quote: ${opts.slice(0, 10).join(", ")}`);
-  }
-  return rows.join("\n");
+    const sint = it?.sintesi ? ` | ${String(it.sintesi).slice(0, rich ? 180 : 110)}` : "";
+    const when = new Date(ev.kickoff).toLocaleString("it-IT", {
+      timeZone: "Europe/Rome", weekday: "short", day: "2-digit", hour: "2-digit", minute: "2-digit",
+    });
+    const opts = optionsFor(ev, rich ? wantMk : BASE_MKTS, rich ? 40 : 10, w.tokens);
+    return `${tag}id=${ev.id} | ${ev.home} - ${ev.away} (${ev.league}, ${when})${sint}${ass ? ` | assenti: ${ass}` : ""} | quote: ${opts.join(", ")}`;
+  };
+  const lines = [
+    ...asked.map((ev) => row(ev, "RICHIESTA ", true)),
+    ...pinned.map((ev) => row(ev, "BOZZA/APERTA ", true)),
+    ...rest.map((ev) => row(ev, "", false)),
+  ];
+  return { text: lines.join("\n"), asked: asked.length };
 }
 
 function parseSofiaJson(raw: string): { reply: string; picks: any[] } {
@@ -575,10 +706,16 @@ Deno.serve(async (req: Request) => {
       return json(req, { ...localFallbackReply(message, ctx, cart), model: "dossier-local" });
     }
 
-    const menuTxt = buildMatchMenu(ctx);
-    const topIntel = menuTxt || ctx.intel.slice(0, 12).map((r) =>
+    const wish = readWish(message);
+    const menu = buildMatchMenu(ctx, wish, cart, activeEventId);
+    const topIntel = menu.text || ctx.intel.slice(0, 12).map((r) =>
       `${r.home} - ${r.away} (${r.league}): ${r.sintesi || ""} | assenze: ${[...(r.assenze_casa || []), ...(r.assenze_ospite || [])].join(", ")}`
     ).join("\n");
+    const askedNote = menu.asked
+      ? `Le righe che iniziano con RICHIESTA sono le partite che corrispondono a cio' che chiede l'utente${wish.markets.length ? ` (mercati richiesti: ${wish.markets.join(", ")})` : ""}.`
+      : (wish.tokens.length || wish.leagues.length
+        ? "Nel palinsesto non c'e' nessuna partita che corrisponde a squadre, campionati o giocatori nominati: dillo chiaramente e proponi l'alternativa piu' vicina."
+        : "");
     const cartTxt = cart.length
       ? cart.map((c: any) => `${c.home}-${c.away}: ${pickLabel(c.market, c.selection)} @${c.odds}`).join("; ")
       : "vuota";
@@ -593,19 +730,26 @@ Deno.serve(async (req: Request) => {
       : "";
 
     const prompt = `Sei Sofia, l'analista calcistica di CombiBet (gioco DEMO con soli euro virtuali).
-Rispondi in italiano semplice, chiaro e pratico (max 140 parole, massimo 2 emoji), senza gergo tecnico inutile.
+Rispondi in italiano semplice, chiaro e pratico (max 160 parole, massimo 2 emoji), senza gergo tecnico inutile.
 
-REGOLE FONDAMENTALI PER I CONSIGLI:
-- Quando l'utente chiede un consiglio, cosa giocare, le migliori partite o una schedina, proponi SEMPRE una mini-schedina concreta con 2 o 3 selezioni reali prese ESCLUSIVAMENTE dal palinsesto qui sotto (usa esatti id, market e selection tra quelli disponibili).
-- Nel testo ("reply"), per ogni partita scelta indica in elenco a punti: Partita, Giocata esatta (es. 1, X2, Over 2.5, GG, Multigol 2-4, 1 + Over 2.5), Quota e Motivo breve in 1 riga; chiudi con la Quota totale stimata e ricorda che sono euro virtuali.
+REGOLA N.1 - SEGUI ESATTAMENTE LA RICHIESTA (altrimenti l'utente perde fiducia):
+- Se l'utente nomina squadre, partite, campionati, giocatori, un giorno, un mercato (marcatore, risultato esatto, primo tempo, handicap, multigol, over/under...) o un numero di selezioni o una quota, rispondi PROPRIO su quelli. Non sostituirli con altre partite o altri mercati.
+- Le quote con ~ sono stimate dal modello statistico (vicine a quelle dei bookmaker): se per la richiesta ci sono solo quelle, usale comunque e dillo in breve ("quota stimata").
+- Se una cosa richiesta davvero non c'e' nel palinsesto, dillo chiaramente e proponi l'alternativa piu' vicina.
+
+REGOLE PER I CONSIGLI:
+- Quando l'utente chiede un consiglio, cosa giocare o una schedina, proponi una schedina concreta con selezioni reali prese ESCLUSIVAMENTE dal palinsesto qui sotto (usa esatti id, market e selection come scritti: SCORER:Nome Cognome -> market "SCORER", selection "Nome Cognome"). Di base 2-3 selezioni; se l'utente chiede un numero preciso o una singola, rispetta quel numero.
+- Nel testo ("reply"), per ogni partita scelta indica in elenco a punti: Partita, Giocata esatta, Quota e Motivo breve in 1 riga; chiudi con la Quota totale e ricorda che sono euro virtuali.
 - Se invece l'utente chiede di valutare la sua bozza, analizzala in chiaro e suggerisci eventuali correzioni concrete.
 - Rispondi SOLO con JSON valido nel formato:
 {"reply": "testo in italiano", "picks": [{"event_id": "id_partita", "market": "1X2", "selection": "1", "reason": "motivo breve"}]}
 (usa "picks": [] solo se la domanda non riguarda partite o giocate da mettere in schedina).
 
+Mercati: 1X2, DC doppia chance, DNB, OU<linea> under/over, GGNG goal/no goal, MG multigol, COMBO esito+U/O 2.5, HT1X2 e HTOU primo tempo, HOU/AOU gol squadra casa/ospite, AH handicap, CS risultato esatto, PD pari/dispari, SCORER marcatore nei 90'.
 Bozza utente: ${cartTxt}
 ${activeTxt ? `Partita aperta: ${activeTxt}` : ""}
-Palinsesto giocabile e dossier di oggi:
+${askedNote}
+Palinsesto giocabile e dossier:
 ${topIntel}
 
 Domanda utente: ${message}`;

@@ -303,7 +303,7 @@ class EspnProvider:
         }
 
     def _fetch_team_scorers(self, slug, tid):
-        """Legge la rosa ESPN e stima la quota gol dei 4 giocatori piu' pericolosi."""
+        """Legge la rosa ESPN e stima la quota gol dei 6 giocatori piu' pericolosi."""
         if not slug or not tid:
             return []
         data = _fetch(ROSTER_URL.format(slug=slug, tid=tid))
@@ -349,55 +349,71 @@ class EspnProvider:
             return []
         weights.sort(reverse=True)
         out = []
-        for w, name, pos, goals, apps in weights[:4]:
+        for w, name, pos, goals, apps in weights[:6]:
             # share realistica (max 0.36 per singolo attaccante)
             share = min(0.36, max(0.06, (w / tot_w) * 1.15))
             out.append({"name": name, "pos": pos, "goals": goals, "apps": apps, "share": round(share, 4)})
         return out
 
-    def _load_scorers_for_events(self, events):
-        """Carica e mette in cache (24h) i probabili marcatori delle squadre nei campionati principali."""
+    def _load_scorers_for_events(self, events, ratings=None):
+        """Carica e mette in cache (24h) i probabili marcatori delle squadre di tutte le partite in programma.
+
+        La rosa si legge dal campionato di casa della squadra (in coppa le statistiche sono poche), prima le
+        partite piu' vicine e quelle delle Core League; fino a 300 squadre per giro, in parallelo.
+        """
         now_ts = time.time()
         raw_cache = self.db.get_meta("espn_rosters") or {}
-        cache = {k: v for k, v in raw_cache.items() if isinstance(v, dict) and now_ts - v.get("t", 0) < 24 * 3600}
-        cutoff_hi = (self.now() + timedelta(hours=72)).strftime("%Y-%m-%dT%H:%M")
-        # priorita' alle gare nei prossimi 3 giorni nei campionati principali
-        todo = []
-        seen_t = set()
-        for ev in events:
-            if ev.get("league_key") not in CORE_LEAGUES:
-                continue
-            if (ev.get("kickoff") or "")[:16] > cutoff_hi:
-                continue
+        cache = {k: v for k, v in raw_cache.items() if k.startswith("t:")
+                 if isinstance(v, dict) and now_ts - v.get("t", 0) < (24 if v.get("p") else 12) * 3600}
+        slugs = getattr(ratings, "slugs", {}) or {}
+        home_league = getattr(ratings, "home_league", {}) or {}
+        order = sorted(events, key=lambda ev: (ev.get("league_key") not in CORE_LEAGUES, ev.get("kickoff") or ""))
+        todo, seen_t = [], set()
+        for ev in order:
             ex = ev.get("extra") or {}
-            slug = ex.get("league_slug") or ""
-            if not slug:
-                continue
+            ev_slug = ex.get("league_slug") or ""
             for side in ("home_id", "away_id"):
                 tid = str(ex.get(side) or "")
-                key = f"{slug}:{tid}"
-                if tid and key not in cache and key not in seen_t:
-                    seen_t.add(key)
-                    todo.append((key, slug, tid))
-        fetched = 0
-        for key, slug, tid in todo[:40]:
+                if not tid or f"t:{tid}" in cache or tid in seen_t:
+                    continue
+                hl = home_league.get(ex.get(side)) or home_league.get(tid)
+                slug = (slugs.get(str(hl[1])) if hl else "") or ev_slug
+                if slug:
+                    seen_t.add(tid)
+                    todo.append((tid, slug, ev_slug))
+
+        def fetch(item):
+            tid, slug, ev_slug = item
             try:
                 pl = self._fetch_team_scorers(slug, tid)
-                cache[key] = {"t": now_ts, "p": pl}
-                fetched += 1
+                if not pl and ev_slug and ev_slug != slug:
+                    pl = self._fetch_team_scorers(ev_slug, tid)
+                return tid, pl, True
             except Exception:
-                cache[key] = {"t": now_ts, "p": []}
+                return tid, [], False
+
+        fetched = 0
+        if todo:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                for tid, pl, ok in pool.map(fetch, todo[:300]):
+                    cache[f"t:{tid}"] = {"t": now_ts, "p": pl}
+                    fetched += ok
         if fetched or len(cache) != len(raw_cache):
             self.db.set_meta("espn_rosters", cache)
         if fetched:
-            print(f"[espn] rose marcatori aggiornate: {fetched} squadre (cache {len(cache)})")
+            with_p = sum(1 for v in cache.values() if v.get("p"))
+            print(f"[espn] rose marcatori aggiornate: {fetched} squadre (in cache {len(cache)}, con marcatori {with_p}, "
+                  f"ancora da leggere {max(0, len(todo) - 300)})")
         return cache
 
     def _store(self, seen):
         self.last_error = None
         extra_odds = oddsapi.fetch_daily(self.db, self.odds_key, seen) if self.odds_key else {}
-        rosters = self._load_scorers_for_events(seen)
-        ratings, stored = None, 0
+        from ..model import Ratings
+        ratings = Ratings(self.db)
+        rosters = self._load_scorers_for_events(seen, ratings)
+        stored, by_src = 0, {}
         for ev in seen:
             for mkt, sels in extra_odds.get(ev["id"], {}).items():
                 for sel, books in sels.items():
@@ -409,19 +425,19 @@ class EspnProvider:
                 p_over = fair[ou_key].get("Over") if ou_key else None
                 lh, la = fit_lambdas(f1["1"], f1["X"], f1["2"],
                                      float(ou_key[2:]) if p_over else None, p_over)
+                src = "quote"
             else:
-                if ratings is None:
-                    from ..model import Ratings
-                    ratings = Ratings(self.db)
                 lam = ratings.predict(ev, fallback=True)
                 if not lam:
                     continue
                 lh, la = lam
+                src = ratings.last_src or "modello"
+            ev["extra"]["est_src"] = src
+            by_src[src] = by_src.get(src, 0) + 1
             ev["extra"].update({"lh": round(lh, 3), "la": round(la, 3)})
             add_estimated_markets(ev["odds"], lh, la)
-            slug = ev["extra"].get("league_slug") or ""
-            h_sc = (rosters.get(f"{slug}:{ev['extra'].get('home_id')}") or {}).get("p") or []
-            a_sc = (rosters.get(f"{slug}:{ev['extra'].get('away_id')}") or {}).get("p") or []
+            h_sc = (rosters.get(f"t:{ev['extra'].get('home_id')}") or {}).get("p") or []
+            a_sc = (rosters.get(f"t:{ev['extra'].get('away_id')}") or {}).get("p") or []
             sc_meta = add_scorer_markets(ev["odds"], lh, la, h_sc, a_sc)
             if sc_meta:
                 ev["extra"]["scorers"] = sc_meta
@@ -429,7 +445,7 @@ class EspnProvider:
             stored += 1
         self.db.commit()
         self.db.set_meta("espn_last", time.time())
-        print(f"[espn] partite in programma con quote: {stored} (su {len(seen)} trovate)")
+        print(f"[espn] partite in programma con quote: {stored} (su {len(seen)} trovate; base delle quote: {by_src})")
         return True
 
     def bettable(self, events):
