@@ -689,6 +689,61 @@ function liveSlipOutcome(s) {
   const payout = r2(tot);
   return { status: (!wonC && voidC === cols.length) ? "void" : payout <= 0 ? "lost" : "won", payout };
 }
+/** Sistema: colonna per colonna, cosa e' andato e quanto paga (stesse regole di liveSlipOutcome). */
+function systemBreakdown(s) {
+  const sys = s.system && Array.isArray(s.system.ks) ? s.system : null;
+  if (!sys) return null;
+  const legs = (s.legs || []).slice().sort((a, b) => (a.id || 0) - (b.id || 0));
+  const cols = sysColumns(legs.length, sys.ks, Number(sys.bankers || 0));
+  if (!cols.length) return null;
+  const st = legs.map(l => ({ l, o: Number(l.odds) || 1, s: liveLegStatus(l) }));
+  const unit = Number(s.stake || 0) / cols.length;
+  const out = cols.map(c => {
+    const ss = c.map(i => st[i]);
+    const lost = ss.some(x => x.s === "lost");
+    const pend = !lost && ss.some(x => x.s === "pending");
+    const pay = lost ? 0 : ss.reduce((m, x) => x.s === "won" || x.s === "pending" ? m * x.o : m, unit);
+    return { legs: ss.map(x => x.l), status: lost ? "lost" : pend ? "pending" : "won", pay: Math.round(pay * 100) / 100 };
+  });
+  const won = out.filter(c => c.status === "won"), alive = out.filter(c => c.status !== "lost");
+  return {
+    cols: out, n: out.length, unit, won: won.length, lost: out.length - alive.length, alive: alive.length,
+    wonPay: Math.round(won.reduce((a, c) => a + c.pay, 0) * 100) / 100,
+    maxPay: Math.round(alive.reduce((a, c) => a + c.pay, 0) * 100) / 100,
+    lostLegs: st.filter(x => x.s === "lost").length,
+  };
+}
+function systemBoxHTML(s) {
+  const b = systemBreakdown(s);
+  if (!b) return "";
+  const stKey = safeStatus(s.status);
+  const stake = Number(s.stake || 0);
+  const short = t => String(t || "").split(" ").filter(w => w.length > 2).pop() || String(t || "");
+  const colTxt = c => c.legs.map(l => `${esc(short(l.home))}–${esc(short(l.away))} <b>${esc(pickText(l))}</b>`).join(" + ");
+  let head;
+  if (stKey === "won") {
+    const paid = Number(s.payout || b.wonPay);
+    head = `<div class="sysb-hd won">✅ Sistema vinto: <b>${b.won} ${b.won === 1 ? "colonna giusta" : "colonne giuste"} su ${b.n}</b> → ha incassato <b>${eur(paid)}</b>
+      <span>(${paid - stake >= 0 ? "guadagno" : "rientro parziale, perdita"} ${eur(Math.abs(paid - stake))} su ${eur(stake)} giocati)</span></div>
+      ${b.lostLegs ? `<div class="sysb-note">La partita in rosso è sbagliata, ma in un sistema non fa perdere tutto: vincono le colonne che non la contengono.</div>` : ""}`;
+  } else if (stKey === "lost") {
+    head = `<div class="sysb-hd lost">❌ Sistema perso: nessuna delle ${b.n} colonne è tutta giusta</div>`;
+  } else if (stKey === "void") {
+    head = `<div class="sysb-hd">↩️ Sistema rimborsato: ${eur(s.payout)}</div>`;
+  } else {
+    head = `<div class="sysb-hd">🎯 ${b.alive} ${b.alive === 1 ? "colonna ancora viva" : "colonne ancora vive"} su ${b.n} · se vanno tutte bene incassa <b>${eur(b.maxPay)}</b></div>
+      ${b.lostLegs ? `<div class="sysb-note">Una partita sbagliata non chiude il sistema: restano in gioco le colonne che non la contengono.</div>` : ""}`;
+  }
+  const shown = b.cols.slice(0, 12);
+  return `<div class="sysb">
+    ${head}
+    <details class="sysb-cols"><summary>Le ${b.n} colonne da ${eur(b.unit)} ciascuna</summary>
+      ${shown.map((c, i) => `<div class="sysb-col ${c.status}"><span class="sysb-i">${i + 1}</span><span class="sysb-legs">${colTxt(c)}</span>
+        <span class="sysb-pay">${c.status === "lost" ? "persa" : c.status === "won" ? `+${eur(c.pay)}` : `fino a ${eur(c.pay)}`}</span></div>`).join("")}
+      ${b.n > shown.length ? `<div class="help" style="margin:4px 0 0">…e altre ${b.n - shown.length} colonne</div>` : ""}
+    </details>
+  </div>`;
+}
 /** Variazioni live per agente: { bot_id: { d, won, lost, voided, staked, returned, n, inPlay } } */
 function botLiveAdj() {
   const out = {};
@@ -771,7 +826,7 @@ async function loadLeaderboard() {
   try {
     const r = await fetch(`${SB_URL}/rest/v1/leaderboard_users?select=*&order=equity.desc`,
                           { headers: sbHeaders(), cache: "no-store" });
-    if (r.ok) { USERS = await r.json(); for (const u of USERS) USER_AV.set(u.id, u.avatar || ""); CREDITS_AT = Date.now(); }
+    if (r.ok) { USERS = await r.json(); for (const u of USERS) USER_AV.set(u.id, u.avatar || ""); CREDITS_AT = Date.now(); if (S) renderChart(H); }
   } catch (e) {}
   if (lbPeriod !== "all") await loadPeriodLeaderboard(Number(lbPeriod));
   renderLeaderboard();
@@ -1676,20 +1731,80 @@ function renderFeedTabs() {
   });
 }
 
+/* Andamento: per non fare confusione si parte dai 4 agenti con piu' soldi; poi si aggiungono o tolgono a mano
+   agenti e persone (la scelta resta sul dispositivo). */
+const CHART_MAX = 8;
+let CHART_SEL = null;
+try { const v = JSON.parse(localStorage.getItem("cb_chart_sel") || "null"); if (Array.isArray(v)) CHART_SEL = v.slice(0, CHART_MAX); } catch (e) {}
+const USER_HIST = new Map();
+function saveChartSel() { try { localStorage.setItem("cb_chart_sel", JSON.stringify(CHART_SEL)); } catch (e) {} }
+async function loadUserHist(id) {
+  if (USER_HIST.has(id)) return;
+  USER_HIST.set(id, null);
+  try {
+    const r = await fetch(`${SB_URL}/rest/v1/user_history?user_id=eq.${encodeURIComponent(id)}&select=ts,equity&order=ts.asc&limit=600`, { headers: sbHeaders(), cache: "no-store" });
+    const rows = r.ok ? await r.json() : [];
+    USER_HIST.set(id, (rows || []).map(x => [x.ts, Number(x.equity)]));
+  } catch (e) { USER_HIST.set(id, []); }
+  renderChart(H);
+}
 function renderChart(h) {
   const adj = botLiveAdj();
   const bots = S ? S.bots.map(b => liveBot(b, adj)) : [];
-  drawChart($("chart"), $("chartBox"), $("chartTip"),
-            bots.map(b => ({ id: b.id, name: b.name, c: col(b.id), pts: h[b.id] || [] })),
-            { start: bots[0]?.start_bankroll, focus: chartFocus });
-  $("legend").innerHTML = bots.map(b => {
-    const on = chartFocus === b.id, dim = chartFocus && !on;
-    return `<button type="button" class="${on ? "on" : dim ? "dim" : ""}" data-id="${b.id}" style="--c:${col(b.id)}"><i></i>${esc(b.name)} · ${eur(b.bankroll)}</button>`;
-  }).join("");
-  $("legend").querySelectorAll("button").forEach(btn => btn.onclick = () => {
+  const people = (USERS || []).filter(u => u && u.id);
+  if (!CHART_SEL) {
+    if (!bots.length) return;
+    CHART_SEL = [...bots].sort((x, y) => (y.equity || 0) - (x.equity || 0)).slice(0, 4).map(b => b.id);
+  }
+  const series = [];
+  for (const id of CHART_SEL) {
+    const b = bots.find(x => x.id === id);
+    if (b) { series.push({ id, name: b.name, c: col(id), pts: h[id] || [], money: b.bankroll ?? b.equity, user: false }); continue; }
+    const u = people.find(x => x.id === id);
+    if (!u) continue;
+    if (!USER_HIST.has(id)) loadUserHist(id);
+    COLORS[id] = COLORS[id] || safeColor(u.color);
+    series.push({ id, name: u.username || "Giocatore", c: safeColor(u.color), pts: USER_HIST.get(id) || [], money: Number(u.bankroll ?? u.equity ?? 0), user: true });
+  }
+  // due linee dello stesso colore non si distinguono: la seconda prende un colore libero
+  const PALETTE = ["#0ea5e9", "#f59e0b", "#a855f7", "#ef4444", "#14b8a6", "#84cc16", "#ec4899", "#6366f1"];
+  const used = new Set();
+  for (const x of series) {
+    const k = String(x.c).toLowerCase();
+    if (used.has(k)) x.c = PALETTE.find(p => !used.has(p)) || x.c;
+    used.add(String(x.c).toLowerCase());
+  }
+  if (chartFocus && !CHART_SEL.includes(chartFocus)) chartFocus = null;
+  drawChart($("chart"), $("chartBox"), $("chartTip"), series.map(x => ({ id: x.id, name: x.name, c: x.c, pts: x.pts })),
+            { start: bots[0]?.start_bankroll || 1000, focus: chartFocus });
+  const free = CHART_SEL.length < CHART_MAX;
+  const addBots = bots.filter(b => !CHART_SEL.includes(b.id)).sort((x, y) => (y.equity || 0) - (x.equity || 0));
+  const addPeople = people.filter(u => !CHART_SEL.includes(u.id)).slice(0, 60);
+  $("legend").innerHTML = series.map(x => {
+    const on = chartFocus === x.id, dim = chartFocus && !on;
+    return `<span class="lg-chip ${on ? "on" : dim ? "dim" : ""}" style="--c:${x.c}">
+      <button type="button" class="lg-main" data-id="${esc(x.id)}" title="Metti in evidenza"><i></i>${esc(x.name)} · ${eur(x.money)}</button>
+      <button type="button" class="lg-x" data-rm="${esc(x.id)}" aria-label="Togli ${esc(x.name)} dal grafico">×</button></span>`;
+  }).join("") + (free && (addBots.length || addPeople.length) ? `<select class="lg-add" id="chartAdd" aria-label="Aggiungi al grafico">
+      <option value="">+ Aggiungi</option>
+      ${addBots.length ? `<optgroup label="Agenti IA">${addBots.map(b => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join("")}</optgroup>` : ""}
+      ${addPeople.length ? `<optgroup label="Persone">${addPeople.map(u => `<option value="${esc(u.id)}">${esc(u.username || "Giocatore")}</option>`).join("")}</optgroup>` : ""}
+    </select>` : "");
+  $("legend").querySelectorAll(".lg-main").forEach(btn => btn.onclick = () => {
     chartFocus = chartFocus === btn.dataset.id ? null : btn.dataset.id;
     renderChart(H);
   });
+  $("legend").querySelectorAll(".lg-x").forEach(btn => btn.onclick = () => {
+    CHART_SEL = CHART_SEL.filter(x => x !== btn.dataset.rm);
+    saveChartSel(); renderChart(H);
+  });
+  if ($("chartAdd")) $("chartAdd").onchange = e => {
+    const id = e.target.value;
+    if (!id || CHART_SEL.includes(id)) return;
+    CHART_SEL = [...CHART_SEL, id].slice(0, CHART_MAX);
+    saveChartSel(); renderChart(H);
+  };
+  if (!series.length) $("legend").insertAdjacentHTML("afterbegin", `<span class="help" style="margin:0">Aggiungi un agente o una persona per vedere l'andamento.</span>`);
 }
 
 function renderRadar() {
@@ -2851,8 +2966,8 @@ function renderMatchModal() {
     wireFollowedPlays(body);
     body.querySelectorAll("[data-mm-bot]").forEach(b => b.onclick = () => { const id = b.dataset.mmBot; if (drawerBot) { closeMatchModal(); openDrawer(id); } else swapOverlay(closeMatchModal, () => openDrawer(id)); });
   } else if (tab === "live") {
-    const fpHtml = followedPlaysBox(eventId, home, away, { ...lv, h: hScore != null ? Number(hScore) : null, a: aScore != null ? Number(aScore) : null, state: lv.state || st.state });
-    if (!summary) { body.innerHTML = `${fpHtml}<div class="card empty">Caricamento dati live da ESPN…</div>`; wireFollowedPlays(body); return; }
+    // la Diretta si apre con la cronaca (le giocate di chi segui restano nella scheda Analisi)
+    if (!summary) { body.innerHTML = `<div class="card empty">Caricamento dati live da ESPN…</div>`; return; }
     const tlHtml = diretteTimeline(summary, hc, ac);
 
     const bTeams = summary.boxscore?.teams || [];
@@ -2880,8 +2995,7 @@ function renderMatchModal() {
         ${sub.length ? `<div class="help" style="margin:4px 0 0">Panchina: ${esc(sub.slice(0, 9).map(p => p.athlete?.shortName || "").join(", "))}</div>` : ""}
       </div>`;
     }).join("")}</div>` : "";
-    body.innerHTML = fpHtml + ((tlHtml || statsHtml || lineupsHtml) ? `${tlHtml}${statsHtml}${lineupsHtml}` : `<div class="card empty">Cronaca, statistiche e formazioni saranno disponibili a ridosso del fischio d'inizio.</div>`);
-    wireFollowedPlays(body);
+    body.innerHTML = (tlHtml || statsHtml || lineupsHtml) ? `${tlHtml}${statsHtml}${lineupsHtml}` : `<div class="card empty">Cronaca, statistiche e formazioni saranno disponibili a ridosso del fischio d'inizio.</div>`;
   } else if (tab === "table") {
     const entries = summary?.standings?.groups?.[0]?.standings?.entries || [];
     if (!entries.length) { body.innerHTML = `<div class="card empty">Classifica non disponibile per questa competizione.</div>`; return; }
@@ -3386,7 +3500,8 @@ function slipHTML(s, compact, evMap) {
   const live = stKey === "pending" && anyLive;
   const nick = isBot ? (S.bots.find(b => b.id === s.bot_id)?.nick || "") : "Giocatore";
   let sum;
-  if (stKey === "won") sum = `<span>Vinta: <b class="pos">${eur(s.payout)}</b></span><span>giocati ${eur(s.stake)} a quota ${odd(s.total_odds)}</span>`;
+  if (stKey === "won" && s.system?.ks) sum = `<span>Sistema vinto: <b class="pos">${eur(s.payout)}</b></span><span>giocati ${eur(s.stake)}</span>`;
+  else if (stKey === "won") sum = `<span>Vinta: <b class="pos">${eur(s.payout)}</b></span><span>giocati ${eur(s.stake)} a quota ${odd(s.total_odds)}</span>`;
   else if (stKey === "lost") sum = `<span>Persa: <b class="neg">${eur(-s.stake)}</b></span><span>quota ${odd(s.total_odds)}</span>`;
   else if (stKey === "void") sum = `<span>Rimborsata: <b>${eur(s.payout)}</b></span><span>quota ${odd(s.total_odds)}</span>`;
   else sum = `<span>Quota <b>${odd(s.total_odds)}</b></span><span>${eur(s.stake)} diventano <b class="pos">${eur(s.stake * s.total_odds)}</b></span>`;
@@ -3405,10 +3520,11 @@ function slipHTML(s, compact, evMap) {
     : `${avatarHTML(s.bot_id, s.bot_name, c, { tag: "button", attrs: `type="button" data-open-bot="${esc(s.bot_id)}" data-kind="${isBot ? "bot" : "user"}" aria-label="Profilo di ${esc(s.bot_name)}"` })}
        <div class="post-who"><div class="post-name"><button type="button" class="name-link" data-open-bot="${esc(s.bot_id)}" data-kind="${isBot ? "bot" : "user"}">${esc(s.bot_name)}</button> <span class="nick">${esc(nick)}</span></div>
          <div class="post-meta"><span title="${esc(when(s.created_at))}">${esc(ago(s.created_at))}</span><span>·</span><span>${esc(kind)}</span>${sure}</div></div>`;
-  return `<article class="post" style="--c:${c}">
+  return `<article class="post" style="--c:${c}" data-slip-key="${esc(shareKey)}">
     <div class="post-hd">${head}<span class="st ${live ? "live" : stKey}">${live ? "Live" : ST[stKey]}</span></div>
     ${story ? `<p class="post-text">${esc(story)}</p>` : ""}
     ${botVoice}
+    ${systemBoxHTML(s)}
     <div class="post-legs">${legs}</div>
     ${isBot && s.reaction && stKey !== "pending" ? `<div class="post-reply">${avatarHTML(s.bot_id, s.bot_name, c, { cls: "xs" })}<div><b>${esc(s.bot_name)}</b> ${esc(s.reaction)}</div></div>` : ""}
     <div class="post-ft">
@@ -3477,8 +3593,23 @@ function postByKey(key) {
 function isBotId(id) { return Boolean(S?.bots?.some(b => b.id === id)); }
 /* ---------- Tag con @: nel testo "@[Nome](id)", id = agente IA o uuid della persona ---------- */
 const MENTION_RE = /@\[([^\]\n]{1,40})\]\(([a-z]{2,12}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\)/g;
+// L'IA a volte scriveva "@[Nome]", '@["Nome"]' o '@"Nome"': si legge "@Nome" (cliccabile se il nome e' noto)
+function tagIdForName(n) {
+  const k = String(n || "").trim().toLowerCase();
+  if (!k) return "";
+  const b = (S?.bots || []).find(x => String(x.name || "").toLowerCase() === k);
+  if (b) return b.id;
+  const u = (USERS || []).find(x => String(x.username || "").toLowerCase() === k);
+  return u ? u.id : "";
+}
+function fixLooseTags(t) {
+  const fix = (m, n) => { n = n.trim(); const id = tagIdForName(n); return id ? `@[${n}](${id})` : "@" + n; };
+  return String(t || "")
+    .replace(/@\s*\[\s*["'“”]?([^\]\n"'“”]{1,40}?)["'“”]?\s*\](?!\()/g, fix)
+    .replace(/@\s*["“]([^"“”\n]{1,40})["”]/g, fix);
+}
 function richText(t) {
-  const s = String(t || "");
+  const s = fixLooseTags(t);
   let out = "", last = 0;
   for (const m of s.matchAll(MENTION_RE)) {
     out += esc(s.slice(last, m.index));
@@ -3488,7 +3619,7 @@ function richText(t) {
   }
   return out + esc(s.slice(last));
 }
-const plainMentions = t => String(t || "").replace(MENTION_RE, "@$1");
+const plainMentions = t => fixLooseTags(t).replace(MENTION_RE, "@$1");
 function mentionCandidates(q) {
   q = String(q || "").toLowerCase();
   const all = [];
@@ -4682,15 +4813,51 @@ async function followPeople(id, tab) {
   }
   return out.sort((a, b) => (parseTS(b.at) || 0) - (parseTS(a.at) || 0));
 }
+// Riga dell'elenco schedine nel profilo: tipo, data, esito e quanto ha reso
+function slipListRowHTML(sl) {
+  const st = safeStatus(sl.status), n = (sl.legs || []).length;
+  const kind = sl.system?.short || (n === 1 ? "Singola" : `Multipla da ${n}`);
+  const b = sl.system?.ks ? systemBreakdown(sl) : null;
+  const res = st === "won" ? `<b class="pos">+${eur(Number(sl.payout || 0) - Number(sl.stake || 0))}</b>`
+    : st === "lost" ? `<b class="neg">${eur(-Number(sl.stake || 0))}</b>`
+    : st === "void" ? `<b>rimborsata</b>` : `<b>${eur(Number(sl.stake || 0))}</b> in gioco`;
+  const sysTxt = b ? (st === "won" ? ` · ${b.won} colonne giuste su ${b.n}, incassati ${eur(sl.payout)}` : st === "pending" ? ` · ${b.alive} colonne vive su ${b.n}` : "") : "";
+  const teams = (sl.legs || []).slice(0, 3).map(l => `${l.home} – ${l.away}`).join(" · ") + (n > 3 ? ` · +${n - 3}` : "");
+  return `<button type="button" class="fol-row sl-row" data-slkey="${esc(`${sl.bot_id}:${sl.id}`)}" data-slst="${st}">
+    <span class="dot ${st}"></span>
+    <span class="fr-txt"><b>${esc(kind)}</b> <span class="sl-when">${esc(when(sl.created_at))}</span>
+      <span class="fr-why">${esc(teams)}${esc(sysTxt)}</span></span>
+    <span class="sl-res">${res}</span>
+  </button>`;
+}
 async function openFollowList(id, tab) {
   const panel = $("folPanel");
   if (!panel) return;
   if (!panel.hidden && panel.dataset.tab === tab) { panel.hidden = true; return; }
   panel.hidden = false; panel.dataset.tab = tab;
   const seq = ++FOL_SEQ;
-  const head = `<div class="fol-tabs"><button type="button" data-ft="fans" class="${tab === "fans" ? "on" : ""}">Seguaci</button><button type="button" data-ft="following" class="${tab === "following" ? "on" : ""}">Seguiti</button></div>`;
-  panel.innerHTML = head + `<div class="fol-empty">Carico…</div>`;
+  const tabs = [["slips", "Schedine"], ["won", "Vinte"], ["fans", "Seguaci"], ["following", "Seguiti"]];
+  const head = `<div class="fol-tabs">${tabs.map(([k, l]) => `<button type="button" data-ft="${k}" class="${tab === k ? "on" : ""}">${l}</button>`).join("")}</div>`;
   const bind = () => panel.querySelectorAll("[data-ft]").forEach(x => x.onclick = () => { panel.dataset.tab = ""; openFollowList(id, x.dataset.ft); });
+  if (tab === "slips" || tab === "won") {
+    const all = (D && D.bot?.id === id ? D.slips : []) || [];
+    const list = tab === "won" ? all.filter(x => safeStatus(x.status) === "won") : all;
+    panel.innerHTML = head + (list.length ? `<div class="fol-list">${list.map(slipListRowHTML).join("")}</div>`
+      : `<div class="fol-empty">${tab === "won" ? "Ancora nessuna schedina vinta." : "Ancora nessuna schedina."}</div>`);
+    bind();
+    // tocco su una schedina: si apre per intero nella scheda Schedine del profilo
+    panel.querySelectorAll("[data-slkey]").forEach(x => x.onclick = () => {
+      const key = x.dataset.slkey;
+      drawerTab = "slips"; drawerFilter = tab === "won" ? "won" : "";
+      renderDrawer(D);
+      setTimeout(() => {
+        const card = [...document.querySelectorAll("#db [data-slip-key]")].find(el => el.dataset.slipKey === key);
+        if (card) { card.scrollIntoView({ behavior: "smooth", block: "start" }); card.classList.add("flash"); setTimeout(() => card.classList.remove("flash"), 1600); }
+      }, 60);
+    });
+    return;
+  }
+  panel.innerHTML = head + `<div class="fol-empty">Carico…</div>`;
   bind();
   const list = await followPeople(id, tab);
   if (seq !== FOL_SEQ || panel.hidden) return;
@@ -4734,7 +4901,7 @@ function renderDrawer(d) {
       <div class="prof-main">
         <div class="prof-name">${esc(b.name)} <span class="badge-type ${isBot ? "bot" : isMe ? "me" : ""}">${isBot ? "Agente IA" : isMe ? "Tu" : "Persona"}</span></div>
         <div class="prof-nick">${esc(isBot ? b.nick || "" : since ? `Su CombiBet da ${since}` : "Giocatore")}</div>
-        <div class="prof-stats"><span title="Soldi disponibili: le puntate in corso sono già tolte"><b>${eur(b.bankroll ?? b.equity)}</b> saldo</span><span><b class="${sgn(g)}">${pct(Math.round(g * 10) / 10)}</b> dall'inizio</span><span><b>${b.n || 0}</b> ${(b.n || 0) === 1 ? "schedina" : "schedine"}</span><span><b>${b.won || 0}</b> ${(b.won || 0) === 1 ? "vinta" : "vinte"}</span><button type="button" class="fol-btn" data-fol-tab="fans"><b data-fol-count="${esc(b.id)}">${followersOf(b.id)}</b> seguaci</button><button type="button" class="fol-btn" data-fol-tab="following">${isBot ? `<b>${agentFollowing(b.id)}</b> seguiti` : "seguiti"}</button></div>
+        <div class="prof-stats"><span title="Soldi disponibili: le puntate in corso sono già tolte"><b>${eur(b.bankroll ?? b.equity)}</b> saldo</span><span><b class="${sgn(g)}">${pct(Math.round(g * 10) / 10)}</b> dall'inizio</span><button type="button" class="fol-btn" data-fol-tab="slips"><b>${b.n || 0}</b> ${(b.n || 0) === 1 ? "schedina" : "schedine"}</button><button type="button" class="fol-btn" data-fol-tab="won"><b>${b.won || 0}</b> ${(b.won || 0) === 1 ? "vinta" : "vinte"}</button><button type="button" class="fol-btn" data-fol-tab="fans"><b data-fol-count="${esc(b.id)}">${followersOf(b.id)}</b> seguaci</button><button type="button" class="fol-btn" data-fol-tab="following">${isBot ? `<b>${agentFollowing(b.id)}</b> seguiti` : "seguiti"}</button></div>
       </div>
     </div>
     ${bio ? `<p class="prof-bio">${esc(bio)}</p>` : isMe ? `<button type="button" class="prof-bio-add" id="drawerBioAdd">+ Aggiungi una breve bio: chi sei, che squadre tifi, come giochi</button>` : ""}

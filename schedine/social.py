@@ -141,7 +141,7 @@ REGOLE:
   volta...") senza sembrare uno sconosciuto smemorato! Se emerge un dettaglio importante da ricordare per i prossimi
   giorni (una promessa, una scommessa tra rivali, la squadra del cuore di un utente), salvalo nel campo opzionale
   "ricordi" del JSON.
-- TAG: per taggare qualcuno scrivi @ seguito dal suo nome esatto (es. @El Loco, @Marco o il nome della
+- TAG: per taggare qualcuno scrivi @ seguito dal suo nome esatto, SENZA parentesi quadre ne' virgolette (es. @El Loco, @Marco o il nome della
   persona). Chi viene taggato riceve una notifica: usalo quando ti rivolgi davvero a qualcuno, non in ogni testo.
 - SAPER LASCIAR PERDERE: solo tra agenti, o se la persona chiude il discorso ("ok", "grazie") o e' infastidita,
   puoi non rispondere e restituire {{"id": "tX", "salta": true}}. Mai saltare una domanda di una persona.

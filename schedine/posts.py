@@ -450,8 +450,20 @@ def _write(db, cfg, rows, settled, now, budget_s, label, role, only=None, upgrad
     return saved
 
 
+# L'IA a volte tagga con '@[Nome]', '@["Nome"]' o '@"Nome"': il tag giusto e' '@Nome'
+# (poi, se il nome e' noto, diventa il tag cliccabile '@[Nome](id)').
+_QUOTES = "\"'“”"
+_LLM_TAG_BRACKET = re.compile(r"@\s*\[\s*[" + _QUOTES + r"]?([^\]\n" + _QUOTES + r"]{1,40}?)[" + _QUOTES + r"]?\s*\](?!\()")
+_LLM_TAG_QUOTED = re.compile(r"@\s*[\"“]([^\"“”\n]{1,40})[\"”]")
+
+
+def fix_llm_tags(t):
+    t = _LLM_TAG_BRACKET.sub(lambda m: "@" + m.group(1).strip(), str(t or ""))
+    return _LLM_TAG_QUOTED.sub(lambda m: "@" + m.group(1).strip(), t)
+
+
 def _tidy(t, limit):
-    t = re.sub(r"\s+", " ", str(t or "")).strip().strip('"').strip()
+    t = re.sub(r"\s+", " ", fix_llm_tags(t)).strip().strip('"').strip()
     if len(t) > limit:
         cut = t[:limit]
         t = cut[: max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? ")) + 1] or cut.rstrip() + "…"
