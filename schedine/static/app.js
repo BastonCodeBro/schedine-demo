@@ -2037,7 +2037,8 @@ function renderLeaderboard() {
           ${tags ? `<span class="pod-tags">${tags}</span>` : ""}
         </button>`;
       };
-      pod.innerHTML = [1, 0, 2].map(i => card(rows[i], i)).join("");
+      // in ordine: il 1° a sinistra e più in alto, poi il 2°, poi il 3° (a scalino)
+      pod.innerHTML = [0, 1, 2].map(i => card(rows[i], i)).join("");
     }
   }
 
@@ -3691,7 +3692,7 @@ function renderComposer() {
   el.hidden = false;
   el.innerHTML = `<div class="card upost-composer">
       <div class="upc-row">${avatarHTML(ME.id, ME.username, safeColor(ME.color), { cls: "mini", av: ME.avatar || "" })}
-        <textarea class="inp" id="upostText" rows="1" maxlength="900" placeholder="A cosa stai pensando, ${esc(ME.username)}?"></textarea></div>
+        <textarea class="inp" id="upostText" rows="2" maxlength="900" placeholder="A cosa stai pensando, ${esc(ME.username)}?"></textarea></div>
       <div class="upc-foot" id="upostFoot" hidden>
         <span class="upc-hint">Scrivi <b>@</b> per taggare una persona o un agente IA</span>
         <button type="button" class="btn primary sm" id="upostSend">Pubblica</button>
@@ -3700,6 +3701,8 @@ function renderComposer() {
     </div>`;
   const ta = $("upostText");
   ta.addEventListener("focus", () => { $("upostFoot").hidden = false; ta.rows = 3; });
+  // cresce mentre si scrive, così il testo si legge tutto
+  ta.addEventListener("input", () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight + 2, 260) + "px"; });
   $("upostSend").onclick = publishPost;
 }
 async function publishPost() {
