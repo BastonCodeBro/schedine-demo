@@ -1,5 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { corsHeaders, installApiLog, jsonFor, SITE_ORIGIN } from "../_shared/http.ts";
+import { corsHeaders, installApiLog, jsonFor, sha256Hex, SITE_ORIGIN } from "../_shared/http.ts";
 
 installApiLog("auth-signup");
 
@@ -84,6 +84,22 @@ Deno.serve(async (req: Request) => {
       Deno.env.get("SUPABASE_URL") ?? "",
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "",
     );
+
+    // Il cron settimanale (combibet-brevo-keepalive) tiene viva la chiave Brevo, che si disattiva dopo 90 giorni
+    // senza chiamate: una lettura leggera delle statistiche delle email transazionali.
+    const cronSecret = (req.headers.get("x-cron-secret") || "").trim();
+    if (cronSecret) {
+      const { data: okSecret } = await admin.rpc("verify_cron_secret", {
+        p_key: "internal", p_sha256_hex: await sha256Hex(cronSecret),
+      });
+      if (okSecret !== true) return json(req, { error: "Non autorizzato" }, 401);
+      if (!MAILER_ON) return json(req, { ok: true, keepalive: "email non configurate" });
+      const r = await fetch("https://api.brevo.com/v3/smtp/statistics/aggregatedReport?days=1", {
+        headers: { "api-key": BREVO_KEY, "Accept": "application/json" },
+      });
+      if (!r.ok) console.error("auth-signup keepalive brevo:", r.status, (await r.text()).slice(0, 200));
+      return json(req, { ok: r.ok, keepalive: r.status }, r.ok ? 200 : 502);
+    }
 
     const ip =
       req.headers.get("cf-connecting-ip") ||
