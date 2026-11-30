@@ -47,7 +47,7 @@ PROVIDERS = (
     ("groq", "GROQ_API_KEY", "https://api.groq.com/openai/v1"),
 )
 MIN_EXTERNAL = 15      # sotto questo punteggio meglio i Gemini (piu' affidabili sul JSON lungo)
-PER_PROVIDER = 4
+PER_PROVIDER = 5  # piu' riserve quando le quote Gemini finiscono
 
 
 def _tokens(name, ours=False):
@@ -138,6 +138,15 @@ def score(model_id, db=None):
         if _matches(ours, _tokens(r["name"])) or (r.get("slug") and _matches(ours, _tokens(r["slug"]))):
             if best is None or r["score"] > best["score"]:
                 best = r
+    if best is None:
+        # id con la taglia del modello che la classifica non scrive (mistral-large-4-1t-a52b = "Mistral Large 4"):
+        # solo per i modelli grandi (>=100B), cosi' un 27b non prende il voto della versione Max della famiglia
+        core = re.sub(r"-(?:\d+(?:\.\d+)?t|[1-9]\d{2,}b)(?:-a\d+b)?(?=-|$)", "", str(model_id).lower())
+        if core != str(model_id).lower():
+            ours = _tokens(core, ours=True)
+            for r in data["rows"]:
+                if _matches(ours, _tokens(r["name"])) and (best is None or r["score"] > best["score"]):
+                    best = r
     if best is not None:
         _mem.setdefault("lat", {})[str(model_id)] = best.get("lat")
         return best["score"], best.get("tps"), ("aa" if data.get("source") == "aa" else "aa-statico")
