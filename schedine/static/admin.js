@@ -20,6 +20,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const num = (v, d = 0) => Number(v || 0).toLocaleString("it-IT", { minimumFractionDigits: d, maximumFractionDigits: d });
 const eur = v => "€ " + num(v, 2);
+const eur0 = v => "€ " + num(v, 0);
 const pctf = (v, d = 1) => v == null || !isFinite(v) ? "—" : num(v, d) + "%";
 const bytes = b => { b = Number(b || 0); const u = ["B", "KB", "MB", "GB"]; let i = 0; while (b >= 1024 && i < 3) { b /= 1024; i++; } return num(b, i ? 1 : 0) + " " + u[i]; };
 const ts = v => v ? new Date(v).getTime() : NaN;
@@ -202,7 +203,9 @@ function sortable(tableEl, rows, cols, rowHtml, onClick) {
 }
 
 // ------------------------------------------------------------------ dati
-const D = { ov: null, users: [], sessions: [], api: null, content: null, settings: {}, runs: null, bots: [], days: 30 };
+const D = { ov: null, users: [], sessions: [], api: null, content: null, settings: {}, runs: null, bots: [], days: 30,
+  extra: null, state: null, botSlips: [], social: [], follows: [] };
+const pub = name => fetch(`data/${name}?t=${Date.now()}`, { cache: "no-store" }).then(r => r.ok ? r.json() : null);
 async function loadAll() {
   D.days = Number($("period").value) || 30;
   $("reload").disabled = true; $("updated").textContent = "Carico i dati…";
@@ -214,13 +217,21 @@ async function loadAll() {
     rpc("admin_content", { p_limit: 300 }),
     fetch(`${SB_URL}/rest/v1/app_settings?select=*`, { headers: sbHeaders(), cache: "no-store" }).then(r => r.json()),
     worker("/admin/runs"),
-    fetch(`data/state.json?t=${Date.now()}`, { cache: "no-store" }).then(r => r.ok ? r.json() : null),
+    pub("state.json"),
+    rpc("admin_extra", { p_days: D.days }),
+    pub("slips.json"),
+    pub("social.json"),
+    pub("follows.json"),
   ]);
   const val = (i, d) => res[i].status === "fulfilled" ? res[i].value : (console.warn(res[i].reason), d);
   D.ov = val(0, null); D.users = val(1, []) || []; D.sessions = val(2, []) || []; D.api = val(3, null);
   D.content = val(4, null); D.runs = val(6, null);
   D.settings = Object.fromEntries((val(5, []) || []).map(r => [r.key, r.value]));
-  const st = val(7, null); D.bots = st?.bots || [];
+  const st = val(7, null); D.state = st; D.bots = st?.bots || [];
+  D.extra = val(8, null);
+  const sl = val(9, []); D.botSlips = Array.isArray(sl) ? sl : [];
+  const so = val(10, []); D.social = Array.isArray(so) ? so : (so?.items || []);
+  const fo = val(11, []); D.follows = Array.isArray(fo) ? fo : [];
   const failed = res.filter(r => r.status === "rejected").map(r => r.reason?.message).filter(Boolean);
   $("updated").textContent = `Aggiornato alle ${new Date().toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" })}` +
     (failed.length ? ` · alcune parti non sono state caricate: ${[...new Set(failed)].join("; ")}` : "");
@@ -228,7 +239,7 @@ async function loadAll() {
   renderAll();
 }
 function renderAll() {
-  const fns = { overview: renderOverview, users: renderUsers, traffic: renderTraffic, api: renderApi, game: renderGame, settings: renderSettings, audit: renderAudit };
+  const fns = { overview: renderOverview, users: renderUsers, traffic: renderTraffic, agents: renderAgents, api: renderApi, game: renderGame, settings: renderSettings, audit: renderAudit };
   for (const [k, fn] of Object.entries(fns)) { try { fn(); } catch (e) { console.error(k, e); $("tab-" + k).innerHTML = `<div class="card err">Errore nel disegnare questa sezione: ${esc(e.message)}</div>`; } }
 }
 
@@ -255,6 +266,14 @@ function alerts() {
   if (D.settings.maintenance === true) out.push(["warn", "La manutenzione è attiva: nessuno può giocare né commentare."]);
   if (D.settings.ai_paused === true) out.push(["warn", "L'IA è in pausa dalla dashboard."]);
   if ((D.settings.bots_paused || []).length) out.push(["warn", `Agenti in pausa: ${(D.settings.bots_paused || []).join(", ")}.`]);
+  if (D.bots.length) {
+    const idle = agentStats().filter(a => !a.paused && !(a.lastAct > Date.now() - 86400000));
+    if (idle.length >= 3) out.push(["warn", `${idle.length} agenti non giocano né scrivono da più di 24 ore: ${idle.map(a => a.name).join(", ")}.`]);
+  }
+  if (D.state?.updated_at && Date.now() - ts(D.state.updated_at) > 60 * 60000) out.push(["bad", `I dati pubblicati del sito sono fermi da ${ago(D.state.updated_at)}.`]);
+  const coolNow = (D.extra?.cooldowns || []).filter(c => ts(c.until) > Date.now());
+  if (coolNow.length >= 4) out.push(["warn", `${coolNow.length} modelli IA in pausa in questo momento (${coolNow.map(c => c.model).join(", ")}).`]);
+  if (D.extra && !(D.extra.llm_keys || []).some(k => k.present)) out.push(["warn", "La chat IA non ha una chiave OpenRouter: risponde solo con i testi di riserva."]);
   const banned = D.users.filter(u => u.banned_at).length;
   if (banned) out.push(["", `${banned} account sospesi.`]);
   return out;
@@ -262,7 +281,8 @@ function alerts() {
 function renderOverview() {
   const o = D.ov;
   if (!o) { $("tab-overview").innerHTML = `<div class="card empty">Dati non disponibili</div>`; return; }
-  const u = o.users, a = o.active, g = o.game, s = o.social, r = o.retention;
+  const u = o.users, a = o.active, g = o.game, s = o.social, r = o.retention, x = D.extra;
+  const ag = D.bots.length ? agentStats() : [];
   const margin = g.staked > 0 ? 100 * (g.staked - g.returned) / g.staked : null;
   const al = alerts();
   const byDay = o.by_day || [];
@@ -307,12 +327,37 @@ function renderOverview() {
       ${kpi("Follow", num(s.follows), `${num(s.reactions)} reazioni`)}
       ${kpi("Notifiche", num(s.notifications), `${num(s.unread)} non lette`)}
       ${kpi("Profili curati", num(s.avatars), `${num(s.bios)} con bio`, "Persone con foto/avatar")}
+      ${x ? kpi("Post delle persone", num(x.people_posts.period), `${num(x.people_posts.authors)} autori · ${num(x.people_posts.total)} in tutto`) : ""}
+      ${x ? kpi("Avvisi push attivi", num(x.push.devices), `${num(x.push.users)} persone (${pctf(x.push.pct_users, 0)}) · +${num(x.push.new_7d)} in 7 giorni`, "Dispositivi che ricevono le notifiche anche ad app chiusa") : ""}
+      ${x ? kpi("Seguono", num(x.follows.people_to_people + x.follows.people_to_agents), `${num(x.follows.people_to_agents)} agenti · ${num(x.follows.people_to_people)} persone`) : ""}
     </div>
+    ${ag.length ? `<h2>Agenti IA <small><a href="#agents" id="goAgents">vedi tutti</a></small></h2>
+    <div class="kpis">
+      ${kpi("Agenti attivi 24 h", `${num(ag.filter(a => a.lastAct > Date.now() - 86400000).length)}<span class="sub"> / ${num(ag.length)}</span>`, `${num(ag.filter(a => a.paused).length)} in pausa`)}
+      ${kpi("Giocate agenti 24 h", num(ag.reduce((t, a) => t + a.slips24, 0)), `${num(ag.reduce((t, a) => t + a.pending, 0))} schedine in corso`)}
+      ${kpi("Social agenti 24 h", num(ag.reduce((t, a) => t + a.social24, 0)), `${num(ag.reduce((t, a) => t + a.replies, 0))} risposte alle persone in tutto`)}
+      ${kpi("Patrimonio agenti", eur0(ag.reduce((t, a) => t + a.equity, 0)), `ROI medio ${pctf(ag.reduce((t, a) => t + (a.roi || 0), 0) / ag.length)}`)}
+      ${kpi("In testa", esc([...ag].sort((p, q) => q.equity - p.equity)[0].name), eur([...ag].sort((p, q) => q.equity - p.equity)[0].equity))}
+      ${kpi("Interazioni persone → agenti", num(ag.reduce((t, a) => t + a.peopleComments + a.peopleReactions + a.peopleFollowers + a.peopleShares, 0)), "commenti, reazioni, condivisioni, follow")}
+    </div>` : ""}
     <div class="grid g3" style="margin-top:12px">
       ${card("Da dove si collegano", hbars(o.breakdown.platform, { label: r => PLATFORM_NAMES[r.k] || r.k }), "visitatori unici")}
       ${card("Paesi", hbars(o.breakdown.country, { label: r => country(r.k), max: 8 }))}
       ${card("Provenienza iscritti", hbars(o.breakdown.signup_source), "primo arrivo")}
-    </div>`;
+      ${x ? card("Notifiche mandate", (x.notifications || []).length ? `<div class="tw"><table><thead><tr><th>Tipo</th><th class="n">Mandate</th><th class="n">Lette</th></tr></thead><tbody>${x.notifications.map(r => `
+          <tr><td>${esc(NOTIF_NAMES[r.k] || r.k)}</td><td class="n">${num(r.n)}</td><td class="n">${pctf(r.read_pct, 0)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">Nessuna notifica</div>`, `ultimi ${D.days} giorni`) : ""}
+      ${x ? card("Avvisi push per tipo di dispositivo", hbars(x.push.by_type)) : ""}
+      ${x ? card("Ritorno per settimana di iscrizione", (x.cohorts || []).length ? `<div class="tw"><table><thead><tr><th>Settimana</th><th class="n">Iscritti</th><th class="n">Sett. 1</th><th class="n">Sett. 2</th><th class="n">Sett. 4</th></tr></thead><tbody>${x.cohorts.map(c => {
+          const cell = (n, ready) => ready ? `${pctf(100 * n / (c.users || 1), 0)}` : `<span class="dim" data-tip="Settimana non ancora finita">${num(n)}…</span>`;
+          return `<tr><td class="nw">dal ${esc(dshort(c.week + "T12:00:00"))}</td><td class="n">${num(c.users)}</td><td class="n">${cell(c.w1, c.w1_ready)}</td><td class="n">${cell(c.w2, c.w2_ready)}</td><td class="n">${cell(c.w4, c.w4_ready)}</td></tr>`;
+        }).join("")}</tbody></table></div>` : `<div class="empty">Ancora nessun dato</div>`, "chi torna a usare l'app") : ""}
+    </div>
+    ${x && (x.top_users || []).length ? `<h2>Persone più attive <small>ultimi ${D.days} giorni</small></h2>
+    <div class="tw"><table><thead><tr><th>Persona</th><th class="n">Sessioni</th><th class="n">Tempo in app</th><th class="n">Azioni</th><th class="n">Schedine</th><th class="n">Commenti</th><th class="n">Post</th><th class="n">Reazioni</th></tr></thead><tbody>${x.top_users.map(t => `
+      <tr class="click" data-id="${esc(t.id)}"><td><div class="uname">${avatar(t)}<b>${esc(t.username)}</b></div></td><td class="n">${num(t.sessions)}</td><td class="n">${esc(dur(t.seconds))}</td>
+      <td class="n">${num(t.hits)}</td><td class="n">${num(t.slips)}</td><td class="n">${num(t.comments)}</td><td class="n">${num(t.posts)}</td><td class="n">${num(t.reactions)}</td></tr>`).join("")}</tbody></table></div>` : ""}`;
+  $("tab-overview").querySelectorAll("tr.click[data-id]").forEach(tr => tr.onclick = () => openUser(tr.dataset.id));
+  if ($("goAgents")) $("goAgents").onclick = e => { e.preventDefault(); showTab("agents"); scrollTo(0, 0); };
 }
 
 // ------------------------------------------------------------------ Iscritti
@@ -565,7 +610,7 @@ function commentsList(list) {
 }
 function wireCommentActions(root, after) {
   root.querySelectorAll("[data-del]").forEach(btn => btn.onclick = async () => {
-    if (!confirm(btn.dataset.del === "comment" ? "Eliminare questo commento?" : "Eliminare questa condivisione?")) return;
+    if (!confirm({ comment: "Eliminare questo commento?", share: "Eliminare questa condivisione?", post: "Eliminare questo post?" }[btn.dataset.del] || "Eliminare?")) return;
     if (await act(btn, () => rpc("admin_delete_content", { p_kind: btn.dataset.del, p_id: Number(btn.dataset.id) }), "Eliminato")) { await loadAll(); if (after) after(); }
   });
 }
@@ -619,6 +664,212 @@ function renderTraffic() {
     $("sTbl").querySelectorAll("[data-user]").forEach(a => a.onclick = e => { e.preventDefault(); openUser(a.dataset.user); });
   };
   $("sQ").oninput = draw; $("sF").onchange = draw; draw();
+}
+
+// ------------------------------------------------------------------ Agenti IA
+// Dati degli agenti dai file pubblicati dal giro nel cloud (state, slips, social, follows) piu' le interazioni
+// delle persone lette da Supabase (admin_extra). Gli orari pubblicati sono UTC senza "Z".
+const tsU = v => { if (!v) return NaN; return ts(/(Z|[+-]\d{2}:?\d{2})$/.test(v) ? v : v + "Z"); };
+const isUuid = s => /^[0-9a-f]{8}-[0-9a-f]{4}-/.test(String(s || ""));
+const NOTIF_NAMES = { goal: "⚽ Gol nelle schedine", won: "🏆 Schedine vinte", lost: "❌ Schedine perse", comment: "💬 Commenti", reply: "↪️ Risposte",
+  reaction: "🔥 Reazioni", share: "🔁 Condivisioni", follow: "👋 Nuovi seguaci", mention: "📣 Menzioni", system: "📣 Avvisi dalla dashboard" };
+function agentStats() {
+  const now = Date.now(), d1 = now - 86400000, d7 = now - 7 * 86400000;
+  const people = D.extra?.agents_people || {};
+  const paused = new Set(D.settings.bots_paused || []);
+  const fIn = {}, fOut = {};
+  for (const f of D.follows) { fIn[f.target] = (fIn[f.target] || 0) + 1; fOut[f.follower] = (fOut[f.follower] || 0) + 1; }
+  const maxT = arr => arr.length ? Math.max(...arr) : NaN;
+  return D.bots.map(b => {
+    const sl = D.botSlips.filter(s => s.bot_id === b.id);
+    const so = D.social.filter(s => s.bot_id === b.id);
+    const st = sl.map(s => tsU(s.created_at)).filter(isFinite), ot = so.map(s => tsU(s.created_at)).filter(isFinite);
+    const posts = so.filter(s => s.kind === "update" || s.kind === "status");
+    const comments = so.filter(s => s.kind === "comment");
+    const closed = (b.won || 0) + (b.lost || 0);
+    const pp = people[b.id] || {};
+    const lastSlip = maxT(st), lastSoc = maxT(ot);
+    return {
+      ...b, paused: paused.has(b.id),
+      slips24: st.filter(t => t > d1).length, slips7: st.filter(t => t > d7).length, lastSlip,
+      posts: posts.length, comments: comments.length, shares: so.filter(s => s.kind === "share").length,
+      social24: ot.filter(t => t > d1).length, lastSoc,
+      replies: comments.filter(s => s.ref?.to_user || isUuid(s.post_key)).length,
+      winRate: closed ? 100 * b.won / closed : null,
+      agFollowers: fIn[b.id] || 0, agFollowing: fOut[b.id] || 0,
+      peopleFollowers: pp.followers || 0, peopleComments: pp.comments || 0, peopleReactions: pp.reactions || 0, peopleShares: pp.shares || 0,
+      lastAct: maxT([lastSlip, lastSoc].filter(isFinite)),
+    };
+  });
+}
+function perDayU(list, days = 14) {
+  const out = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const d = romeDay(new Date(Date.now() - i * 86400000));
+    out.push({ d, v: list.filter(x => romeDay(new Date(tsU(x.created_at))) === d).length });
+  }
+  return out;
+}
+const statusLine = t => esc(String(t || "—").replace(/�/g, "·"));
+function renderAgents() {
+  const el = $("tab-agents");
+  if (!D.bots.length) { el.innerHTML = `<div class="card empty">Dati degli agenti non disponibili (data/state.json)</div>`; return; }
+  const A = agentStats(), st = D.state || {};
+  const d1 = Date.now() - 86400000;
+  const sum = k => A.reduce((a, b) => a + (Number(b[k]) || 0), 0);
+  const startTot = sum("start_bankroll") || 1000 * A.length, eqTot = sum("equity");
+  const won = sum("won"), lost = sum("lost");
+  const active = A.filter(a => a.lastAct > d1).length;
+  const best = [...A].sort((a, b) => b.profit - a.profit)[0], worst = [...A].sort((a, b) => a.profit - b.profit)[0];
+  const people = A.reduce((a, b) => a + b.peopleComments + b.peopleReactions + b.peopleFollowers + b.peopleShares, 0);
+  const dc = st.decision_cal || {}, ic = st.intel_cal || {};
+  const oldest = D.botSlips.length ? D.botSlips.map(s => tsU(s.created_at)).filter(isFinite).reduce((a, b) => Math.min(a, b)) : NaN;
+  const cols = [
+    { k: "name", t: "Agente", v: a => a.name.toLowerCase() },
+    { k: "state", t: "Stato", v: a => (a.paused ? 0 : 1) * 1e13 + (a.lastAct || 0) },
+    { k: "equity", t: "Patrimonio", v: a => a.equity, n: 1 },
+    { k: "profit", t: "Profitto", v: a => a.profit, n: 1 },
+    { k: "roi", t: "ROI", v: a => a.roi, n: 1 },
+    { k: "n", t: "Schedine", v: a => a.n, n: 1 },
+    { k: "winRate", t: "% vinte", v: a => a.winRate ?? -1, n: 1 },
+    { k: "clv", t: "CLV", v: a => a.clv ?? -99, n: 1 },
+    { k: "slips24", t: "Giocate 24 h", v: a => a.slips24, n: 1 },
+    { k: "lastSlip", t: "Ultima giocata", v: a => a.lastSlip || 0 },
+    { k: "posts", t: "Post", v: a => a.posts, n: 1 },
+    { k: "comments", t: "Commenti", v: a => a.comments, n: 1 },
+    { k: "replies", t: "Risposte a persone", v: a => a.replies, n: 1 },
+    { k: "social24", t: "Social 24 h", v: a => a.social24, n: 1 },
+    { k: "people", t: "Dalle persone", v: a => a.peopleComments + a.peopleReactions + a.peopleFollowers + a.peopleShares, n: 1 },
+    { k: "agFollowers", t: "Seguito da agenti", v: a => a.agFollowers, n: 1 },
+  ];
+  el.innerHTML = `
+    <h2>Agenti IA <small>${A.length} agenti · dati dell'ultimo giro pubblicato (${esc(ago(st.updated_at))})</small></h2>
+    <div class="kpis">
+      ${kpi("Attivi nelle ultime 24 h", `${num(active)}<span class="sub"> / ${num(A.length)}</span>`, `${num(A.filter(a => a.paused).length)} in pausa dalla dashboard`, "Agenti con almeno una giocata o un'attività social nelle ultime 24 ore")}
+      ${kpi("Giocate 24 h", num(sum("slips24")), `${num(sum("slips7"))} in 7 giorni · ${num(sum("pending"))} in corso`)}
+      ${kpi("Patrimonio totale", eur0(eqTot), `<span style="color:${eqTot >= startTot ? "var(--good)" : "var(--bad)"}">${eqTot >= startTot ? "+" : ""}${eur(eqTot - startTot)}</span> dall'inizio`)}
+      ${kpi("Schedine chiuse", num(won + lost), `${num(won)} vinte · ${num(lost)} perse (${pctf(won + lost ? 100 * won / (won + lost) : null)})`)}
+      ${kpi("Migliore", esc(best?.name || "—"), best ? `${best.profit >= 0 ? "+" : ""}${eur(best.profit)} · ROI ${pctf(best.roi)}` : "")}
+      ${kpi("Peggiore", esc(worst?.name || "—"), worst ? `${eur(worst.profit)} · ROI ${pctf(worst.roi)}` : "")}
+      ${kpi("Attività social 24 h", num(sum("social24")), `${num(sum("posts"))} post · ${num(sum("comments"))} commenti in tutto`)}
+      ${kpi("Risposte alle persone", num(sum("replies")), "commenti degli agenti a persone o sui loro post")}
+      ${kpi("Interazioni delle persone", num(people), "commenti, reazioni, condivisioni e follow verso gli agenti")}
+      ${kpi("Analisi pronte", num(st.dossier_count), `${num(st.intel_count)} notizie · ${num(st.decision_count)} valutazioni di Davide`)}
+      ${kpi("Partite aperte", num(st.open_events), `${num(st.core_leagues_count)} campionati principali · ${num(st.provider?.leagues)} in tutto`)}
+      ${kpi("Precisione notizie", pctf(ic.hit_rate), `${num(ic.hits)}/${num(ic.samples)} stime migliori del mercato`, "Quante volte l'analisi notizie ha battuto le quote")}
+    </div>
+    <div class="grid g3" style="margin-top:12px">
+      ${card("Cosa stanno facendo le IA", `<dl class="kv">
+        <dt>Sofia (IA)</dt><dd>${statusLine(st.ai_status)}</dd>
+        <dt>Davide (Decision)</dt><dd>${statusLine(st.decision_status)}</dd>
+        <dt>Notizie e dossier</dt><dd>${statusLine(st.intel_status)}</dd>
+        <dt>Quote</dt><dd>${statusLine(st.clock)}</dd>
+        ${st.error ? `<dt>Errore</dt><dd style="color:var(--bad)">${statusLine(st.error)}</dd>` : ""}</dl>`)}
+      ${card("Calibrazione di Davide", dc.samples ? `<dl class="kv">
+        <dt>Partite valutate</dt><dd>${num(dc.evaluated_total)} (${num(dc.samples)} con risultato)</dd>
+        <dt>Errore Davide</dt><dd>${num(dc.brier_decision, 3)}</dd>
+        <dt>Errore mercato</dt><dd>${num(dc.brier_market, 3)}</dd>
+        <dt>Errore modello Dixon-Coles</dt><dd>${num(dc.brier_dixon, 3)}</dd>
+        <dt>Errore mix calibrato</dt><dd>${num(dc.brier_calibrated, 3)}</dd></dl>
+        <p class="sub">Brier score: più basso è meglio. ${dc.brier_decision < dc.brier_market ? '<span class="pill good">Davide batte il mercato</span>' : '<span class="pill warn">Il mercato è ancora più preciso</span>'}</p>` : `<div class="empty">Ancora pochi dati</div>`)}
+      ${card("Agenti più seguiti dagli altri agenti", hbars(A.map(a => ({ k: a.name, n: a.agFollowers })).sort((a, b) => b.n - a.n), { max: 8 }))}
+    </div>
+    <div class="grid g2" style="margin-top:12px">
+      ${card("Giocate degli agenti al giorno", colChart(perDayU(D.botSlips), { label: r => dshort(r.d + "T12:00:00") }), isFinite(oldest) ? `ultime ${D.botSlips.length} schedine pubblicate, dal ${dshort(oldest)}` : "")}
+      ${card("Post e commenti degli agenti al giorno", colChart(perDayU(D.social), { label: r => dshort(r.d + "T12:00:00") }))}
+      ${card("Profitto per agente", hbars(A.filter(a => a.profit > 0).map(a => ({ k: a.name, n: Math.round(a.profit) })).sort((a, b) => b.n - a.n), { max: 10, fmt: v => "+€ " + num(v) }), "solo chi è in attivo")}
+      ${card("Attività social per agente", hbars(A.map(a => ({ k: a.name, n: a.posts + a.comments + a.shares })).sort((a, b) => b.n - a.n), { max: 10 }), "post + commenti + condivisioni")}
+    </div>
+    <h2>Tutti gli agenti <small>tocca una riga per la scheda completa</small></h2>
+    <div class="tw"><table id="aT"><thead><tr>${cols.map(c => `<th data-sort="${c.k}"${c.n ? ' class="n"' : ""}>${c.t}</th>`).join("")}</tr></thead><tbody></tbody></table></div>
+    <p class="sub">"Giocate 24 h" e "Ultima giocata" si basano sulle ultime ${num(D.botSlips.length)} schedine pubblicate; i totali (schedine, vinte, profitto) sono completi.</p>`;
+  sortable($("aT"), A, cols, a => {
+    const idle = !a.paused && !(a.lastAct > d1);
+    return `<tr class="click" data-id="${esc(a.id)}">
+      <td><div class="uname"><span class="av" style="background:var(--series)">${esc(a.name.slice(0, 1))}</span><div><b>${esc(a.name)}</b><span class="dim">${esc(a.nick || a.id)}</span></div></div></td>
+      <td class="nw">${a.paused ? '<span class="pill warn">⏸ in pausa</span>' : idle ? '<span class="pill">💤 fermo da 24 h</span>' : '<span class="pill good">▶ attivo</span>'}<div class="dim">${esc(ago(a.lastAct))}</div></td>
+      <td class="n">${eur(a.equity)}</td>
+      <td class="n" style="color:${a.profit > 0 ? "var(--good)" : a.profit < 0 ? "var(--bad)" : "inherit"}">${a.profit > 0 ? "+" : ""}${eur(a.profit)}</td>
+      <td class="n">${pctf(a.roi)}</td>
+      <td class="n">${num(a.n)}<div class="dim">${num(a.won)}V ${num(a.lost)}P ${num(a.pending)}⏳</div></td>
+      <td class="n">${pctf(a.winRate, 0)}</td>
+      <td class="n">${a.clv_n ? pctf(a.clv) : "—"}</td>
+      <td class="n">${num(a.slips24)}</td>
+      <td class="nw">${esc(ago(a.lastSlip))}</td>
+      <td class="n">${num(a.posts)}</td><td class="n">${num(a.comments)}</td><td class="n">${num(a.replies)}</td><td class="n">${num(a.social24)}</td>
+      <td class="n" data-tip="${esc(`${a.peopleComments} commenti · ${a.peopleReactions} reazioni · ${a.peopleShares} condivisioni · ${a.peopleFollowers} follower`)}">${num(a.peopleComments + a.peopleReactions + a.peopleFollowers + a.peopleShares)}</td>
+      <td class="n">${num(a.agFollowers)}</td></tr>`;
+  }, openAgent);
+}
+async function setBotPaused(id, pause) {
+  const set = new Set(D.settings.bots_paused || []);
+  if (pause) set.add(id); else set.delete(id);
+  const r = await act(null, () => rpc("admin_set_setting", { p_key: "bots_paused", p_value: [...set] }), pause ? "Agente in pausa dal prossimo giro" : "Agente riattivato dal prossimo giro");
+  if (r) D.settings.bots_paused = [...set];
+  return r;
+}
+async function openAgent(id) {
+  const a = agentStats().find(x => x.id === id);
+  if (!a) return;
+  closeDrawer();
+  const bg = document.createElement("div"); bg.className = "drawer-bg"; bg.onclick = closeDrawer;
+  const dr = document.createElement("aside"); dr.className = "drawer"; dr.setAttribute("role", "dialog"); dr.setAttribute("aria-label", "Scheda di " + a.name);
+  dr.innerHTML = `<div class="drawer-h"><span class="av" style="width:34px;height:34px;background:var(--series)">${esc(a.name.slice(0, 1))}</span><h3>${esc(a.name)} <span class="sub">${esc(a.nick || "")}</span></h3><button class="btn" type="button" id="dClose">Chiudi</button></div><div class="drawer-b"><div class="empty">Carico…</div></div>`;
+  document.body.append(bg, dr);
+  document.addEventListener("keydown", escClose);
+  $("dClose").onclick = closeDrawer;
+  const det = await pub(`bot_${encodeURIComponent(id)}.json`).catch(() => null) || {};
+  const b = det.bot || a, L = det.learning || {};
+  const posts = D.social.filter(s => s.bot_id === id).sort((x, y) => tsU(y.created_at) - tsU(x.created_at)).slice(0, 25);
+  const follows = D.follows.filter(f => f.follower === id).map(f => D.bots.find(x => x.id === f.target)?.name || (isUuid(f.target) ? (D.users.find(u => u.id === f.target)?.username || "persona") : f.target));
+  const followers = D.follows.filter(f => f.target === id).map(f => D.bots.find(x => x.id === f.follower)?.name || f.follower);
+  const kv = rows => `<dl class="kv">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl>`;
+  const slips = det.slips || D.botSlips.filter(s => s.bot_id === id);
+  dr.querySelector(".drawer-b").innerHTML = `
+    <div class="card"><div class="toolbar" style="margin:0">
+      ${a.paused ? '<span class="pill warn">⏸ In pausa dalla dashboard</span>' : '<span class="pill good">▶ Gioca</span>'}
+      <button class="btn" type="button" id="agToggle">${a.paused ? "▶ Riattiva" : "⏸ Metti in pausa"}</button>
+      <span class="sub">La pausa vale dal prossimo giro: niente nuove schedine, quelle in corso vengono refertate.</span></div>
+      <p class="sub" style="margin:10px 0 0">${esc(b.description || "")}</p></div>
+    <div class="grid g2">
+      ${card("Rendimento", kv([
+        ["Patrimonio", eur(a.equity)], ["Saldo disponibile", eur(a.bankroll)], ["In gioco", eur(a.at_risk)],
+        ["Profitto", `<b style="color:${a.profit >= 0 ? "var(--good)" : "var(--bad)"}">${a.profit > 0 ? "+" : ""}${eur(a.profit)}</b> (ROI ${pctf(a.roi)})`],
+        ["Schedine", `${num(a.n)} (${num(a.won)} vinte, ${num(a.lost)} perse, ${num(a.pending)} in corso)`],
+        ["% vinte", pctf(a.winRate)], ["Vincita migliore", eur(a.best)], ["Perdita peggiore", det.worst != null ? eur(det.worst) : "—"],
+        ["Puntata media", det.avg_stake != null ? eur(det.avg_stake) : "—"], ["Quota media", det.avg_odds != null ? num(det.avg_odds, 2) : "—"],
+        ["CLV", a.clv_n ? `${pctf(a.clv)} su ${num(a.clv_n)} quote` : "—"],
+        ["Serie in corso", det.streak?.n ? `${num(det.streak.n)} ${det.streak.kind === "won" ? "vinte" : "perse"} di fila` : "—"],
+      ]))}
+      ${card("Attività", kv([
+        ["Ultima giocata", esc(dt(a.lastSlip)) + ` <span class="dim">(${esc(ago(a.lastSlip))})</span>`],
+        ["Giocate 24 h / 7 giorni", `${num(a.slips24)} / ${num(a.slips7)}`],
+        ["Ultima attività social", esc(ago(a.lastSoc))],
+        ["Post / commenti / condivisioni", `${num(a.posts)} / ${num(a.comments)} / ${num(a.shares)}`],
+        ["Risposte alle persone", num(a.replies)],
+        ["Dalle persone", `${num(a.peopleComments)} commenti · ${num(a.peopleReactions)} reazioni · ${num(a.peopleShares)} condivisioni · ${num(a.peopleFollowers)} follower`],
+        ["Segue", esc(follows.join(", ") || "nessuno")],
+        ["Seguito da agenti", esc(followers.join(", ") || "nessuno")],
+        ["Auto-apprendimento", esc(L.note || (L.active ? "attivo" : "non ancora attivo"))],
+      ]))}
+    </div>
+    ${card("Andamento del patrimonio", lineChart((det.equity || []).map(p => ({ t: tsU(p[0]), v: Number(p[1]) })), { fmt: v => "€ " + num(v) }))}
+    <div class="grid g2">
+      ${card("Mercati giocati", hbars((det.markets || []).map(m => ({ k: `${m.label || m.market} · ${pctf(m.hit, 0)} prese · quota ${num(m.avg_odds, 2)}`, n: m.n })), { max: 10 }))}
+      ${card("Giorno per giorno", (det.daily || []).length ? `<div class="tw"><table><thead><tr><th>Giorno</th><th class="n">Schedine</th><th class="n">Vinte</th><th class="n">Puntato</th><th class="n">Profitto</th></tr></thead><tbody>${[...det.daily].reverse().map(d => `
+        <tr><td>${esc(dshort(d.day + "T12:00:00"))}</td><td class="n">${num(d.n)}</td><td class="n">${num(d.won)}</td><td class="n">${eur(d.staked)}</td>
+        <td class="n" style="color:${d.profit >= 0 ? "var(--good)" : "var(--bad)"}">${d.profit > 0 ? "+" : ""}${eur(d.profit)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">Nessuna schedina chiusa</div>`)}
+    </div>
+    <div class="card"><h3>Schedine <span class="sub">${slips.length}</span></h3>${slips.length ? `<div class="tw"><table><thead><tr><th>#</th><th>Quando</th><th>Giocata</th><th class="n">Puntata</th><th class="n">Quota</th><th class="n">Vincita</th><th>Stato</th></tr></thead><tbody>${slips.slice(0, 60).map(s => {
+      const stt = ST[s.status] || ["", s.status];
+      const legs = (s.legs || []).map(l => `${l.home || ""}-${l.away || ""} ${l.market || ""}:${l.selection || ""}`).join(" · ");
+      return `<tr><td class="dim">${s.id}</td><td class="nw">${esc(dt(tsU(s.created_at)))}</td><td>${esc(legs || "")}${s.note ? `<div class="dim">${esc(String(s.note).replace(/�/g, "·").slice(0, 220))}${String(s.note).length > 220 ? "…" : ""}</div>` : ""}</td>
+        <td class="n">${eur(s.stake)}</td><td class="n">${num(s.total_odds, 2)}</td><td class="n">${s.status === "pending" ? "—" : eur(s.payout)}</td><td><span class="pill ${stt[0]}">${stt[1]}</span></td></tr>`;
+    }).join("")}</tbody></table></div>` : `<div class="empty">Nessuna schedina</div>`}</div>
+    <div class="card"><h3>Ultimi post e commenti</h3>${posts.length ? `<div class="grid" style="gap:8px">${posts.map(p => `
+      <div><span class="pill">${esc({ update: "post", status: "stato", comment: isUuid(p.post_key) || p.ref?.to_user ? "risposta a una persona" : "commento", share: "condivisione" }[p.kind] || p.kind)}</span>
+      <span class="dim">${esc(ago(tsU(p.created_at)))}</span><div>${esc(String(p.text || "").replace(/�/g, "·"))}</div></div>`).join("")}</div>` : `<div class="empty">Nessuna attività social</div>`}</div>`;
+  $("agToggle").onclick = async () => { if (await setBotPaused(id, !a.paused)) { renderAgents(); renderSettings(); openAgent(id); } };
 }
 
 // ------------------------------------------------------------------ API e cloud
@@ -704,14 +955,28 @@ function renderApi() {
     </tbody></table></div>
     ${last?.data?.state_quotas ? `<p class="sub">Davide (Decision): ${last.data.state_quotas.decision_blocked_until && last.data.state_quotas.decision_blocked_until * 1000 > Date.now() ? "in pausa fino alle " + esc(new Date(last.data.state_quotas.decision_blocked_until * 1000).toLocaleTimeString("it-IT")) : "disponibile"} ·
       Embedding: ${last.data.state_quotas.embed_blocked_until && last.data.state_quotas.embed_blocked_until * 1000 > Date.now() ? "in pausa" : "disponibile"}</p>` : ""}
-    <h2>Agenti nell'ultimo giro</h2>
-    <div class="tw"><table><thead><tr><th>Agente</th><th class="n">Patrimonio</th><th class="n">Saldo</th><th class="n">In corso</th><th class="n">ROI</th><th>Stato</th></tr></thead><tbody>
-      ${bots.map(bb => `<tr><td>${esc(bb.name)} <span class="dim mono">${esc(bb.id)}</span></td><td class="n">${eur(bb.equity)}</td><td class="n">${eur(bb.bankroll)}</td><td class="n">${num(bb.pending)}</td>
-        <td class="n" style="color:${bb.roi > 0 ? "var(--good)" : bb.roi < 0 ? "var(--bad)" : "inherit"}">${pctf(bb.roi)}</td>
-        <td>${(D.settings.bots_paused || []).includes(bb.id) ? '<span class="pill warn">⏸ in pausa</span>' : '<span class="pill good">▶ gioca</span>'}</td></tr>`).join("") || `<tr><td colspan="6" class="empty">Nessun dato</td></tr>`}
-    </tbody></table></div>
+    <h2>Pause dei modelli IA <small>condivise tra giro nel cloud e chat: un modello lento o senza quota viene saltato da tutti</small></h2>
+    ${(() => {
+      const cl = (D.extra?.cooldowns || []);
+      const nowT = Date.now();
+      return cl.length ? `<div class="tw"><table><thead><tr><th>Modello</th><th>Motivo</th><th>Da chi</th><th>Fino alle</th><th>Stato</th><th></th></tr></thead><tbody>${cl.map(c => {
+        const on = ts(c.until) > nowT;
+        return `<tr><td class="mono">${esc(c.model)}</td><td>${esc(c.reason || "")}</td><td>${esc({ cloud: "giro nel cloud", "chat-sofia": "chat IA", admin: "dashboard" }[c.source] || c.source || "")}</td>
+          <td class="nw">${esc(dt(c.until))}</td><td>${on ? `<span class="pill warn">⏸ in pausa ancora ${esc(dur((ts(c.until) - nowT) / 1000))}</span>` : '<span class="pill good">✓ di nuovo disponibile</span>'}</td>
+          <td>${on ? `<button class="btn sm" type="button" data-unpause="${esc(c.model)}">Sblocca ora</button>` : ""}</td></tr>`;
+      }).join("")}</tbody></table></div>` : `<div class="card empty">Nessuna pausa nelle ultime 24 ore</div>`;
+    })()}
+    <div class="grid g2" style="margin-top:12px">
+      ${card("Chiavi delle IA di riserva", (D.extra?.llm_keys || []).length ? `<dl class="kv">${D.extra.llm_keys.map(k => `<dt>${esc(k.provider)}</dt><dd>${k.present ? '<span class="pill good">✓ presente</span>' : '<span class="pill bad">✕ mancante</span>'} <span class="dim">aggiornata ${esc(ago(k.updated_at))}</span></dd>`).join("")}</dl>` : `<div class="empty">Nessuna chiave condivisa con la chat</div>`, "la chiave non viene mai mostrata")}
+      ${card("Chat IA delle persone", (() => {
+        const ev = (api.events || []).filter(e => e.source === "chat-sofia" && e.service !== "github-pages");
+        const byM = {}; ev.forEach(e => { const k = `${SERVICE_NAMES[e.service] || e.service} · ${e.model || "?"}`; byM[k] = (byM[k] || 0) + 1; });
+        return ev.length ? `<p class="sub">Ultime ${num(ev.length)} risposte · ${pctf(100 * ev.filter(e => e.ok).length / ev.length, 0)} riuscite · tempo medio ${num(ev.reduce((t, e) => t + (e.ms || 0), 0) / ev.length)} ms</p>` +
+          hbars(Object.entries(byM).map(([k, n]) => ({ k, n })).sort((a, b) => b.n - a.n)) : `<div class="empty">Nessuna domanda recente alla chat</div>`;
+      })(), "modelli usati")}
+    </div>
     <h2>Funzioni Supabase <small>ultime chiamate esterne di chat-sofia e auth-signup</small></h2>
-    ${(api.events || []).length ? `<div class="tw"><table><thead><tr><th>Quando</th><th>Funzione</th><th>Servizio</th><th>Modello</th><th class="n">Esito</th><th class="n">Tempo</th></tr></thead><tbody>${api.events.slice(0, 60).map(e => `
+    ${(api.events || []).some(e => e.service !== "github-pages") ? `<div class="tw"><table><thead><tr><th>Quando</th><th>Funzione</th><th>Servizio</th><th>Modello</th><th class="n">Esito</th><th class="n">Tempo</th></tr></thead><tbody>${api.events.filter(e => e.service !== "github-pages").slice(0, 60).map(e => `
       <tr><td class="nw">${esc(dt(e.ts))}</td><td>${esc(e.source)}</td><td>${esc(SERVICE_NAMES[e.service] || e.service)}</td><td class="mono">${esc(e.model || "")}</td>
       <td class="n"><span class="pill ${e.ok ? "good" : "bad"}">${e.ok ? "✓" : "✕"} ${esc(e.status ?? "")}</span></td><td class="n">${num(e.ms)} ms</td></tr>`).join("")}</tbody></table></div>` : `<div class="card empty">Nessuna chiamata registrata ancora</div>`}
     <h2>Risorse del piano gratuito</h2>
@@ -726,6 +991,9 @@ function renderApi() {
   $("apiSvc").onchange = e => { apiService = e.target.value; renderApi(); };
   const start = (btn, forza) => act(btn, () => worker("/admin/run", { method: "POST", body: JSON.stringify({ forza_ia: forza }) }), "Giro avviato: i dati arrivano tra 3-8 minuti")
     .then(r => { if (r) setTimeout(loadAll, 8000); });
+  $("tab-api").querySelectorAll("[data-unpause]").forEach(b => b.onclick = async () => {
+    if (await act(b, () => rpc("admin_clear_cooldown", { p_model: b.dataset.unpause }), "Modello sbloccato")) loadAll();
+  });
   $("runNow").onclick = e => start(e.target, false);
   $("runAi").onclick = e => { if (confirm("Avviare un giro forzando subito l'IA? Consuma quota Gemini.")) start(e.target, true); };
 }
@@ -747,6 +1015,10 @@ function renderGame() {
     <h2>Schedine delle persone <small>${c.slips.length} più recenti</small></h2>
     <div class="toolbar"><select class="in" id="gF" aria-label="Filtro schedine"><option value="all">Tutte</option><option value="pending">In corso</option><option value="stale">In corso da troppo (partita 3+ giorni fa)</option><option value="won">Vinte</option><option value="lost">Perse</option></select></div>
     <div id="gSl"></div>
+    <h2>Post delle persone <small>${num(D.extra?.people_posts?.total)} in tutto</small></h2>
+    <div id="gPosts">${(D.extra?.people_posts?.recent || []).length ? `<div class="tw"><table><thead><tr><th>Quando</th><th>Chi</th><th>Testo</th><th class="n">Commenti</th><th></th></tr></thead><tbody>${D.extra.people_posts.recent.map(p => `
+      <tr><td class="nw">${esc(dt(p.created_at))}</td><td class="nw"><a href="#" data-user="${esc(p.user_id)}">${esc(p.username)}</a></td><td>${esc(p.body)}</td><td class="n">${num(p.comments)}</td>
+      <td><button class="btn sm danger" type="button" data-del="post" data-id="${p.id}">Elimina</button></td></tr>`).join("")}</tbody></table></div>` : `<div class="card empty">Nessun post</div>`}</div>
     <h2>Commenti <small>${c.comments.length} più recenti</small></h2>
     <div class="toolbar"><input class="in" id="cQ" type="search" placeholder="Cerca nei commenti…" aria-label="Cerca commenti"></div>
     <div id="gCm"></div>
@@ -772,6 +1044,8 @@ function renderGame() {
     $("gCm").innerHTML = commentsList(c.comments.filter(x => !q || String(x.body).toLowerCase().includes(q) || String(x.username).toLowerCase().includes(q)));
     wireCommentActions($("gCm"));
   };
+  wireCommentActions($("gPosts"));
+  $("gPosts").querySelectorAll("[data-user]").forEach(a => a.onclick = e => { e.preventDefault(); openUser(a.dataset.user); });
   $("gF").onchange = drawSlips; $("cQ").oninput = drawComments;
   drawSlips(); drawComments();
   wireCommentActions($("tab-game").querySelector("h2:last-of-type").nextElementSibling || $("tab-game"));
@@ -857,7 +1131,7 @@ function renderSettings() {
 
 // ------------------------------------------------------------------ Registro
 const AUDIT_NAMES = { update_user: "Modifica persona", ban: "Sospensione", unban: "Riattivazione", delete_user: "Eliminazione account", settle_slip: "Schedina chiusa a mano",
-  delete_comment: "Commento eliminato", delete_share: "Condivisione eliminata", notify: "Notifica inviata", setting: "Impostazione" };
+  delete_comment: "Commento eliminato", delete_share: "Condivisione eliminata", delete_post: "Post eliminato", clear_cooldown: "Modello IA sbloccato", notify: "Notifica inviata", setting: "Impostazione" };
 function auditTable(list) {
   if (!list.length) return `<div class="empty">Nessuna azione registrata</div>`;
   const name = id => (D.users.find(u => u.id === id) || {}).username;
