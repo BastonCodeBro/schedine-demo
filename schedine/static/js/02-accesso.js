@@ -504,14 +504,20 @@ const b64url = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").
 const sessionFrom = d => ({ access_token: d.access_token, refresh_token: d.refresh_token,
                             expires_at: Math.floor(Date.now() / 1000) + (d.expires_in || 3600), user: d.user });
 const OAUTH_NAMES = { google: "Google", facebook: "Facebook" };
-// il pulsante Facebook compare solo quando l'accesso con Facebook e' attivo su Supabase
+/* Il pulsante Facebook compare solo quando l'accesso con Facebook e' attivo su Supabase E l'interruttore
+   "facebook_login" della dashboard e' acceso: finche' Meta non pubblica l'app, Facebook lascia entrare solo
+   chi gestisce l'app e agli altri mostrerebbe un errore. */
 let oauthProvidersAt = 0;
 async function checkOAuthProviders() {
   if (Date.now() - oauthProvidersAt < 10 * 60 * 1000) return;
   oauthProvidersAt = Date.now();
   try {
-    const st = await fetch(`${SB_URL}/auth/v1/settings`, { headers: sbHeaders(), cache: "no-store" }).then(r => r.json());
-    if ($("fbBtn")) $("fbBtn").hidden = !st?.external?.facebook;
+    const [st, cfg] = await Promise.all([
+      fetch(`${SB_URL}/auth/v1/settings`, { headers: sbHeaders(), cache: "no-store" }).then(r => r.json()),
+      fetch(`${SB_URL}/rest/v1/app_settings?select=value&key=eq.facebook_login`, { headers: sbHeaders(), cache: "no-store" }).then(r => r.json()),
+    ]);
+    const on = !!st?.external?.facebook && Array.isArray(cfg) && cfg[0]?.value === true;
+    if ($("fbBtn")) $("fbBtn").hidden = !on;
   } catch (e) { oauthProvidersAt = 0; }
 }
 const OAUTH_PROV_KEY = "schedine_oauth_provider";

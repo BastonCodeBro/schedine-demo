@@ -1124,6 +1124,7 @@ function renderSettings() {
     <div class="grid g2">
       <div class="card"><h3>Interruttori</h3>
         ${sw("signups_enabled", "Nuove iscrizioni", "Se spento, nessuno può creare un account (email o Google).")}
+        ${sw("facebook_login", "Accesso con Facebook", "Mostra il pulsante \"Continua con Facebook\". Accendilo solo quando l'app Meta è pubblicata: prima funziona solo per chi la gestisce.", false)}
         ${sw("slips_enabled", "Giocate delle persone", "Se spento, nessuno può giocare nuove schedine.")}
         ${sw("comments_enabled", "Commenti e condivisioni", "Se spento, le persone non possono commentare né condividere.")}
         ${sw("maintenance", "Manutenzione", "Blocca giocate, commenti, follow e iscrizioni e mostra un avviso in cima all'app.", false)}
