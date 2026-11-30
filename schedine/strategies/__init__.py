@@ -1,0 +1,43 @@
+"""I 25 portafogli: venticinque personaggi, venticinque strategie, ognuna con il suo saldo virtuale
+(6 seri, 4 stravaganti, 10 personaggi presi dalla vita vera e 5 che leggono il Decision Model ognuno a modo suo).
+Tutti giocano esclusivamente multiple e sistemi (correzione d'errore, fisse, integrali)
+su un orizzonte di 72 ore, condividendo il Dossier Partita completo e `dossier_guardrail`.
+
+Per ogni esito il programma conosce:
+  odds   = la quota migliore disponibile e chi la offre (book)
+  books  = tutte le quote dei bookmaker per quell'esito
+  prob   = probabilita' "di mercato": media dei bookmaker senza margine (power method)
+  sharp  = probabilita' secondo i bookmaker piu' precisi (Pinnacle, exchange), se disponibili
+  real   = True se la quota e' di un bookmaker vero, False se e' una stima del modello
+
+Il codice e' diviso per famiglie di portafogli:
+  base.py              candidati, quote, puntate, modello delle probabilita' e la classe Bot
+  seri.py              Marco, Giulia, Luca, Sofia, Andrea
+  decision.py          il Decision Model (Gemini Decision 1) e Davide
+  stravaganti.py       El Loco, Nonna Pina, Il Conte, Bastian Contrario
+  personaggi.py        dieci personaggi presi dalla vita vera
+  squadra_decision.py  cinque modi diversi di leggere il Decision Model
+"""
+import random
+
+from . import stravaganti
+from .base import Bot, Candidate, build_candidates
+from .decision import Davide
+from .personaggi import Aurora, Chiara, Elena, Ettore, Franco, Gennaro, Matteo, Rocco, Sandro, Tommaso
+from .seri import Andrea, Giulia, Luca, Marco, Sofia
+from .squadra_decision import Gianna, Irene, Lorenza, Nicola, Ugo
+from .stravaganti import BastianContrario, ElLoco, IlConte, NonnaPina
+
+__all__ = ["ALL_BOTS", "Bot", "Candidate", "build_candidates", "make_rng"]
+
+ALL_BOTS = [Marco(), Giulia(), Luca(), Sofia(), Andrea(), Davide(), ElLoco(), NonnaPina(), IlConte(), BastianContrario(),
+            Gennaro(), Chiara(), Ettore(), Tommaso(), Elena(), Rocco(), Aurora(), Franco(), Sandro(), Matteo(),
+            Ugo(), Lorenza(), Nicola(), Gianna(), Irene()]
+
+
+def make_rng(seed):
+    return random.Random(seed)
+
+
+# Bastian Contrario legge i nomi di tutti i portafogli
+stravaganti.ALL_BOTS = ALL_BOTS

@@ -59,7 +59,7 @@ I 6 agenti "seri" condividono un **Dossier Partita** completo (forma 5/10 gare, 
 
 ### La squadra del Decision Model
 
-Cinque agenti che leggono le stesse valutazioni di Gemini Decision 1 ognuno a modo suo (`schedine/strategies.py`). Il Decision Model rivaluta ogni partita ogni 4 ore sotto le 14 ore dal fischio d'inizio (16 ore più lontano), fa un "ultimo giro" nelle 3 ore prima e una nuova valutazione appena escono le formazioni. Usa al massimo 7.500 delle 10.000 richieste giornaliere gratuite (il resto è di scorta) e resta sotto i 50.000 token al minuto.
+Cinque agenti che leggono le stesse valutazioni di Gemini Decision 1 ognuno a modo suo (`schedine/strategies/squadra_decision.py`). Il Decision Model rivaluta ogni partita ogni 4 ore sotto le 14 ore dal fischio d'inizio (16 ore più lontano), fa un "ultimo giro" nelle 3 ore prima e una nuova valutazione appena escono le formazioni. Usa al massimo 7.500 delle 10.000 richieste giornaliere gratuite (il resto è di scorta) e resta sotto i 50.000 token al minuto.
 
 | Portafoglio | Strategia |
 |---|---|
@@ -140,7 +140,8 @@ cloud_run.py                  un giro completo (usato da GitHub Actions)
 run.py                        versione locale con dashboard
 schedine/engine.py            ciclo: partite -> portafogli giocano -> refertazione
 schedine/markets.py           mercati, modello di Poisson, refertazione
-schedine/strategies.py        i 25 portafogli (i seri, gli stravaganti, i personaggi e la squadra del Decision Model)
+schedine/strategies/          i 25 portafogli, un file per famiglia (base, seri, decision, stravaganti,
+                              personaggi, squadra_decision)
 schedine/intel.py             analisi condivisa di notizie e social (Gemini 4)
 schedine/news.py              raccolta notizie e social (Google News, Bluesky, ESPN)
 schedine/model.py             modello statistico di Luca (Poisson su 8 mesi)
