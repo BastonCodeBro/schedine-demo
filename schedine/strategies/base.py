@@ -131,7 +131,7 @@ class Bot:
 
 def news_adj(c, ctx):
     """Correzione della probabilita' dovuta a notizie e social (analisi di Gemini), e la sua sintesi."""
-    from .intel import news_delta
+    from ..intel import news_delta
     item = (ctx.get("intel") or {}).get(c.event["id"])
     if not item:
         return 0.0, None

@@ -376,7 +376,7 @@ class Sofia(Bot):
     daily_max = 3
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
-        from .ai_agent import ask_gemini
+        from ..ai_agent import ask_gemini
         return ask_gemini(cands, bankroll, used, ctx)
 
 
