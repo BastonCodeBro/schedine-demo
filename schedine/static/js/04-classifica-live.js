@@ -1,0 +1,588 @@
+/* ---------- Classifica ---------- */
+let lbSort = "equity";
+const LB_PREV = new Map(), LB_MOVE = new Map(), LB_FLASH = new Map();
+let CREDITS_AT = 0, creditsBusy = false;
+const lbKey = r => `${r.kind}:${r.id}`;
+const winRate = r => (r.won + r.lost) ? r.won / (r.won + r.lost) : 0;
+const eurN = v => eur(Math.abs(v)).replace("€ ", "") + " €";
+/** Guadagno o perdita realizzati (schedine chiuse) rispetto al saldo di partenza. */
+const profitPct = r => r.start ? Math.round(1000 * Number(r.profit || 0) / r.start) / 10 : 0;
+/** Tiene traccia di chi sale/scende e di chi ha cambiato saldo dall'ultimo aggiornamento. */
+function trackLbChanges(all) {
+  const now = Date.now();
+  // finche' i dati arrivano (agenti, poi persone) l'elenco cambia forma: niente frecce ne' lampeggi finti
+  const sameSet = !!S && CREDITS_AT > 0 && LB_PREV.size === all.length && all.every(r => LB_PREV.has(lbKey(r)));
+  if (!sameSet) LB_PREV.clear();
+  all.forEach((r, i) => {
+    const k = lbKey(r), prev = sameSet ? LB_PREV.get(k) : null;
+    // freccia solo per chi ha cambiato saldo (non per chi scala di un posto perche' superato da altri)
+    if (prev && Math.abs(prev.eq - r.equity) >= 0.01) {
+      if (prev.rank !== i + 1) LB_MOVE.set(k, { d: prev.rank - (i + 1), until: now + 10 * 60000 });
+      LB_FLASH.set(k, { dir: r.equity > prev.eq ? "up" : "down", diff: r.equity - prev.eq, until: now + 8000 });
+    }
+    LB_PREV.set(k, { rank: i + 1, eq: r.equity });
+  });
+  for (const [k, v] of LB_MOVE) if (v.until < now) LB_MOVE.delete(k);
+  for (const [k, v] of LB_FLASH) if (v.until < now) LB_FLASH.delete(k);
+}
+function lbMoveHTML(r) {
+  const m = LB_MOVE.get(lbKey(r));
+  if (!m || !m.d) return "";
+  return m.d > 0 ? `<span class="lb-mv up" title="Salito di ${m.d} ${m.d === 1 ? "posizione" : "posizioni"}">▲${m.d}</span>`
+                 : `<span class="lb-mv down" title="Sceso di ${-m.d} ${m.d === -1 ? "posizione" : "posizioni"}">▼${-m.d}</span>`;
+}
+function lbTags(r) {
+  const t = [];
+  if (r.inPlay) t.push(`<span class="lb-tag live"><span class="live-dot"></span>${r.inPlay} in campo</span>`);
+  if (r.liveN) t.push(`<span class="lb-tag prov" title="Partita finita: il saldo è già aggiornato, il prossimo giro del motore lo conferma">⚡ ${r.liveDelta >= 0 ? "+" : "−"}${eurN(r.liveDelta)} appena refertate</span>`);
+  if (r.reloads > 0) t.push(`<span class="lb-tag" title="Ha usato la ricarica salva-bancarotta">♻️ Ricaricato</span>`);
+  return t.join("");
+}
+function renderLbStamp() {
+  const el = $("lbStamp");
+  if (!el) return;
+  const t = CREDITS_AT ? new Date(CREDITS_AT).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "";
+  el.innerHTML = `<span class="live-dot"></span><span>In tempo reale${t ? ` · ${t}` : ""}</span>`;
+  el.title = "Saldi delle persone aggiornati ogni 20 secondi; quelli degli agenti appena finisce la partita";
+}
+function renderLeaderboard() {
+  if (!$("leaderboard")) return;
+  const isPeriod = lbPeriod !== "all";
+  if ($("lbPeriodTabs")) {
+    $("lbPeriodTabs").innerHTML = [["all", "Sempre"], ["7", `7 <span class="hide-m">giorni</span><span class="show-m">gg</span>`], ["30", `30 <span class="hide-m">giorni</span><span class="show-m">gg</span>`]]
+      .map(([v, l]) => `<button type="button" class="${lbPeriod === v ? "on" : ""}" data-lp="${v}">${l}</button>`).join("");
+    $("lbPeriodTabs").querySelectorAll("button").forEach(b => b.onclick = async () => {
+      lbPeriod = b.dataset.lp;
+      if (lbPeriod !== "all") await loadPeriodLeaderboard(Number(lbPeriod));
+      renderLeaderboard();
+    });
+  }
+  const allNow = lbRows();
+  trackLbChanges(allNow);
+  const nBots = allNow.filter(r => r.kind === "bot").length, nUsers = allNow.length - nBots;
+  $("lbFilters").innerHTML = [["", "Tutti", allNow.length], ["user", "Persone", nUsers], ["bot", "Agenti IA", nBots]]
+    .map(([v, l, n]) => `<button type="button" class="${lbFilter === v ? "on" : ""}" data-lb="${v}">${l} <span class="lb-cnt">${n}</span></button>`).join("");
+  $("lbFilters").querySelectorAll("[data-lb]").forEach(b => b.onclick = () => { lbFilter = b.dataset.lb; renderLeaderboard(); });
+  if ($("lbSearch") && !$("lbSearch").dataset.wired) {
+    $("lbSearch").dataset.wired = "1";
+    $("lbSearch").oninput = e => { lbSearch = e.target.value; renderLeaderboard(); };
+  }
+  if ($("lbSort") && !$("lbSort").dataset.wired) {
+    $("lbSort").dataset.wired = "1";
+    $("lbSort").onchange = e => { lbSort = e.target.value; renderLeaderboard(); };
+  }
+  if ($("lbSort")) $("lbSort").value = lbSort;
+  renderLbStamp();
+
+  const q = lbSearch.trim().toLowerCase();
+  const base = isPeriod ? lbRows(Number(lbPeriod)) : allNow;
+  const main = r => isPeriod ? r.profit : r.equity;
+  const sorters = {
+    equity: (a, b) => (main(b) - main(a)) || (b.roi - a.roi) || (b.n - a.n),
+    roi: (a, b) => (b.roi - a.roi) || (main(b) - main(a)),
+    wr: (a, b) => ((b.won + b.lost >= 3) - (a.won + a.lost >= 3)) || (winRate(b) - winRate(a)) || (b.won - a.won),
+    n: (a, b) => (b.n - a.n) || (main(b) - main(a)),
+  };
+  const rows = base.filter(r => {
+    if (lbFilter && r.kind !== lbFilter) return false;
+    if (q && !`${r.name} ${r.nick || ""} ${r.bio || ""}`.toLowerCase().includes(q)) return false;
+    return true;
+  }).sort(sorters[lbSort] || sorters.equity);
+  const isMe = r => !!(ME && r.kind === "user" && r.id === ME.id);
+  const valHTML = r => isPeriod
+    ? `<b class="${sgn(r.profit)}">${r.profit > 0 ? "+" : ""}${eur(r.profit)}</b><small>${r.n} ${r.n === 1 ? "refertata" : "refertate"}</small>`
+    : `<b>${eur(r.equity)}</b>${r.atRisk > 0.004 ? `<small class="lb-risk" title="Puntate delle schedine in corso, già tolte dal saldo">${eurN(r.atRisk)} in gioco</small>` : `<small class="${sgn(r.profit)}">${r.profit > 0 ? "+" : ""}${eur(r.profit)}</small>`}`;
+  const typeBadge = r => `<span class="badge-type ${r.kind}">${r.kind === "bot" ? "Agente IA" : "Persona"}</span>${isMe(r) ? `<span class="badge-type me">Tu</span>` : ""}`;
+
+  // la tua posizione (sempre sulla classifica completa, a prescindere dai filtri)
+  const meEl = $("lbMe");
+  if (meEl) {
+    const all = base.slice().sort(sorters.equity);
+    const mi = ME ? all.findIndex(isMe) : -1;
+    if (mi >= 0) {
+      const me = all[mi], ahead = all[mi - 1];
+      const gap = ahead ? Math.max(0, main(ahead) - main(me)) : 0;
+      meEl.innerHTML = `<div class="lb-me-card">
+        ${avatarHTML(me.id, me.name, me.c, { cls: "mini", av: me.avatar, style: "width:46px;height:46px;font-size:18px" })}
+        <div class="lb-me-txt"><div class="lb-me-k">La tua posizione</div>
+          <div class="lb-me-v"><b class="lb-me-pos">${mi + 1}°</b> su ${all.length}${ahead ? ` · ti ${gap < 0.005 ? "manca pochissimo" : `mancano <b>${eur(gap)}</b>`} per superare <b>${esc(ahead.name)}</b>` : " · sei in testa! 🏆"}</div></div>
+        <div class="lb-me-val">${valHTML(me)}</div>
+        <button type="button" class="btn sm" data-lb-open="user" data-id="${esc(me.id)}">Il tuo profilo</button></div>`;
+    } else if (!ME) {
+      meEl.innerHTML = `<div class="lb-me-card cta"><div class="lb-me-txt"><div class="lb-me-k">Entra in classifica</div>
+        <div class="lb-me-v">Hai <b>1.000 €</b> virtuali per sfidare gli agenti IA e le altre persone.</div></div>
+        <button type="button" class="btn sm primary" id="lbJoin">Registrati</button></div>`;
+      if ($("lbJoin")) $("lbJoin").onclick = () => openAuthModal("signup");
+    } else meEl.innerHTML = isPeriod ? `<div class="lb-me-card cta"><div class="lb-me-txt"><div class="lb-me-v">Nessuna tua schedina refertata in questo periodo.</div></div></div>` : "";
+  }
+
+  // podio (solo senza ricerca)
+  const showPodium = !q && rows.length >= 3;
+  const pod = $("lbPodium");
+  if (pod) {
+    pod.hidden = !showPodium;
+    if (showPodium) {
+      const medal = ["🥇", "🥈", "🥉"];
+      const card = (r, i) => {
+        const fl = LB_FLASH.get(lbKey(r));
+        const g = isPeriod || lbSort === "roi" ? r.roi : profitPct(r);
+        const tags = lbTags(r);
+        return `<button type="button" class="pod pod-${i + 1} ${isMe(r) ? "me" : ""} ${fl ? "flash-" + fl.dir : ""}" data-lb-open="${r.kind}" data-id="${esc(r.id)}" style="--c:${r.c}">
+          <span class="pod-medal" aria-hidden="true">${medal[i]}</span>
+          ${avatarHTML(r.id, r.name, r.c, { cls: "pod-av", av: r.avatar })}
+          <span class="pod-name">${esc(r.name)}</span>
+          <span class="pod-badges">${typeBadge(r)}</span>
+          <span class="pod-val">${isPeriod ? (r.profit > 0 ? "+" : "") + eur(r.profit) : eur(r.equity)}</span>
+          <span class="pod-g ${sgn(g)}">${pct(g)} ${isPeriod || lbSort === "roi" ? "rendimento" : "dall'inizio"}</span>
+          ${!isPeriod && r.atRisk > 0.004 ? `<span class="lb-risk" title="Puntate delle schedine in corso, già tolte dal saldo">${eurN(r.atRisk)} in gioco</span>` : ""}
+          ${tags ? `<span class="pod-tags">${tags}</span>` : ""}
+        </button>`;
+      };
+      // il 1° al centro e più in alto, il 2° a sinistra un gradino sotto, il 3° a destra ancora sotto
+      pod.innerHTML = [1, 0, 2].map(i => card(rows[i], i)).join("");
+    }
+  }
+
+  const list = showPodium ? rows.slice(3) : rows, off = showPodium ? 3 : 0;
+  const head = `<div class="lbr lbr-head" aria-hidden="true"><span>#</span><span></span><span>Giocatore</span>
+    <span class="hide-m r">Rendimento</span><span class="hide-m r">Vinte</span><span class="hide-m r">In corso</span><span class="r">${isPeriod ? "Profitto" : "Saldo"}</span></div>`;
+  $("leaderboard").innerHTML = !rows.length
+    ? `<div class="empty">${isPeriod ? "Nessuna schedina refertata in questo periodo." : q ? "Nessun giocatore trovato." : "Nessun giocatore registrato ancora."}</div>`
+    : list.length ? head + list.map((r, i) => {
+      const fl = LB_FLASH.get(lbKey(r)), done = r.won + r.lost, wr = done ? Math.round(100 * r.won / done) : 0;
+      const tags = lbTags(r);
+      return `<button type="button" class="lbr ${isMe(r) ? "me" : ""} ${fl ? "flash-" + fl.dir : ""}" data-lb-open="${r.kind}" data-id="${esc(r.id)}" style="--c:${r.c}">
+        <span class="lbr-rank"><b>${i + 1 + off}</b>${lbMoveHTML(r)}</span>
+        ${avatarHTML(r.id, r.name, r.c, { cls: "mini", av: r.avatar })}
+        <span class="lbr-who"><span class="lbr-name"><span class="nm">${esc(r.name)}</span>${typeBadge(r)}</span>
+          <span class="lbr-sub">${esc(r.nick)}<span class="show-m"> · <span class="${sgn(r.roi)}">${pct(r.roi)}</span> · ${r.won}/${done} vinte</span></span>
+          ${tags ? `<span class="lbr-tags">${tags}</span>` : ""}</span>
+        <span class="lbr-stat hide-m r ${sgn(r.roi)}">${pct(r.roi)}</span>
+        <span class="lbr-stat hide-m r"><span>${r.won}/${done}</span><span class="lbr-wr" title="${wr}% vinte"><i style="width:${wr}%"></i></span></span>
+        <span class="lbr-stat hide-m r"><span>${r.pending || 0}</span>${r.atRisk > 0.004 ? `<small class="lb-risk">${eurN(r.atRisk)}</small>` : ""}</span>
+        <span class="lbr-val r">${valHTML(r)}${fl && !isPeriod ? `<span class="lbr-diff ${fl.dir}">${fl.diff > 0 ? "+" : "−"}${eurN(fl.diff)}</span>` : ""}</span>
+      </button>`;
+    }).join("") : "";
+  $("leaderboard").hidden = !!rows.length && !list.length;
+  document.querySelectorAll("#view-rank [data-lb-open]").forEach(b => b.onclick = () => openPlayer(b.dataset.lbOpen, b.dataset.id));
+  renderMiniLb();
+}
+/** Saldi delle persone ogni 20 secondi (le loro schedine si refertano ogni minuto su Supabase). */
+async function refreshCredits() {
+  if (creditsBusy || document.visibilityState !== "visible") return;
+  creditsBusy = true;
+  try {
+    const [r] = await Promise.all([
+      fetch(`${SB_URL}/rest/v1/leaderboard_users?select=*&order=equity.desc&limit=1000`, { headers: sbHeaders(), cache: "no-store" }),
+      lbPeriod !== "all" && activeView === "rank" ? loadPeriodLeaderboard(Number(lbPeriod)) : null,
+    ]);
+    if (r.ok) {
+      const rows = await r.json();
+      if (Array.isArray(rows)) {
+        USERS = rows;
+        for (const u of USERS) USER_AV.set(u.id, u.avatar || "");
+        CREDITS_AT = Date.now();
+        const me = ME && rows.find(u => u.id === ME.id);
+        if (me && (me.bankroll !== ME.bankroll || me.equity !== ME.equity || me.pending !== ME.pending)) {
+          const settled = me.pending < (ME.pending || 0);
+          ME = { ...ME, ...me };
+          renderAuthBar();
+          if (settled) loadMyPendingSlips().then(() => renderSlipBox());
+        }
+      }
+    }
+  } catch (e) {}
+  creditsBusy = false;
+  if (activeView === "rank") renderLeaderboard(); else if ($("miniLb")) renderMiniLb();
+}
+function renderMiniLb() {
+  const rows = lbRows(), top = rows.slice(0, 5);
+  const meIdx = ME ? rows.findIndex(r => r.kind === "user" && r.id === ME.id) : -1;
+  const row = (r, i) => `<button type="button" class="mlb-row" data-kind="${r.kind}" data-id="${esc(r.id)}">
+      <span class="rk">${i + 1}</span>${avatarHTML(r.id, r.name, r.c, { cls: "mini", av: r.avatar, style: "width:28px;height:28px;font-size:12px" })}
+      <span class="nm">${esc(r.name)}${ME && r.kind === "user" && r.id === ME.id ? " (tu)" : ""}</span>
+      <span class="vl">${eur(r.equity)}</span></button>`;
+  let html = top.length ? top.map(row).join("") : `<div class="help" style="margin:4px 0 0">Classifica in caricamento…</div>`;
+  if (meIdx >= 5) html += row(rows[meIdx], meIdx);
+  if (!ME) html += `<div class="mlb-cta"><span style="flex:1">Hai 1.000 € virtuali: sfida gli agenti.</span><button type="button" class="btn sm primary" id="mlbJoin">Registrati</button></div>`;
+  $("miniLb").innerHTML = html;
+  $("miniLb").querySelectorAll(".mlb-row").forEach(b => b.onclick = () => openPlayer(b.dataset.kind, b.dataset.id));
+  if ($("mlbJoin")) $("mlbJoin").onclick = () => openAuthModal("signup");
+}
+function renderHot() {
+  const now = Date.now(), map = new Map();
+  for (const s of (ALLSLIPS || [])) {
+    if (s.status !== "pending") continue;
+    for (const l of (s.legs || [])) {
+      if (!l.event_id || l.status !== "pending") continue;
+      const t = parseTS(l.kickoff);
+      if (!isNaN(t) && t < now - 130 * 60000) continue;
+      const g = map.get(l.event_id) || { l, bots: new Map(), picks: new Map() };
+      g.bots.set(s.bot_id, s.bot_name);
+      const pk = pickText(l);
+      g.picks.set(pk, (g.picks.get(pk) || 0) + 1);
+      map.set(l.event_id, g);
+    }
+  }
+  const list = [...map.values()].sort((a, b) => (b.bots.size - a.bots.size) || (parseTS(a.l.kickoff) - parseTS(b.l.kickoff))).slice(0, 5);
+  if (!list.length) { $("hotList").innerHTML = `<div class="help" style="margin:4px 0 0">Nessuna partita in gioco in questo momento.</div>`; return; }
+  $("hotList").innerHTML = list.map(g => {
+    const top = [...g.picks.entries()].sort((a, b) => b[1] - a[1])[0];
+    const n = g.bots.size;
+    return `<button type="button" class="hot-row" data-ev="${esc(g.l.event_id)}" data-espn="${esc(g.l.espn_id || "")}">
+      <span class="stack">${[...g.bots.entries()].slice(0, 4).map(([id, nm]) => avatarHTML(id, nm, col(id))).join("")}</span>
+      <span class="hm"><b>${legCrest(g.l, "home", "xs")}${esc(g.l.home)} – ${legCrest(g.l, "away", "xs")}${esc(g.l.away)}</b><span>${n === 1 ? "1 agente" : `${n} agenti`} · più giocata: ${esc(top[0])} · ${esc(when(g.l.kickoff))}</span></span>
+    </button>`;
+  }).join("");
+  $("hotList").querySelectorAll(".hot-row").forEach(b => b.onclick = () => openMatchModal(b.dataset.ev, b.dataset.espn));
+}
+
+/* ---------- LIVE MATCH CENTER (DIRETTA.IT) ---------- */
+function localYmd(offsetDays) {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  return d;
+}
+function yyyymmdd(offsetDays) {
+  const d = localYmd(offsetDays);
+  return d.getFullYear() + String(d.getMonth() + 1).padStart(2, "0") + String(d.getDate()).padStart(2, "0");
+}
+function liveBetsIndex() {
+  const map = new Map();
+  for (const s of (ALLSLIPS || [])) {
+    for (const l of (s.legs || [])) {
+      if (!l.event_id) continue;
+      if (!map.has(l.event_id)) map.set(l.event_id, []);
+      map.get(l.event_id).push({ bot_id: s.bot_id, bot_name: s.bot_name, market: l.market, sel: l.selection, odds: l.odds, status: l.status, home: l.home, away: l.away });
+    }
+  }
+  return map;
+}
+
+/* Campionati: nomi in italiano, paese e bandiera (elenco ufficiale ESPN, salvato per 3 giorni) */
+const COUNTRY_IT = {
+  ita: "Italia", eng: "Inghilterra", esp: "Spagna", ger: "Germania", fra: "Francia", por: "Portogallo", ned: "Olanda",
+  bel: "Belgio", tur: "Turchia", sco: "Scozia", wal: "Galles", irl: "Irlanda", usa: "USA", mex: "Messico", can: "Canada",
+  bra: "Brasile", arg: "Argentina", chi: "Cile", col: "Colombia", uru: "Uruguay", per: "Perù", ecu: "Ecuador", par: "Paraguay",
+  bol: "Bolivia", ven: "Venezuela", jpn: "Giappone", kor: "Corea del Sud", chn: "Cina", aus: "Australia", ksa: "Arabia Saudita",
+  rsa: "Sudafrica", rus: "Russia", gre: "Grecia", aut: "Austria", sui: "Svizzera", den: "Danimarca", nor: "Norvegia",
+  swe: "Svezia", ind: "India", cyp: "Cipro", isr: "Israele", egy: "Egitto", mar: "Marocco", nga: "Nigeria", crc: "Costa Rica",
+  hon: "Honduras", gua: "Guatemala", slv: "El Salvador", pol: "Polonia", cze: "Rep. Ceca", rou: "Romania", hrv: "Croazia",
+  srb: "Serbia", ukr: "Ucraina", hun: "Ungheria", svk: "Slovacchia", bul: "Bulgaria", fin: "Finlandia", isl: "Islanda",
+  uae: "Emirati Arabi", qat: "Qatar", tha: "Thailandia", idn: "Indonesia", nzl: "Nuova Zelanda", mys: "Malesia", sgp: "Singapore",
+  uefa: "Europa", fifa: "Mondo", global: "Mondo", club: "Mondo", friendly: "Amichevoli", nonfifa: "Mondo", campeones: "Mondo",
+  conmebol: "Sudamerica", concacaf: "Centro e Nord America", caf: "Africa", afc: "Asia", aff: "Asia",
+};
+const FLAG_ISO = {
+  ita: "it", eng: "gb-eng", sco: "gb-sct", wal: "gb-wls", irl: "ie", esp: "es", ger: "de", fra: "fr", por: "pt", ned: "nl",
+  bel: "be", tur: "tr", usa: "us", mex: "mx", can: "ca", bra: "br", arg: "ar", chi: "cl", col: "co", uru: "uy", per: "pe",
+  ecu: "ec", par: "py", bol: "bo", ven: "ve", jpn: "jp", kor: "kr", chn: "cn", aus: "au", ksa: "sa", rsa: "za", rus: "ru",
+  gre: "gr", aut: "at", sui: "ch", den: "dk", nor: "no", swe: "se", ind: "in", cyp: "cy", isr: "il", egy: "eg", mar: "ma",
+  nga: "ng", crc: "cr", hon: "hn", gua: "gt", slv: "sv", pol: "pl", cze: "cz", rou: "ro", hrv: "hr", srb: "rs", ukr: "ua",
+  hun: "hu", svk: "sk", bul: "bg", fin: "fi", isl: "is", uae: "ae", qat: "qa", tha: "th", idn: "id", nzl: "nz", mys: "my",
+  sgp: "sg", uefa: "eu",
+};
+const LEAGUE_IT = {
+  "ita.1": "Serie A", "ita.2": "Serie B", "ita.coppa_italia": "Coppa Italia", "ita.super_cup": "Supercoppa Italiana",
+  "eng.1": "Premier League", "eng.2": "Championship", "eng.3": "League One", "eng.4": "League Two", "eng.5": "National League",
+  "eng.fa": "FA Cup", "eng.league_cup": "Coppa di Lega", "esp.1": "LaLiga", "esp.2": "LaLiga 2", "esp.copa_del_rey": "Coppa del Re",
+  "ger.1": "Bundesliga", "ger.2": "2. Bundesliga", "ger.dfb_pokal": "Coppa di Germania", "fra.1": "Ligue 1", "fra.2": "Ligue 2",
+  "fra.coupe_de_france": "Coppa di Francia", "ned.1": "Eredivisie", "por.1": "Liga Portugal", "bel.1": "Pro League",
+  "tur.1": "Süper Lig", "gre.1": "Super League", "sco.1": "Premiership", "sco.tennents": "Coppa di Scozia", "usa.1": "MLS",
+  "bra.1": "Brasileirão", "arg.1": "Liga Profesional", "mex.1": "Liga MX", "ksa.1": "Saudi Pro League", "jpn.1": "J1 League",
+  "uefa.champions": "Champions League", "uefa.europa": "Europa League", "uefa.europa.conf": "Conference League",
+  "uefa.nations": "Nations League", "uefa.euro": "Europei", "fifa.world": "Mondiali", "fifa.friendly": "Amichevoli nazionali",
+  "fifa.friendly.w": "Amichevoli nazionali femminili", "conmebol.libertadores": "Copa Libertadores", "conmebol.sudamericana": "Copa Sudamericana",
+  "caf.champions": "CAF Champions League", "afc.champions": "AFC Champions League",
+};
+let LEAGUE_META = {};
+try { const c = JSON.parse(localStorage.getItem("cb_leagues") || "null"); if (c && Date.now() - c.t < 3 * 86400_000) LEAGUE_META = c.d || {}; } catch (e) {}
+async function loadLeagueMeta() {
+  if (Object.keys(LEAGUE_META).length) return;
+  try {
+    const r = await fetch("https://site.api.espn.com/apis/site/v2/leagues/dropdown?sport=soccer&limit=1000", { cache: "force-cache" });
+    if (!r.ok) return;
+    const d = await r.json();
+    const out = {};
+    for (const l of d.leagues || []) out[String(l.id)] = { s: String(l.slug || ""), n: String(l.shortName || l.name || "") };
+    LEAGUE_META = out;
+    try { localStorage.setItem("cb_leagues", JSON.stringify({ t: Date.now(), d: out })); } catch (e) {}
+  } catch (e) {}
+}
+function flagHTML(code) {
+  const iso = FLAG_ISO[code];
+  if (iso) return `<img class="flag" src="https://flagcdn.com/w40/${iso}.png" alt="" loading="lazy" referrerpolicy="no-referrer">`;
+  return `<span class="flag globe" aria-hidden="true">🌍</span>`;
+}
+
+function parseEspnEvent(e) {
+  const comp = (e.competitions || [])[0] || {};
+  const st = e.status || comp.status || {}, stType = st.type || {};
+  const state = stType.state || "pre";
+  const hc = (comp.competitors || []).find(t => t.homeAway === "home") || comp.competitors?.[0] || {};
+  const ac = (comp.competitors || []).find(t => t.homeAway === "away") || comp.competitors?.[1] || {};
+  const uid = e.uid || "";
+  const lid = (uid.match(/~l:(\d+)/) || [])[1] || "";
+  const meta = LEAGUE_META[lid] || {};
+  const slug = meta.s || (e.league && e.league.slug) || "";
+  const cCode = slug.split(".")[0];
+  const h = hc.score !== undefined && hc.score !== "" ? Number(hc.score) : null;
+  const a = ac.score !== undefined && ac.score !== "" ? Number(ac.score) : null;
+  const hid = hc.team?.id, aid = ac.team?.id;
+  let redH = 0, redA = 0;
+  for (const d of comp.details || []) {
+    if (d.redCard) { if (d.team?.id === hid) redH++; else if (d.team?.id === aid) redA++; }
+  }
+  const sName = stType.name || "";
+  let minute = "", phase = state;
+  if (sName === "STATUS_HALFTIME") { minute = "Intervallo"; phase = "ht"; }
+  else if (state === "in") minute = String(st.displayClock || stType.shortDetail || "").replace(/'+$/, "");
+  else if (state === "post") minute = sName === "STATUS_FINAL_PEN" ? "Dopo rigori" : sName === "STATUS_FINAL_AET" ? "Dopo suppl." : /POSTPONED|CANCELED|ABANDONED|SUSPENDED/.test(sName) ? "Rinviata" : "Finale";
+  else minute = /POSTPONED|CANCELED/.test(sName) ? "Rinviata" : hm(e.date);
+  const leagueName = LEAGUE_IT[slug] || meta.n || comp.altGameNote || "Calcio";
+  return {
+    id: "espn-" + e.id, espn_id: String(e.id),
+    league_key: lid, league: leagueName, country: COUNTRY_IT[cCode] || (cCode ? cCode.toUpperCase() : "Mondo"), cc: cCode,
+    kickoff: e.date, state, phase, statusName: sName, minute,
+    home: hc.team?.shortDisplayName && (hc.team.displayName || "").length > 22 ? hc.team.shortDisplayName : (hc.team?.displayName || "Casa"),
+    away: ac.team?.shortDisplayName && (ac.team.displayName || "").length > 22 ? ac.team.shortDisplayName : (ac.team?.displayName || "Ospite"),
+    homeLogo: hc.team?.logo || "", awayLogo: ac.team?.logo || "",
+    h: isNaN(h) ? null : h, a: isNaN(a) ? null : a, redH, redA,
+    isTop: TOP_SET.has(lid),
+  };
+}
+let liveLoading = false;
+async function fetchLiveScoreboard(manual = false) {
+  if (liveLoading && !manual) return;
+  liveLoading = true;
+  try {
+    await loadLeagueMeta();
+    const day = yyyymmdd(liveDayOffset), off = liveDayOffset;
+    if (manual && activeView === "live" && !LIVE_MATCHES.length) $("liveList").innerHTML = `<div class="lv-empty">Carico le partite…</div>`;
+    const r = await fetch(`${ESPN_SB}?dates=${day}&limit=1000`, { cache: "no-store" });
+    if (!r.ok || off !== liveDayOffset) return;
+    const data = await r.json();
+    const list = (data.events || []).map(parseEspnEvent);
+    const now = Date.now();
+    if (liveDayOffset === 0) {
+      let liveCount = 0;
+      const myLegsMap = myBetLegsByEvent();
+      for (const m of list) {
+        if (m.state === "in") liveCount++;
+        const prev = PREV_SCORES[m.id];
+        if (prev && m.h != null && m.a != null && (m.h !== prev.h || m.a !== prev.a)) {
+          GOAL_FLASH.set(m.id, now + 15000);
+          const myLegs = myLegsMap.get(m.id) || [];
+          if (myLegs.length) {
+            const scorer = (m.h > prev.h && m.a === prev.a) ? m.home : (m.a > prev.a && m.h === prev.h) ? m.away : `${m.home} – ${m.away}`;
+            const leg = myLegs[0];
+            const evRes = evalLiveLeg(leg.market, leg.selection, m.h, m.a);
+            const hint = evRes === true ? " · per ora presa ✅" : evRes === false ? " · per ora sotto ❌" : "";
+            const gid = `goal:${m.id}:${m.h}-${m.a}`;
+            if (!GOAL_NOTIFS.some(x => x.id === gid)) {
+              const gItem = {
+                id: gid, kind: "goal", eventId: m.id, espnId: m.espn_id,
+                title: `⚽ Gol ${scorer}!`,
+                body: `${m.home} ${m.h}–${m.a} ${m.away} · La tua giocata: ${pickText(leg)}${hint}`,
+                created_at: new Date().toISOString(),
+              };
+              GOAL_NOTIFS.unshift(gItem);
+              saveGoalNotifs();
+              NOTIF_TOASTED.add(gid);
+              showToast(gItem);
+              renderNotifBadge();
+              if ($("notifModal") && !$("notifModal").hidden) renderNotifModal();
+              sendBrowserNotif(gItem.title, gItem.body, gid);
+            }
+          }
+          // niente avvisi per le partite che non hai giocato (quelle degli agenti o solo seguite)
+        }
+        if (m.h != null && m.a != null) PREV_SCORES[m.id] = { h: m.h, a: m.a };
+        LIVE_BY_ID[m.id] = m;
+      }
+      const b = $("liveBadge");
+      if (b) { b.textContent = liveCount; b.hidden = liveCount === 0; }
+      if ($("liveDotM")) $("liveDotM").hidden = liveCount === 0;
+    }
+    LIVE_MATCHES = list;
+    indexTeamLogos();
+    const st = $("liveStamp");
+    if (st) st.textContent = `Aggiornato alle ${new Date().toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit", second: "2-digit" })} · si aggiorna da solo ogni 30 secondi`;
+    if (activeView === "live" || manual) renderLive();
+    if (activeView === "dash") { loadFeed(); renderHot(); if (S && !storyState) renderAgents(S); }
+    // risultato finale appena arrivato: i saldi degli agenti in classifica si aggiornano subito
+    if (activeView === "rank") { renderLeaderboard(); if (H) renderChart(H); }
+    else if (activeView === "dash" && $("miniLb")) renderMiniLb();
+    if (mmState && liveDayOffset === 0 && LIVE_BY_ID[mmState.eventId]) renderMatchModal();
+  } catch (e) {
+    if (manual && activeView === "live" && !LIVE_MATCHES.length) $("liveList").innerHTML = `<div class="lv-empty">Risultati non raggiungibili, riprovo tra poco.</div>`;
+  } finally { liveLoading = false; }
+}
+function toggleFavMatch(id) {
+  FAV_MATCHES.has(id) ? FAV_MATCHES.delete(id) : FAV_MATCHES.add(id);
+  try { localStorage.setItem("schedine_favs", JSON.stringify([...FAV_MATCHES])); } catch (e) {}
+  renderLive();
+}
+let liveLeague = "", liveOnlyFav = false, liveOnlyBets = false;
+function liveGroupKey(m) { return `${m.cc || m.country}|${m.league_key || m.league}`; }
+function renderLive() {
+  const betsMap = liveBetsIndex();
+  const nIn = LIVE_MATCHES.filter(m => m.state === "in").length;
+  const nPost = LIVE_MATCHES.filter(m => m.state === "post").length;
+  const nPre = LIVE_MATCHES.filter(m => m.state === "pre").length;
+  $("liveTabs").innerHTML = [["all", "Tutte", LIVE_MATCHES.length], ["in", "Live", nIn], ["post", "Concluse", nPost], ["pre", "Programma", nPre]]
+    .map(([k, l, n]) => `<button type="button" class="${liveFilter === k ? "on" : ""} ${k === "in" && n ? "has-live" : ""}" data-lf="${k}">${l}${k === "in" && n ? ` <span class="lv-n">${n}</span>` : ""}</button>`).join("");
+  $("liveTabs").querySelectorAll("[data-lf]").forEach(b => b.onclick = () => { liveFilter = b.dataset.lf; renderLive(); });
+
+  const d = localYmd(liveDayOffset);
+  const dLbl = `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")} ${d.toLocaleDateString("it-IT", { weekday: "short" }).replace(".", "").toUpperCase()}`;
+  const rel = { "-1": "Ieri", "0": "Oggi", "1": "Domani" }[String(liveDayOffset)] || "";
+  $("liveDate").innerHTML = `<button type="button" class="lv-arrow" data-dd="-1" aria-label="Giorno prima" ${liveDayOffset <= -7 ? "disabled" : ""}>‹</button>
+    <button type="button" class="lv-day" data-dd="0" title="Torna a oggi">
+      <svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+      <span>${rel ? `<b>${rel}</b> ` : ""}${dLbl}</span></button>
+    <button type="button" class="lv-arrow" data-dd="1" aria-label="Giorno dopo" ${liveDayOffset >= 7 ? "disabled" : ""}>›</button>`;
+  $("liveDate").querySelectorAll("[data-dd]").forEach(b => b.onclick = () => {
+    const step = +b.dataset.dd;
+    liveDayOffset = step === 0 ? 0 : Math.max(-7, Math.min(7, liveDayOffset + step));
+    LIVE_MATCHES = []; liveLeague = "";
+    renderLive();
+    $("liveList").innerHTML = `<div class="lv-empty">Carico le partite…</div>`;
+    fetchLiveScoreboard(true);
+  });
+  $("liveFavBtn").classList.toggle("on", liveOnlyFav);
+  $("liveBetsBtn").classList.toggle("on", liveOnlyBets);
+
+  const q = liveSearch.trim().toLowerCase();
+  const base = LIVE_MATCHES.filter(m => {
+    if (liveFilter === "in" && m.state !== "in") return false;
+    if (liveFilter === "post" && m.state !== "post") return false;
+    if (liveFilter === "pre" && m.state !== "pre") return false;
+    if (liveOnlyFav && !FAV_MATCHES.has(m.id)) return false;
+    if (liveOnlyBets && !betsMap.has(m.id)) return false;
+    if (q && !`${m.home} ${m.away} ${m.league} ${m.country}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+  // elenco campionati (barra laterale su PC, chip su telefono)
+  const lgMap = new Map();
+  for (const m of base) {
+    const k = liveGroupKey(m);
+    if (!lgMap.has(k)) lgMap.set(k, { key: k, lid: m.league_key, cc: m.cc, country: m.country, league: m.league, top: m.isTop, items: [], liveN: 0, betN: 0 });
+    const g = lgMap.get(k);
+    g.items.push(m);
+    if (m.state === "in") g.liveN++;
+    if (betsMap.has(m.id)) g.betN++;
+  }
+  const groups = [...lgMap.values()].sort((a, b) => {
+    const ia = TOP_ORDER.indexOf(a.lid), ib = TOP_ORDER.indexOf(b.lid);
+    if ((ia >= 0) !== (ib >= 0)) return (ib >= 0) - (ia >= 0);
+    if (ia >= 0 && ib >= 0) return ia - ib;
+    if ((b.betN > 0) !== (a.betN > 0)) return (b.betN > 0) - (a.betN > 0);
+    return a.country.localeCompare(b.country, "it") || a.league.localeCompare(b.league, "it");
+  });
+  if (liveLeague && !lgMap.has(liveLeague)) liveLeague = "";
+  const sideItems = groups.slice(0, 40);
+  $("liveSide").innerHTML = `<div class="ls-title">Campionati ${liveDayOffset === 0 ? "di oggi" : "del giorno"}</div>
+    <button type="button" class="ls-item ${liveLeague ? "" : "on"}" data-lg-pick=""><span class="flag globe">⚽</span><span class="ls-name">Tutti</span><span class="ls-n">${base.length}</span></button>
+    ${sideItems.map(g => `<button type="button" class="ls-item ${liveLeague === g.key ? "on" : ""}" data-lg-pick="${esc(g.key)}" title="${esc(g.country)}: ${esc(g.league)}">
+      ${flagHTML(g.cc)}<span class="ls-name">${esc(g.league)}</span>${g.liveN ? `<span class="ls-live">${g.liveN}</span>` : `<span class="ls-n">${g.items.length}</span>`}</button>`).join("")}`;
+  $("liveLeaguesM").innerHTML = groups.length > 1 ? [`<button type="button" class="seg ${liveLeague ? "" : "on"}" data-lg-pick="">Tutti</button>`,
+    ...groups.filter(g => g.top || g.liveN || g.betN).slice(0, 14).map(g => `<button type="button" class="seg ${liveLeague === g.key ? "on" : ""}" data-lg-pick="${esc(g.key)}">${flagHTML(g.cc)}${esc(g.league)}${g.liveN ? ` <span class="ls-live">${g.liveN}</span>` : ""}</button>`)].join("") : "";
+  document.querySelectorAll("#liveSide [data-lg-pick], #liveLeaguesM [data-lg-pick]").forEach(b => b.onclick = () => {
+    liveLeague = liveLeague === b.dataset.lgPick ? "" : b.dataset.lgPick;
+    renderLive();
+    if (window.innerWidth > 760) $("liveList").scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+
+  const shown = liveLeague ? groups.filter(g => g.key === liveLeague) : groups;
+  if (!shown.length) {
+    const msg = !LIVE_MATCHES.length ? "Nessuna partita trovata per questo giorno."
+      : liveFilter === "in" ? "Nessuna partita in diretta in questo momento." : "Nessuna partita corrisponde a questi filtri.";
+    $("liveList").innerHTML = `<div class="lv-empty">${msg}</div>`;
+    return;
+  }
+  const now = Date.now();
+  $("liveList").innerHTML = shown.map(g => {
+    const colps = COLLAPSED_LEAGUES.has(g.key) && !liveLeague;
+    const items = g.items.sort((x, y) => (parseTS(x.kickoff) - parseTS(y.kickoff)) || x.home.localeCompare(y.home));
+    return `<section class="league-group">
+      <div class="lg-head" data-lg="${esc(g.key)}" role="button" tabindex="0" aria-expanded="${!colps}">
+        ${flagHTML(g.cc)}
+        <span class="lg-title"><span class="lg-country">${esc(g.country)}:</span> ${esc(g.league)}</span>
+        ${g.liveN ? `<span class="lg-live-pill">${g.liveN} live</span>` : ""}
+        <span class="spacer"></span>
+        <button type="button" class="lg-table" data-table="${esc(items[0].id)}" data-espn="${esc(items[0].espn_id)}">Classifica</button>
+        <span class="lg-chev ${colps ? "" : "open"}" aria-hidden="true"></span>
+      </div>
+      ${colps ? "" : items.map(m => liveRowHTML(m, betsMap, now)).join("")}
+    </section>`;
+  }).join("");
+
+  $("liveList").querySelectorAll(".lg-head").forEach(hd => {
+    const toggle = () => { const k = hd.dataset.lg; COLLAPSED_LEAGUES.has(k) ? COLLAPSED_LEAGUES.delete(k) : COLLAPSED_LEAGUES.add(k); renderLive(); };
+    hd.onclick = e => {
+      const tb = e.target.closest("[data-table]");
+      if (tb) { e.stopPropagation(); openMatchModal(tb.dataset.table, tb.dataset.espn, LIVE_BY_ID[tb.dataset.table] || LIVE_MATCHES.find(m => m.id === tb.dataset.table), "table"); return; }
+      toggle();
+    };
+    hd.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } };
+  });
+  $("liveList").querySelectorAll(".m-row").forEach(row => row.onclick = e => {
+    const favBtn = e.target.closest("[data-fav]");
+    if (favBtn) { e.stopPropagation(); toggleFavMatch(favBtn.dataset.fav); return; }
+    const m = LIVE_MATCHES.find(x => x.id === row.dataset.mid);
+    openMatchModal(row.dataset.mid, row.dataset.espn, m);
+  });
+}
+function liveRowHTML(m, betsMap, now) {
+  const flash = (GOAL_FLASH.get(m.id) || 0) > now;
+  const fav = FAV_MATCHES.has(m.id);
+  const isIn = m.state === "in", isPost = m.state === "post";
+  const hw = (isIn || isPost) && m.h > m.a, aw = (isIn || isPost) && m.a > m.h;
+  const timeCls = m.phase === "ht" ? "ht" : isIn ? "in" : isPost ? "fin" : "";
+  const timeTxt = flash ? "GOL!" : isIn && m.phase !== "ht" ? `${esc(m.minute)}<span class="blink">'</span>` : esc(m.minute);
+  const bets = betsMap.get(m.id) || [];
+  const byBot = new Map();
+  for (const b of bets) if (!byBot.has(b.bot_id)) byBot.set(b.bot_id, b);
+  const faces = [...byBot.values()].slice(0, 4).map(b => {
+    const res = (isIn || isPost) ? evalLiveLeg(b.market, b.sel, m.h, m.a) : null;
+    const cls = res === true ? "ok" : res === false ? "ko" : "";
+    const tip = `${b.bot_name}: ${pickText({ market: b.market, selection: b.sel, home: m.home, away: m.away })}${res === true ? " (per ora presa)" : res === false ? " (per ora sbagliata)" : ""}`;
+    return `<span class="lv-face ${cls}" title="${esc(tip)}">${avatarHTML(b.bot_id, b.bot_name, col(b.bot_id), { cls: "xs" })}</span>`;
+  }).join("");
+  const hasDos = Boolean(DOSSIERS[m.id]);
+  const sc = v => v == null || m.state === "pre" ? "" : esc(v);
+  return `<div class="m-row ${isIn ? "is-live" : ""} ${flash ? "goal-flash" : ""}" data-mid="${esc(m.id)}" data-espn="${esc(m.espn_id)}">
+    <button type="button" class="star-btn ${fav ? "on" : ""}" data-fav="${esc(m.id)}" aria-label="${fav ? "Togli dai preferiti" : "Aggiungi ai preferiti"}" aria-pressed="${fav}">${fav ? "★" : "☆"}</button>
+    <div class="m-time ${timeCls}">${timeTxt}</div>
+    <div class="m-teams">
+      <div class="m-team ${hw ? "win" : ""}">${teamCrest(resolveLogo(m.homeLogo, m.id, "home", m.home), "", m.home)}<span class="tn">${esc(m.home)}</span>${m.redH ? `<span class="red-card" title="Espulsione"></span>` : ""}</div>
+      <div class="m-team ${aw ? "win" : ""}">${teamCrest(resolveLogo(m.awayLogo, m.id, "away", m.away), "", m.away)}<span class="tn">${esc(m.away)}</span>${m.redA ? `<span class="red-card" title="Espulsione"></span>` : ""}</div>
+    </div>
+    <div class="m-score ${isIn ? "in" : ""}"><span class="${hw ? "w" : ""}">${sc(m.h)}</span><span class="${aw ? "w" : ""}">${sc(m.a)}</span></div>
+    <div class="m-side">${faces ? `<span class="lv-faces">${faces}</span>` : ""}${hasDos ? `<span class="lv-doc" title="Analisi e notizie disponibili">${IC_DOC}</span>` : ""}</div>
+  </div>`;
+}
+$("liveSearch").oninput = e => { liveSearch = e.target.value; renderLive(); };
+$("liveFavBtn").onclick = () => { liveOnlyFav = !liveOnlyFav; renderLive(); };
+$("liveBetsBtn").onclick = () => { liveOnlyBets = !liveOnlyBets; renderLive(); };
+function updateNotifyBtn() {
+  const btn = $("liveNotifyBtn");
+  if (btn) {
+    btn.classList.toggle("on", PUSH_ON);
+    btn.textContent = PUSH_ON ? "🔔 Avvisi attivi" : "🔔 Avvisi gol";
+  }
+  if ($("notifModal") && !$("notifModal").hidden) renderNotifPerm();
+}
+// iPhone/iPad (anche iPadOS che si presenta come Mac): gli avvisi esistono solo nell'app aggiunta alla Home, da iOS 16.4.
+function isAppleMobile() {
+  return /iPhone|iPad|iPod/i.test(navigator.userAgent || "") || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+function iosNotifyHint() {
+  if (!isAppleMobile() || pushSupported()) return "";
+  const installed = navigator.standalone === true || window.matchMedia?.("(display-mode: standalone)").matches;
+  return installed
+    ? "Per gli avvisi serve iOS 16.4 o più recente: aggiorna l'iPhone da Impostazioni → Generali → Aggiornamento Software."
+    : "Su iPhone gli avvisi arrivano solo dall'app: in Safari tocca Condividi → Aggiungi a schermata Home, poi apri CombiBet dall'icona e attiva gli avvisi.";
+}
+

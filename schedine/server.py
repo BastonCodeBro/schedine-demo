@@ -6,7 +6,7 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import api
+from . import api, webassets
 
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 ICONS_DIR = os.path.realpath(os.path.join(STATIC, "icons"))
@@ -57,8 +57,8 @@ def make_handler(engine):
                     with open(os.path.join(STATIC, "index.html"), "rb") as f:
                         return self._send(200, f.read(), "text/html; charset=utf-8")
                 if u.path == "/app.js":
-                    with open(os.path.join(STATIC, "app.js"), "rb") as f:
-                        return self._send(200, f.read(), "application/javascript; charset=utf-8")
+                    # app.js si scrive in piu' file (static/js/): qui si uniscono a ogni richiesta
+                    return self._send(200, webassets.app_js(), "application/javascript; charset=utf-8")
                 if u.path == "/sw.js":
                     with open(os.path.join(STATIC, "sw.js"), "rb") as f:
                         return self._send(200, f.read(), "application/javascript; charset=utf-8",

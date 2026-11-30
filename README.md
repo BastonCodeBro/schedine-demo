@@ -157,6 +157,8 @@ schedine/providers/oddsapi.py quote multi-bookmaker (facoltativo)
 schedine/providers/sim.py     mondo simulato
 schedine/api.py               dati della dashboard
 schedine/static/index.html    dashboard
+schedine/static/js/           lo script del sito diviso per area (01-base.js ... 12-avvio-admin.js): si unisce
+                              in app.js quando si serve o si pubblica (schedine/webassets.py)
 schedine/static/avatars/      facce degli agenti e avatar per gli utenti (DiceBear Avataaars)
 scripts/preview_static.py     anteprima locale della dashboard con i dati pubblicati
 schedine/supabase_cfg.py      indirizzo e chiave pubblica di Supabase (in un posto solo)

@@ -17,7 +17,7 @@ from schedine import usage
 
 usage.install()  # conta le chiamate API del giro per la dashboard admin
 
-from schedine import api
+from schedine import api, webassets
 from schedine.engine import Engine
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -80,7 +80,8 @@ def main():
             engine.db.conn.execute("VACUUM")
     api.export_static(engine, os.path.join(args.site, "data"))
     static_dir = os.path.join(ROOT, "schedine", "static")
-    for asset in ("index.html", "privacy.html", "app.js", "guest.js", "theme.js", "sw.js", "manifest.webmanifest", "logo.svg", "logo-full.svg", "og-card.png",
+    webassets.write_app_js(os.path.join(args.site, "app.js"))  # unione dei file in schedine/static/js/
+    for asset in ("index.html", "privacy.html", "guest.js", "theme.js", "sw.js", "manifest.webmanifest", "logo.svg", "logo-full.svg", "og-card.png",
                   "admin.html", "admin.js"):
         src = os.path.join(static_dir, asset)
         if os.path.exists(src):

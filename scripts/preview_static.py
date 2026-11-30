@@ -10,6 +10,9 @@ import os
 import sys
 import urllib.request
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from schedine.webassets import app_js  # noqa: E402
+
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "schedine", "static")
 REMOTE = "https://bastoncodebro.github.io/schedine-demo/"
 CACHE = {}
@@ -37,6 +40,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
         if path.startswith("api/"):
             self.send_error(404)
+            return
+        if path == "app.js":  # unione dei file in schedine/static/js/
+            body = app_js()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
             return
         super().do_GET()
 

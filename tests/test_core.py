@@ -19,6 +19,7 @@ from schedine.markets import MARKETS, market_probabilities, power_novig, settle_
 from schedine.posts import _tidy, safe_public_text  # noqa: E402
 from schedine.social import _q  # noqa: E402
 from schedine.systems import make_system, settle_slip  # noqa: E402
+from schedine.webassets import PARTS_DIR, app_js, app_js_parts  # noqa: E402
 
 S = lambda h, a, hth=None, hta=None, scorers=None: {"h": h, "a": a, "hth": hth, "hta": hta, "scorers": scorers}  # noqa: E731
 
@@ -159,6 +160,32 @@ console.log(JSON.stringify(cases.map(([m, s, sc]) => settleOutcome(m, s, sc))));
             for (m, s, sc), got in zip(cases, ts):
                 with self.subTest(mkt=m, sel=s, sc=sc):
                     self.assertEqual(got, settle_leg(m, s, sc))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class TestSito(unittest.TestCase):
+    """app.js si scrive in schedine/static/js/ e si unisce al momento di servirlo o pubblicarlo."""
+
+    def test_nessun_app_js_dimenticato(self):
+        stale = os.path.join(os.path.dirname(PARTS_DIR), "app.js")
+        self.assertFalse(os.path.exists(stale), "il sito usa schedine/static/js/: modifica li', non static/app.js")
+
+    def test_app_js_si_costruisce(self):
+        parts = app_js_parts()
+        self.assertGreaterEqual(len(parts), 10)
+        code = app_js()
+        self.assertTrue(code.startswith(b"const SB_URL"))
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node non disponibile")
+        tmp = tempfile.mkdtemp()
+        try:
+            path = os.path.join(tmp, "app.js")
+            with open(path, "wb") as f:
+                f.write(code)
+            out = subprocess.run([node, "--check", path], capture_output=True, text=True, timeout=60)
+            self.assertEqual(out.returncode, 0, out.stderr)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

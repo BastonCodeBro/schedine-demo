@@ -36,7 +36,9 @@ jobs:
         run: python -m unittest discover -s tests -v
 
       - name: Sintassi degli script del sito
-        run: for f in schedine/static/*.js; do node --check "$f"; done
+        run: |
+          for f in schedine/static/*.js schedine/static/js/*.js; do node --check "$f"; done
+          python -m schedine.webassets "$RUNNER_TEMP/app.js" && node --check "$RUNNER_TEMP/app.js"
 
       - name: Sintassi delle funzioni Supabase
         run: |

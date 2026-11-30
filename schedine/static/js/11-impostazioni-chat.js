@@ -1,0 +1,376 @@
+/* ---------- PWA, App Modal e Deep Link ---------- */
+let deferredInstallPrompt = null;
+const isStandalone = () => window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone === true || IS_NATIVE_APP;
+
+function renderPwaInstallBox() {
+  const box = $("pwaInstallBox");
+  if (!box) return;
+  if (isStandalone()) {
+    box.innerHTML = `<div class="msg ok">CombiBet è già installata su questo dispositivo.</div>`;
+    return;
+  }
+  if (deferredInstallPrompt) {
+    box.innerHTML = `<div class="app-actions"><button type="button" class="btn primary" id="pwaInstallBtn">Installa CombiBet ora</button></div>`;
+    $("pwaInstallBtn").onclick = async () => {
+      try {
+        await deferredInstallPrompt.prompt();
+        await deferredInstallPrompt.userChoice;
+      } catch (e) {}
+      deferredInstallPrompt = null;
+      renderPwaInstallBox();
+    };
+    return;
+  }
+  const isiOS = /iPhone|iPad|iPod/i.test(navigator.userAgent || "");
+  if (isiOS) {
+    box.innerHTML = `<ol class="app-steps">
+      <li>Apri questo sito con <b>Safari</b> su iPhone o iPad.</li>
+      <li>Tocca l'icona <b>Condividi</b> (quadrato con freccia in su) e scegli <b>Aggiungi a schermata Home</b>.</li>
+    </ol>`;
+    return;
+  }
+  box.innerHTML = `<ol class="app-steps">
+    <li>Su <b>PC (Chrome o Edge)</b>: clicca l'icona <b>Installa</b> nella barra degli indirizzi in alto a destra oppure <b>Menu (⋮) → Installa CombiBet</b>.</li>
+    <li>Su <b>Android (Chrome/Edge)</b>: tocca <b>Menu (⋮) → Aggiungi a schermata Home / Installa app</b>, oppure scarica l'<b>APK</b> qui sotto.</li>
+  </ol>`;
+}
+
+/* ---------- Impostazioni ---------- */
+function renderSettingsAccount() {
+  const el = $("setAccountBody");
+  if (!el) return;
+  el.innerHTML = ME
+    ? `<div style="display:grid;gap:8px">
+        <button type="button" class="set-row" id="setProfileBtn"><span>✏️ Modifica profilo, foto e bio</span><span aria-hidden="true">›</span></button>
+        <button type="button" class="set-row danger" id="setLogoutBtn"><span>Esci dall'account</span></button></div>`
+    : `<button type="button" class="set-row" id="setLoginBtn"><span>Accedi o registrati</span><span aria-hidden="true">›</span></button>`;
+  if ($("setProfileBtn")) $("setProfileBtn").onclick = () => swapOverlay(closeSettings, openProfileEditor);
+  if ($("setLogoutBtn")) $("setLogoutBtn").onclick = () => { closeSettings(); doLogout(); };
+  if ($("setLoginBtn")) $("setLoginBtn").onclick = () => swapOverlay(closeSettings, () => openAuthModal("login"));
+}
+/* ---------- Impostazioni: avvisi per tipo e preferenze di gioco ---------- */
+let NOTIF_PREFS = {};
+const PREF_ROWS = [["goal", "⚽ Gol nelle mie schedine"], ["result", "🏆 Schedine vinte o perse"], ["comment", "💬 Commenti e risposte"],
+  ["reaction", "🔥 Reazioni e condivisioni"], ["follow", "👋 Nuovi seguaci"], ["system", "📣 Annunci di CombiBet"]];
+async function loadNotifPrefs() {
+  if (!ME) { NOTIF_PREFS = {}; return; }
+  try { const tok = await ensureSession(); NOTIF_PREFS = (await sbRpc("get_my_notif_prefs", {}, tok)) || {}; } catch (e) {}
+}
+const togHTML = (id, label, on, note = "", extra = "") =>
+  `<label class="set-tog ${extra}"><span>${label}${note ? `<small>${note}</small>` : ""}</span><input type="checkbox" id="${id}" ${on ? "checked" : ""}></label>`;
+function renderSettingsPush() {
+  const el = $("setPushBody");
+  if (!el) return;
+  if (!ME) {
+    el.innerHTML = `<button type="button" class="set-row" id="setPushLogin"><span>🔔 Accedi per ricevere gli avvisi</span><span aria-hidden="true">›</span></button>`;
+    $("setPushLogin").onclick = () => swapOverlay(closeSettings, () => openAuthModal("login"));
+    return;
+  }
+  const canPush = IS_NATIVE_APP || pushSupported();
+  const devNote = !canPush ? (iosNotifyHint() || "Questo browser non può ricevere avvisi: prova con Chrome, Edge, Firefox o Safari aggiornati.")
+    : IS_NATIVE_APP && !NATIVE_PUSH && !PUSH_ON ? "Si attivano con un tocco tramite Chrome, anche ad app chiusa"
+    : NATIVE_PUSH && !PUSH_ON && nativePushPerm() === "denied" ? "Bloccate nelle impostazioni del telefono: tocca per consentirle"
+    : PUSH_ON ? "Arrivano anche ad app chiusa" : "Gol, vincite, commenti e reazioni anche ad app chiusa";
+  el.innerHTML = togHTML("setPushDev", `🔔 Avvisi su questo ${/Android|iPhone|iPad/i.test(navigator.userAgent || "") ? "telefono" : "dispositivo"}`, PUSH_ON, devNote)
+    + `<p class="set-note">Quali avvisi ricevere (restano comunque tutti nell'elenco delle notifiche):</p>`
+    + PREF_ROWS.map(([k, l]) => togHTML(`setPref_${k}`, l, NOTIF_PREFS[k] !== false, "", "sub")).join("")
+    + togHTML("setToasts", "💬 Avvisi a comparsa dentro l'app", prefOn("combibet_toasts"), "Il riquadro che compare in basso mentre usi CombiBet");
+  const dev = $("setPushDev");
+  dev.disabled = !canPush;
+  dev.onchange = async () => { dev.disabled = true; await toggleDeviceNotify(); renderSettingsPush(); };
+  for (const [k] of PREF_ROWS) {
+    $(`setPref_${k}`).onchange = async e => {
+      const prev = { ...NOTIF_PREFS };
+      NOTIF_PREFS[k] = e.target.checked;
+      try { const tok = await ensureSession(); NOTIF_PREFS = (await sbRpc("set_my_notif_prefs", { p_prefs: NOTIF_PREFS }, tok)) || NOTIF_PREFS; }
+      catch (err) { NOTIF_PREFS = prev; e.target.checked = prev[k] !== false; alert(err.message || "Non salvato, riprova."); }
+    };
+  }
+  $("setToasts").onchange = e => prefSet("combibet_toasts", e.target.checked);
+}
+function renderSettingsPlay() {
+  const el = $("setPlayBody");
+  if (!el) return;
+  const cur = String(stakeVal || "10");
+  el.innerHTML = `<div class="set-stake"><span>💶 Importo proposto per ogni schedina</span>
+      ${["5", "10", "20", "50", "100"].map(v => `<button type="button" class="seg ${cur === v ? "on" : ""}" data-def-stake="${v}">${v} €</button>`).join("")}</div>`
+    + togHTML("setConfirm", "✋ Chiedi conferma prima di giocare", prefOn("combibet_confirm_play", false), "Evita di giocare una schedina per sbaglio")
+    + togHTML("setStoriesAuto", "▶️ Storie: passa da sola alla successiva", prefOn("combibet_story_auto"), "Se la spegni, le storie avanzano solo toccando");
+  el.querySelectorAll("[data-def-stake]").forEach(b => b.onclick = () => {
+    stakeVal = b.dataset.defStake;
+    try { localStorage.setItem("combibet_default_stake", stakeVal); } catch (e) {}
+    renderSettingsPlay(); renderSlipBox();
+  });
+  $("setConfirm").onchange = e => prefSet("combibet_confirm_play", e.target.checked);
+  $("setStoriesAuto").onchange = e => prefSet("combibet_story_auto", e.target.checked);
+}
+function openSettings() {
+  const m = $("settingsModal");
+  if (!m) return;
+  if (m.hidden) overlayOpened();
+  m.hidden = false;
+  document.body.classList.add("lock");
+  renderThemeOpts(); renderSettingsAccount(); renderSettingsPush(); renderSettingsPlay();
+  if (ME) loadNotifPrefs().then(() => { if (!$("settingsModal").hidden) renderSettingsPush(); });
+  if ($("setAppBtn")) $("setAppBtn").hidden = IS_NATIVE_APP;
+}
+function closeSettings(fromPop = false) {
+  const m = $("settingsModal");
+  if (!m || m.hidden) return;
+  m.hidden = true;
+  if (!drawerBot && !mmState && $("authModal").hidden && $("appModal").hidden && $("notifModal").hidden) document.body.classList.remove("lock");
+  if (fromPop !== true) overlayClosed();
+}
+if ($("settingsClose")) $("settingsClose").onclick = () => closeSettings();
+if ($("settingsModal")) $("settingsModal").onclick = e => { if (e.target === $("settingsModal")) closeSettings(); };
+if ($("footerSettingsBtn")) $("footerSettingsBtn").onclick = () => openSettings();
+if ($("setAppBtn")) $("setAppBtn").onclick = () => { closeSettings(); openAppModal(); };
+if ($("setNotifBtn")) $("setNotifBtn").onclick = () => swapOverlay(closeSettings, openNotifModal);
+
+function openAppModal() {
+  renderPwaInstallBox();
+  $("appModal").hidden = false;
+  document.body.classList.add("lock");
+}
+function closeAppModal() {
+  $("appModal").hidden = true;
+  if (!drawerBot && !mmState && $("authModal").hidden) document.body.classList.remove("lock");
+}
+if ($("openAppModal")) {
+  if (IS_NATIVE_APP) $("openAppModal").hidden = true;
+  $("openAppModal").onclick = openAppModal;
+}
+if ($("footerAppBtn")) $("footerAppBtn").onclick = openAppModal;
+if ($("railAppBtn")) $("railAppBtn").onclick = openAppModal;
+if (IS_NATIVE_APP) {
+  if ($("railApp")) $("railApp").hidden = true;
+  if ($("footerAppBtn")) $("footerAppBtn").hidden = true;
+}
+if ($("appClose")) $("appClose").onclick = closeAppModal;
+if ($("appModal")) $("appModal").onclick = e => { if (e.target === $("appModal")) closeAppModal(); };
+
+window.addEventListener("beforeinstallprompt", e => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  if (!$("appModal").hidden) renderPwaInstallBox();
+});
+window.addEventListener("appinstalled", () => {
+  deferredInstallPrompt = null;
+  markAppGot();
+  if ($("notifModal") && !$("notifModal").hidden) renderNotifModal();
+  if (!$("appModal").hidden) renderPwaInstallBox();
+});
+if ("serviceWorker" in navigator && location.protocol !== "file:") {
+  navigator.serviceWorker.register("./sw.js").catch(() => {});
+}
+
+let deepLinkHandled = false;
+function handleDeepLink() {
+  if (deepLinkHandled) return;
+  deepLinkHandled = true;
+  const params = new URLSearchParams(location.search);
+  const botId = params.get("bot");
+  const userId = params.get("user");
+  if (params.get("notif")) {
+    // arrivi da un avviso: si apre proprio il post/commento della notifica (o il pannello, se non si sa quale)
+    const nid = params.get("notif");
+    const u = new URL(location.href); u.searchParams.delete("notif");
+    history.replaceState(history.state, "", u.pathname + u.search + u.hash);
+    if (/^\d+$/.test(nid) && nid !== "1") { openNotifById(nid); return; }
+    if (ME) loadNotifications();
+    openNotifModal();
+    return;
+  }
+  if (botId && S?.bots?.some(b => b.id === botId)) {
+    openDrawer(botId);
+  } else if (userId && /^[0-9a-f-]{36}$/i.test(userId)) {
+    openUserDrawer(userId);
+  }
+}
+
+/* ---------- Chat IA (assistente + microfono + carica schedina) ---------- */
+function formatSofiaText(txt) {
+  return esc(txt).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+}
+function localSofiaReply(msg) {
+  const q = msg.toLowerCase();
+  if (CART.length && (q.includes("bozza") || q.includes("pensi") || q.includes("analiz") || q.includes("mia schedina"))) {
+    const chk = analyzeCartAI();
+    const lines = chk?.warns?.length ? chk.warns.map(w => `• ${w}`).join("\n") : "• Nessun campanello d'allarme sui dossier attuali.";
+    return { text: `Valutazione della tua bozza (${CART.length} selezioni): ${chk?.badge || "OK"} (~${chk?.probPct || "?"}%).\n${lines}`, picks: [] };
+  }
+  const evMap = playableEvents();
+  const wantScorer = /marcat|segn|bomber|attaccant/.test(q);
+  const countM = q.match(/\b([1-8])\b/);
+  const wantedN = countM ? Math.min(6, Math.max(1, Number(countM[1]))) : (q.includes("singola") ? 1 : 2);
+  const words = q.split(/\s+/).filter(w => w.length >= 4);
+  const scored = [...evMap.values()].map(ev => {
+    const hay = `${ev.home} ${ev.away} ${ev.league} ${ev.country} ${Object.keys(ev.odds?.SCORER || {}).join(" ")}`.toLowerCase();
+    const hit = words.reduce((acc, w) => acc + (hay.includes(w) ? 1 : 0), 0);
+    const hasSc = wantScorer && ev.odds?.SCORER ? 1 : 0;
+    return { ev, hit, hasSc };
+  }).sort((a, b) => (b.hit - a.hit) || (b.hasSc - a.hasSc) || (Date.parse(a.ev.kickoff) - Date.parse(b.ev.kickoff)));
+  if (!scored.length) return { text: "Non ci sono ancora abbastanza quote aperte in questo momento.", picks: [] };
+  const picks = [];
+  const lines = [];
+  let tot = 1;
+  for (const { ev } of scored) {
+    if (picks.length >= wantedN) break;
+    let chosen = null;
+    if (wantScorer && ev.odds?.SCORER) {
+      const sc = Object.entries(ev.odds.SCORER).filter(([, pk]) => pk && pk.o >= 1.4 && pk.o <= 5.0).sort((a, b) => a[1].o - b[1].o)[0];
+      if (sc) chosen = { m: "SCORER", s: sc[0], pk: sc[1] };
+    }
+    if (!chosen) {
+      for (const [m, sels] of [["1X2", ["1", "2", "X"]], ["DC", ["1X", "X2"]], ["OU2.5", ["Over", "Under"]], ["GGNG", ["GG", "NG"]]]) {
+        for (const s of sels) {
+          const pk = ev.odds?.[m]?.[s];
+          if (pk && pk.o >= 1.15 && pk.o <= 4.5) { chosen = { m, s, pk }; break; }
+        }
+        if (chosen) break;
+      }
+    }
+    if (!chosen) continue;
+    const it = INTEL.find(r => r.event_id === ev.id);
+    const lbl = pickText({ market: chosen.m, selection: chosen.s });
+    tot *= chosen.pk.o;
+    picks.push({
+      event_id: ev.id, home: ev.home, away: ev.away, league: ev.league, kickoff: ev.kickoff,
+      market: chosen.m, market_label: (CATALOG.labels || {})[chosen.m] || (chosen.m === "SCORER" ? "Marcatore (Segna sì)" : chosen.m), selection: chosen.s,
+      pick_label: lbl, odds: Math.round(chosen.pk.o * 100) / 100, bookmaker: chosen.pk.b, estimated: !!chosen.pk.e,
+      reason: plainText(it?.sintesi) || "gara interessante",
+    });
+    lines.push(`• **${ev.home} – ${ev.away}** → **${lbl}** (@${odd(chosen.pk.o)}): ${plainText(it?.sintesi) || "buona quota nel palinsesto"}`);
+  }
+  if (!picks.length) return { text: "Al momento non ho quote aperte pronte per questa richiesta.", picks: [] };
+  return {
+    text: `Ecco la proposta richiesta:\n${lines.join("\n")}\nQuota totale stimata: **${odd(tot)}** (solo euro virtuali).`,
+    picks,
+  };
+}
+function addPicksToCart(picks, fromWho = "dalla chat IA") {
+  if (!Array.isArray(picks) || !picks.length) return;
+  const evMap = playableEvents();
+  let added = 0;
+  for (const p of picks) {
+    const ev = evMap.get(p.event_id);
+    const pk = ev?.odds?.[p.market]?.[p.selection];
+    if (!ev || !pk) continue;
+    const item = {
+      event_id: ev.id, home: ev.home, away: ev.away, league: ev.league, country: ev.country, kickoff: ev.kickoff,
+      market: p.market, market_label: (CATALOG.labels || {})[p.market] || p.market_label || p.market, selection: p.selection,
+      odds: pk.o, bookmaker: pk.b, estimated: !!pk.e,
+    };
+    const idx = CART.findIndex(x => x.event_id === ev.id);
+    if (idx >= 0) CART[idx] = item;
+    else if (CART.length < 12) CART.push(item);
+    else continue;
+    added += 1;
+  }
+  if (!added) return;
+  saveCart();
+  slipMsg = { err: false, text: `Caricate ${added === 1 ? "1 selezione" : `${added} selezioni`} consigliate ${fromWho} alle quote attuali. Scegli l'importo e gioca!` };
+  renderEvents();
+  renderSlipBox();
+  goToSlip();
+}
+function loadSofiaPicks(picks) {
+  addPicksToCart(picks, "dalla chat IA");
+}
+function renderSofiaChat() {
+  if (!$("sofiaLog")) return;
+  const chips = [
+    "Schedina quota 100",
+    "Consigliami 2 marcatori per oggi",
+    "Schedina da 3 partite per oggi",
+    "Chi ha assenze pesanti oggi?",
+    ...(CART.length ? ["Cosa ne pensi della mia schedina?"] : []),
+  ];
+  $("sofiaChips").innerHTML = chips.map(c => `<button type="button" class="seg" data-sc="${esc(c)}">${esc(c)}</button>`).join("");
+  $("sofiaChips").querySelectorAll("[data-sc]").forEach(b => b.onclick = () => sendSofiaMsg(b.dataset.sc));
+  if (!SOFIA_CHAT.length) {
+    SOFIA_CHAT.push({ role: "bot", text: "Ciao! Chiedimi una schedina su misura (quota totale, numero di partite, campionato o marcatori), info sulle assenze o un parere sulla tua bozza. Puoi anche chiedermi di modificare la schedina che ti ho proposto.", picks: [] });
+  }
+  const evMap = playableEvents();
+  $("sofiaLog").innerHTML = SOFIA_CHAT.map((m, idx) => {
+    if (m.role !== "bot") return `<div class="smsg user">${esc(m.text)}</div>`;
+    const validPicks = (m.picks || []).filter(p => evMap.get(p.event_id)?.odds?.[p.market]?.[p.selection]);
+    let picksBox = "";
+    if (validPicks.length) {
+      let tot = 1;
+      const rows = validPicks.map(p => {
+        const curO = evMap.get(p.event_id).odds[p.market][p.selection].o;
+        tot *= curO;
+        return `<div class="smsg-pick"><div><b>${esc(p.home)} – ${esc(p.away)}</b><div class="smsg-pick-meta">${esc(p.pick_label || pickText(p))}</div></div><span class="smsg-pick-odd">${odd(curO)}</span></div>`;
+      }).join("");
+      picksBox = `<div class="smsg-picks">${rows}<div class="smsg-picks-ft"><span>Quota tot: <b>${odd(tot)}</b></span><button type="button" class="btn primary sm" data-load-picks="${idx}">➕ Carica nella mia schedina</button></div></div>`;
+    }
+    return `<div class="smsg bot${m.pending ? " pending" : ""}"><div>${formatSofiaText(m.text)}</div>${picksBox}</div>`;
+  }).join("");
+  $("sofiaLog").querySelectorAll("[data-load-picks]").forEach(b => b.onclick = () => loadSofiaPicks(SOFIA_CHAT[+b.dataset.loadPicks]?.picks));
+  $("sofiaLog").scrollTop = $("sofiaLog").scrollHeight;
+}
+async function sendSofiaMsg(text) {
+  const q = String(text || "").trim();
+  if (!q) return;
+  const history = SOFIA_CHAT.filter(m => !m.pending).slice(-8).map(m => ({
+    role: m.role,
+    text: String(m.text || "").slice(0, 600),
+    picks: Array.isArray(m.picks) ? m.picks.map(p => ({ event_id: p.event_id, market: p.market, selection: p.selection })) : [],
+  }));
+  SOFIA_CHAT.push({ role: "user", text: q });
+  const waitIdx = SOFIA_CHAT.push({ role: "bot", text: "Sto studiando palinsesto, marcatori e quote...", picks: [], pending: true }) - 1;
+  $("sofiaInput").value = "";
+  $("sofiaSend").disabled = true;
+  renderSofiaChat();
+  let reply = "", picks = [];
+  try {
+    const r = await fetch(`${SB_URL}/functions/v1/chat-sofia`, {
+      method: "POST",
+      headers: { ...sbHeaders(), "Content-Type": "application/json" },
+      body: JSON.stringify({ message: q, history, cart: CART, active_event_id: mmState?.eventId || "" }),
+    });
+    if (r.ok) {
+      const d = await r.json();
+      reply = d.reply || "";
+      picks = Array.isArray(d.picks) ? d.picks : [];
+    }
+  } catch (e) {}
+  if (!reply) {
+    const fb = localSofiaReply(q);
+    reply = fb.text;
+    picks = fb.picks || [];
+  }
+  SOFIA_CHAT[waitIdx] = { role: "bot", text: reply, picks };
+  $("sofiaSend").disabled = false;
+  renderSofiaChat();
+}
+if ($("sofiaReset")) $("sofiaReset").onclick = () => {
+  stopSofiaChatAudio();
+  SOFIA_CHAT.length = 0;
+  renderSofiaChat();
+  $("sofiaInput")?.focus();
+};
+if ($("sofiaForm")) $("sofiaForm").onsubmit = e => { e.preventDefault(); sendSofiaMsg($("sofiaInput").value); };
+if ($("sofiaMic")) {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    $("sofiaMic").hidden = true;
+  } else {
+    $("sofiaMic").onclick = () => {
+      const rec = new SR();
+      rec.lang = "it-IT";
+      rec.interimResults = false;
+      $("sofiaMic").textContent = "🔴";
+      rec.onresult = ev => {
+        const tr = ev.results?.[0]?.[0]?.transcript || "";
+        $("sofiaInput").value = tr;
+        if (tr) sendSofiaMsg(tr);
+      };
+      rec.onend = () => { $("sofiaMic").textContent = "🎤"; };
+      rec.onerror = () => { $("sofiaMic").textContent = "🎤"; };
+      try { rec.start(); } catch (e) { $("sofiaMic").textContent = "🎤"; }
+    };
+  }
+}
+
