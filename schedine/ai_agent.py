@@ -468,6 +468,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
     has_ext = False
     if not only:
         max_lat = ROLE_MAX_LATENCY.get(role, 60)
+        max_prompt = db.get_meta("llm_max_prompt") or {}
         try:
             externals = model_rank.external_models(db)
         except Exception as e:
@@ -475,7 +476,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
             print(f"[{label}] modelli esterni non disponibili: {type(e).__name__}: {e}")
         for j, e in enumerate(externals):
             tag = f"{e['provider']}:{e['model']}"
-            if blocked.get(tag, 0) > time.time():
+            if blocked.get(tag, 0) > time.time() or len(prompt) > int(max_prompt.get(tag) or 10**9):
                 continue
             # troppo lento per questo compito: resta in fondo alla coda, come ultima riserva
             slow = lat.get(tag, 0) > max_lat
@@ -668,14 +669,23 @@ def _try_external(ent, prompt, role, label, left, errors, pause, db):
                 pause(tag, _until_quota_reset() if daily else 180, "quota del giorno" if daily else "troppe richieste al minuto")
             elif e.code >= 500:
                 pause(tag, 600, "sovraccarico")
+            elif e.code == 413:
+                # testo troppo lungo per il limite gratuito (Groq): niente pausa, si salta solo per i testi lunghi
+                try:
+                    cap = db.get_meta("llm_max_prompt") or {}
+                    cap[tag] = min(int(cap.get(tag) or 10**9), int(len(prompt) * 0.8))
+                    db.set_meta("llm_max_prompt", cap)
+                except Exception:
+                    pass
             else:
                 pause(tag, 6 * 3600, "non disponibile")
             return None
         except Exception as e:
             errors.append(f"{tag}: {type(e).__name__}: {str(e)[:140]}")
             if "timed out" in str(e).lower() or isinstance(e, TimeoutError):
+                # il tempo misurato lo sposta in fondo alla coda dei compiti che hanno fretta; pausa breve
                 _note_latency(db, tag, timeout)
-                pause(tag, 3 * 3600, "troppo lento")
+                pause(tag, 1800, "troppo lento")
             return None
     return None
 

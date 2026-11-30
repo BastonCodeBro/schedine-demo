@@ -32,7 +32,7 @@ STATIC = {
     "Mistral Small 4 Reasoning": 4,
 }
 # Gemini non presenti in classifica: tra Flash-Lite (12) e i modelli aperti migliori, dal piu' recente
-ESTIMATES = {"gemini-3.8-flash": 28, "gemini-3.6-flash": 24, "gemini-3.5-flash": 20, "gemini-3-flash": 18}
+ESTIMATES = {"gemini-3.8-flash": 28, "gemini-3.7-flash": 26, "gemini-3.6-flash": 24, "gemini-3.5-flash": 20, "gemini-3-flash": 18}
 
 # varianti che Artificial Analysis aggiunge al nome (sforzo di ragionamento, anteprima...) e che l'id API non ha
 _VARIANT = {"max", "high", "xhigh", "low", "medium", "minimal", "reasoning", "non", "nonreasoning", "thinking",
