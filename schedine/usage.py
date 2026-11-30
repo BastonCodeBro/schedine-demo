@@ -248,13 +248,13 @@ def report_cooldown(model, until_ts, reason):
 
 # ------------------------------------------------------------------ chiavi per la chat
 def share_llm_keys():
-    """Copia le chiavi gratuite di OpenRouter e NVIDIA (segreti di GitHub) nel database privato di Supabase,
+    """Copia le chiavi gratuite di OpenRouter, NVIDIA e Groq (segreti di GitHub) nel database privato di Supabase,
     cosi' la chat dell'app puo' usarle. La chiave non viene mai stampata; il database la aggiorna solo se cambia."""
     secret = _cloud_secret()
     if not secret:
         return False
     sent = False
-    for prov, env in (("openrouter", "OPENROUTER_API_KEY"), ("nvidia", "NVIDIA_API_KEY")):
+    for prov, env in (("openrouter", "OPENROUTER_API_KEY"), ("nvidia", "NVIDIA_API_KEY"), ("groq", "GROQ_API_KEY")):
         key = (os.environ.get(env) or "").strip().strip('"').strip("'")
         if not key:
             continue

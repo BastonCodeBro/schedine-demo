@@ -236,25 +236,22 @@ async function askInteractions(
 }
 
 async function askGemini(apiKey: string, prompt: string): Promise<{ text: string; model: string } | null> {
-  // dal piu' capace in giu': Hydrogen finche' ha quota, poi gli altri
+  // riserva della chat: i Gemini Flash veloci (Hydrogen resta alle schedine di Sofia; i Gemma sono lenti)
   const models = [
-    "gemini-4-hydrogen",
     "gemini-3.8-flash",
     "gemini-3.6-flash",
     "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
-    "gemma-4-31b-it",
-    "gemma-4-26b-a4b-it",
   ];
   const cool = await loadCooldowns();
   const started = Date.now();
-  const BUDGET = 32_000; // la risposta deve arrivare in tempo utile per chi scrive
+  const BUDGET = 16_000; // la risposta deve arrivare in tempo utile per chi scrive
   for (const model of models) {
     if ((cool.get(model) || 0) > Date.now()) continue; // in pausa: lo si salta senza chiamarlo
     const left = BUDGET - (Date.now() - started);
     if (left < 4_000) break;
     // i modelli che "pensano" hanno bisogno di qualche secondo in piu'; i piccoli rispondono in fretta
-    const timeoutMs = Math.min(left, /hydrogen|3\.8|3\.6|31b/.test(model) ? 16_000 : 10_000);
+    const timeoutMs = Math.min(left, /3\.8|3\.6/.test(model) ? 8_000 : 6_000);
     if (model.startsWith("gemini-4-")) {
       const inter = await askInteractions(apiKey, model, prompt, timeoutMs);
       if (inter.text) return { text: inter.text, model };
@@ -667,7 +664,7 @@ function localFallbackReply(message: string, ctx: CtxData, cart: any[], w: Wish)
 }
 
 // --- OpenRouter: il miglior modello gratuito del momento, solo per la chat --------------------------
-const OR_PREFERRED = ["nemotron-3-ultra", "deepseek-v4", "deepseek-r2", "deepseek-r1", "deepseek-v3", "kimi-k2", "qwen3.5", "qwen3-235b",
+const OR_PREFERRED = ["ernie-5.5", "nemotron-3.5-super", "deepseek-v4", "deepseek-r2", "deepseek-r1", "deepseek-v3", "kimi-k2", "qwen3.5", "qwen3-235b",
   "gpt-oss-120b", "ernie-5.5", "glm-5", "glm-4", "llama-4-maverick", "nemotron-3.5-super", "gemma-4-31b", "mistral-medium",
   "llama-3.3-70b", "gemma-4-26b"];
 const OR_SKIP = ["coder", "particle", "flint", "lfm", "nano", "lightning", "tiny", "mini", "1.7b", "3b", "guard", "vl:free-only"];
@@ -737,7 +734,7 @@ async function askOpenRouter(messages: ChatMsg[], budgetMs: number): Promise<{ t
     try {
       const r = await fetch("https://openrouter.ai/api/v1/chat/completions", {
         method: "POST",
-        signal: AbortSignal.timeout(Math.min(left, i === 0 ? 32_000 : 18_000)),
+        signal: AbortSignal.timeout(Math.min(left, 10_000)),
         headers: {
           "Content-Type": "application/json",
           "Authorization": `Bearer ${key}`,
@@ -772,6 +769,109 @@ async function askOpenRouter(messages: ChatMsg[], budgetMs: number): Promise<{ t
     }
   }
   return null;
+}
+
+// --- Chat veloce: il modello piu' intelligente tra quelli che rispondono in pochi secondi -----------------------
+// Misurati il 30/11/2026 con una domanda grande come quella vera (~2300 token, scripts/check_chat_speed.py):
+// ERNIE 5.5 Flash su OpenRouter (intelligenza 31, 5 s) e Qwen 3.8 27B su Groq (20, 1,3 s). Partono insieme:
+// se ERNIE risponde entro FAST_SMART_MS vince lui, altrimenti la risposta di Qwen e' gia' pronta.
+// I modelli NVIDIA (30-40 s) e Nemotron 3 Ultra (30 s) sono troppo lenti per una chat.
+const FAST_SMART_RE = /ernie-5\.5-flash/;
+const FAST_SMART_DEFAULT = "baidu/ernie-5.5-flash-preview:free";
+const FAST_QUICK = "qwen/qwen3.8-27b";
+const FAST_SMART_MS = 9_000;
+const FAST_QUICK_MS = 8_000;
+
+let gqKeyCache: { at: number; key: string } | null = null;
+async function groqKey(): Promise<string> {
+  const env = (Deno.env.get("GROQ_API_KEY") || "").trim().replace(/^["']|["']$/g, "");
+  if (env) return env;
+  if (gqKeyCache && Date.now() - gqKeyCache.at < 10 * 60_000) return gqKeyCache.key;
+  let key = "";
+  try {
+    const { data } = await coolClient().rpc("get_llm_key", { p_provider: "groq" });
+    key = typeof data === "string" ? data.trim() : "";
+  } catch (_e) { /* niente chiave Groq */ }
+  gqKeyCache = { at: Date.now(), key };
+  return key;
+}
+
+let orFreeCache: { at: number; ids: string[] } | null = null;
+async function fastSmartModel(): Promise<string> {
+  if (!orFreeCache || Date.now() - orFreeCache.at > 6 * 3600_000) {
+    let ids: string[] = [];
+    try {
+      const r = await fetch("https://openrouter.ai/api/v1/models", { signal: AbortSignal.timeout(4000) });
+      if (r.ok) ids = (((await r.json())?.data || []) as any[]).map((m) => String(m?.id || "")).filter((id) => id.endsWith(":free"));
+    } catch (_e) { /* si usa il nome noto */ }
+    orFreeCache = { at: Date.now(), ids };
+  }
+  return orFreeCache.ids.find((id) => FAST_SMART_RE.test(id.toLowerCase())) || FAST_SMART_DEFAULT;
+}
+
+function compatText(d: any): string {
+  const txt = d?.choices?.[0]?.message?.content;
+  return typeof txt === "string" ? txt.trim() : Array.isArray(txt) ? txt.map((p: any) => p?.text || "").join("").trim() : "";
+}
+
+/** Una chiamata a un'API compatibile OpenAI, con pausa condivisa se il modello fallisce. */
+async function askCompat(
+  provider: "openrouter" | "groq", key: string, model: string, messages: ChatMsg[], timeoutMs: number,
+): Promise<{ text: string; model: string } | null> {
+  const tag = (provider === "openrouter" ? `or:${model}` : `groq:${model}`).slice(0, 80);
+  const url = provider === "openrouter" ? "https://openrouter.ai/api/v1/chat/completions" : "https://api.groq.com/openai/v1/chat/completions";
+  const headers: Record<string, string> = { "Content-Type": "application/json", Authorization: `Bearer ${key}` };
+  const body: Record<string, unknown> = { model, messages, max_tokens: 1500, temperature: 0.3 };
+  if (provider === "openrouter") {
+    headers["HTTP-Referer"] = "https://bastoncodebro.github.io/schedine-demo/";
+    headers["X-Title"] = "CombiBet";
+    body.reasoning = { effort: "low", exclude: true };
+  } else {
+    body.reasoning_format = "hidden"; // Qwen su Groq: solo la risposta, senza il ragionamento nel testo
+  }
+  const started = Date.now();
+  try {
+    let r = await fetch(url, { method: "POST", signal: AbortSignal.timeout(timeoutMs), headers, body: JSON.stringify(body) });
+    if (!r.ok && r.status === 400 && provider === "groq") {
+      delete body.reasoning_format; // modello senza questa opzione: si riprova una volta senza
+      r = await fetch(url, {
+        method: "POST", signal: AbortSignal.timeout(Math.max(2000, timeoutMs - (Date.now() - started))), headers, body: JSON.stringify(body),
+      });
+    }
+    if (!r.ok) {
+      const errTxt = (await r.text()).slice(0, 400);
+      console.error(`chat ${provider} error:`, model, r.status, errTxt.slice(0, 220));
+      if (r.status === 429 && /per-day|per day|daily|free-models-per-day|tokens per day/i.test(errTxt)) {
+        pauseModel(tag, msToUtcMidnight(), "quota gratuita del giorno");
+      } else if (r.status === 429) pauseModel(tag, 2 * 60_000, "troppe richieste al minuto");
+      else if (r.status >= 500) pauseModel(tag, 10 * 60_000, "sovraccarico");
+      else if (r.status === 404) pauseModel(tag, 6 * 3600_000, "non disponibile");
+      else if (r.status === 401 || r.status === 402) {
+        if (provider === "openrouter") orKeyCache = null;
+        else gqKeyCache = null;
+      }
+      return null;
+    }
+    const text = compatText(await r.json());
+    return text ? { text, model: `${provider}:${model}` } : null;
+  } catch (e) {
+    console.error(`chat ${provider} exception:`, model, String(e).slice(0, 200));
+    if (/timeout|timed out|abort/i.test(String(e))) pauseModel(tag, 5 * 60_000, "troppo lento");
+    return null;
+  }
+}
+
+/** ERNIE e Qwen in parallelo: il piu' intelligente se arriva in tempo con una risposta valida, se no il piu' veloce. */
+async function askFast(messages: ChatMsg[]): Promise<{ text: string; model: string } | null> {
+  const [orKey, gqKey, cool, smartModel] = await Promise.all([openRouterKey(), groqKey(), loadCooldowns(), fastSmartModel()]);
+  const free = (tag: string) => (cool.get(tag.slice(0, 80)) || 0) <= Date.now();
+  const smart = orKey && free("openrouter") && free(`or:${smartModel}`)
+    ? askCompat("openrouter", orKey, smartModel, messages, FAST_SMART_MS) : Promise.resolve(null);
+  const quick = gqKey && free(`groq:${FAST_QUICK}`)
+    ? askCompat("groq", gqKey, FAST_QUICK, messages, FAST_QUICK_MS) : Promise.resolve(null);
+  const best = await smart;
+  if (best && parseChatJson(best.text).ok) return best;
+  return (await quick) || best;
 }
 
 // --- NVIDIA (build.nvidia.com): modelli gratuiti piu' intelligenti, scelti per la chat anche per velocita' -----
@@ -1014,13 +1114,13 @@ Messaggio dell'utente: ${message}`;
     }
     messages.push({ role: "user", content: contextMsg });
 
-    // prima i modelli gratuiti piu' intelligenti di NVIDIA, poi OpenRouter, poi Gemini
-    let ai = await askNvidia(messages, 34_000);
-    if (!ai) ai = await askOpenRouter(messages, 30_000);
+    // risposta in pochi secondi: ERNIE 5.5 Flash e Qwen 3.8 in parallelo, poi i Gemini Flash, poi gli altri gratuiti
+    let ai = await askFast(messages);
     if (!ai && gemKey) {
       const flat = `${system}\n\nCONVERSAZIONE PRECEDENTE:\n${history.map((m) => `${m.role === "user" ? "Utente" : "Assistente"}: ${m.text}`).join("\n") || "(nessuna)"}\n\n${contextMsg}`;
       ai = await askGemini(gemKey, flat);
     }
+    if (!ai) ai = await askOpenRouter(messages, 15_000);
     if (!ai) {
       return json(req, { ...localFallbackReply(message, ctx, cart, wish), model: "dossier-local" });
     }
