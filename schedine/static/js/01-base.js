@@ -758,6 +758,47 @@ function systemBreakdown(s) {
     lostLegs: st.filter(x => x.s === "lost").length,
   };
 }
+/** Tipo di schedina in parole semplici: il nome e cosa serve per vincere. */
+function slipKindInfo(s) {
+  const n = (s?.legs || []).length, sys = s?.system;
+  if (sys && Array.isArray(sys.ks) && sys.ks.length) {
+    const sh = String(sys.short || sys.name || sys.code || "").trim();
+    const label = /^sistema/i.test(sh) ? sh : `Sistema ${sh}`;
+    const bank = Number(sys.bankers || 0), err = (n - bank) - Math.min(...sys.ks.map(Number));
+    let hint = err > 0 ? `si vince anche con ${err === 1 ? "1 partita sbagliata" : err + " partite sbagliate"}` : "più combinazioni giocate insieme";
+    if (bank) hint = `${bank === 1 ? "1 fissa da prendere" : bank + " fisse da prendere"}, poi ${hint}${err > 0 ? " tra le altre" : ""}`;
+    return { sys: true, label, hint };
+  }
+  if (n <= 1) return { sys: false, label: "Singola", hint: "una sola partita" };
+  return { sys: false, label: `Multipla da ${n}`, hint: "devono entrare tutte" };
+}
+function slipKindChip(s) {
+  if ((s?.legs || []).length < 2) return "";
+  const k = slipKindInfo(s);
+  return `<div class="kind-chip ${k.sys ? "sys" : "multi"}"><b>${k.sys ? "🧮" : "🔗"} ${esc(k.label)}</b><span>${esc(k.hint)}</span></div>`;
+}
+/** true se la schedina non puo' piu' vincere niente (persa, o sistema senza colonne vive). */
+function slipDead(s) {
+  if (!s) return false;
+  if (safeStatus(s.status) === "lost") return true;
+  if (safeStatus(s.status) !== "pending") return false;
+  const b = systemBreakdown(s);
+  if (b) return b.alive === 0;
+  return (s.legs || []).some(l => liveLegStatus(l) === "lost");
+}
+/** Fisse di un sistema: le prime `bankers` selezioni in ordine di inserimento. */
+function bankerIds(s) {
+  const k = Number(s?.system?.bankers || 0);
+  return new Set(k ? (s.legs || []).slice().sort((a, b) => (a.id || 0) - (b.id || 0)).slice(0, k).map(l => l.id) : []);
+}
+// partite delle schedine: toccandone una si apre la sua scheda (anche se non e' piu' nel palinsesto)
+const LEG_META = new Map();
+function legOpenAttrs(l) {
+  const ev = String(l?.event_id || "");
+  if (!ev) return "";
+  LEG_META.set(ev, { home: l.home, away: l.away, league: l.league, kickoff: l.kickoff, homeLogo: l.home_logo, awayLogo: l.away_logo });
+  return ` data-leg-ev="${esc(ev)}" data-espn="${esc(l.espn_id || "")}" role="button" tabindex="0" aria-label="Apri ${esc(l.home)} – ${esc(l.away)}"`;
+}
 function systemBoxHTML(s) {
   const b = systemBreakdown(s);
   if (!b) return "";

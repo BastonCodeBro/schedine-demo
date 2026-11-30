@@ -402,6 +402,47 @@ def _legs(db, slip_id):
                    WHERE l.slip_id=? ORDER BY l.id""", (slip_id,))
 
 
+def _slip_alive(db, slip_id):
+    """True se la schedina puo' ancora vincere qualcosa: multipla senza partite perse, o sistema con almeno
+    una colonna senza partite perse. Serve a non pubblicare "presa!" su una schedina gia' persa."""
+    legs = db.q("SELECT id, status FROM legs WHERE slip_id=? ORDER BY id", (slip_id,))
+    lost = {i for i, l in enumerate(legs) if l["status"] == "lost"}
+    if not lost:
+        return True
+    row = db.q("SELECT system_json FROM slips WHERE id=?", (slip_id,))
+    try:
+        spec = json.loads(row[0]["system_json"]) if row and row[0].get("system_json") else None
+    except Exception:
+        spec = None
+    if not spec or not spec.get("ks"):
+        return False
+    from .systems import iter_columns
+    try:
+        cols = iter_columns(len(legs), [int(k) for k in spec["ks"]], int(spec.get("bankers") or 0))
+    except Exception:
+        return True
+    return any(not (set(c) & lost) for c in cols)
+
+
+def _slip_kind(db, slip_id):
+    """Il tipo di schedina detto al modello che scrive il post, cosi' non chiama "multipla" un sistema."""
+    row = db.q("SELECT system_json, (SELECT COUNT(*) FROM legs WHERE slip_id=?) AS n FROM slips WHERE id=?",
+               (slip_id, slip_id))
+    n = int(row[0]["n"] or 0) if row else 0
+    try:
+        spec = json.loads(row[0]["system_json"]) if row and row[0].get("system_json") else None
+    except Exception:
+        spec = None
+    if spec and spec.get("ks"):
+        name = str(spec.get("short") or spec.get("name") or spec.get("code") or "").strip()
+        name = name if name.lower().startswith("sistema") else f"Sistema {name}"
+        return (f"un SISTEMA ({name}, {n} partite: una partita sbagliata non la fa perdere tutta). "
+                f"Chiamala sistema, MAI multipla")
+    if n <= 1:
+        return "una SINGOLA"
+    return f"una MULTIPLA da {n} partite (devono entrare tutte)"
+
+
 def _slip_line(legs, limit=5):
     bits = [f"{l['home']}-{l['away']}: {pick_text(l['market'], l['selection'])} ({l['odds']:.2f})" for l in legs[:limit]]
     if len(legs) > limit:
@@ -983,7 +1024,8 @@ def update(db, cfg=None, budget_s=90, rng=None):
             esito = {"won": f"VINTA (incassati {s['payout']:.2f} con {s['stake']:.2f})", "lost": "PERSA",
                      "void": "RIMBORSATA"}[s["status"]]
             add("update", s["bot_id"], f"{s['bot_id']}:{s['id']}",
-                f"POST di {NAMES[s['bot_id']]}: la sua schedina (quota {s['total_odds']:.2f}) e' {esito}. Giocate: {_slip_line(legs)}",
+                f"POST di {NAMES[s['bot_id']]}: la sua schedina, {_slip_kind(db, s['id'])}, (quota {s['total_odds']:.2f}) e' {esito}. "
+                f"Giocate: {_slip_line(legs)}",
                 ref={"slip_id": s["id"], "status": s["status"], "what": "slip"})
             n_upd += 1
             upd_bots.add(s["bot_id"])
@@ -1000,6 +1042,8 @@ def update(db, cfg=None, budget_s=90, rng=None):
                 continue  # gia' raccontata a partita in corso
             if l["slip_status"] != "pending" or n_upd >= MAX_UPDATES or l["bot_id"] in upd_bots:
                 continue
+            if l["status"] == "won" and not _slip_alive(db, l["slip_id"]):
+                continue  # "presa" su una schedina che non puo' piu' vincere: niente post
             p = (0.5 if l["odds"] >= 2.2 else 0.3) if l["status"] == "won" else 0.25
             if rng.random() > p:
                 continue
@@ -1013,7 +1057,8 @@ def update(db, cfg=None, budget_s=90, rng=None):
             esito = "PRESA" if l["status"] == "won" else "SBAGLIATA"
             add("update", l["bot_id"], f"{l['bot_id']}:{l['slip_id']}",
                 f"POST di {NAMES[l['bot_id']]}: ha {esito} {l['home']}-{l['away']}{score} giocando "
-                f"{pick_text(l['market'], l['selection'])} a {l['odds']:.2f}; la sua schedina e' ancora in corso.",
+                f"{pick_text(l['market'], l['selection'])} a {l['odds']:.2f}; la sua schedina, {_slip_kind(db, l['slip_id'])}, "
+                f"e' ancora in corso.",
                 ref={"slip_id": l["slip_id"], "leg_id": l["id"], "status": l["status"], "what": "leg",
                      "match": f"{l['home']} – {l['away']}", "pick": pick_text(l["market"], l["selection"])})
             n_upd += 1
@@ -1046,6 +1091,8 @@ def update(db, cfg=None, budget_s=90, rng=None):
                 _mark(db, key)
                 if n_live >= MAX_LIVE or l["bot_id"] in upd_bots:
                     continue
+                if v == "won" and not _slip_alive(db, l["slip_id"]):
+                    continue
                 p = (0.85 if l["odds"] >= 1.8 else 0.7) if v == "won" else 0.35
                 if rng.random() > p:
                     continue
@@ -1055,7 +1102,8 @@ def update(db, cfg=None, budget_s=90, rng=None):
                          else "GIA' SFUMATA (non puo' piu' entrare)")
                 add("update", l["bot_id"], f"{l['bot_id']}:{l['slip_id']}",
                     f"POST di {NAMES[l['bot_id']]} a partita IN CORSO: {l['home']}-{l['away']} sta {score} {sc['min']}, "
-                    f"la sua giocata {pick} a {l['odds']:.2f} e' {esito}. Scrivilo come un messaggio a caldo dalla "
+                    f"la sua giocata {pick} a {l['odds']:.2f} e' {esito}. La sua schedina e' {_slip_kind(db, l['slip_id'])}. "
+                    f"Scrivilo come un messaggio a caldo dalla "
                     f"partita, cita punteggio e minuto.",
                     ref={"slip_id": l["slip_id"], "leg_id": l["id"], "status": v, "what": "live", "live": True,
                          "match": f"{l['home']} – {l['away']}", "pick": pick, "score": score, "minute": sc["min"]})

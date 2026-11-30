@@ -117,7 +117,7 @@ function profileTimeline(d, isBot, evm) {
   if (isBot) {
     for (const it of SOCIAL || []) {
       if (it.bot_id !== id) continue;
-      if (it.kind === "update") out.push({ t: ts0(it.created_at), html: () => updateHTML(it) });
+      if (it.kind === "update" && !updateHidden(it)) out.push({ t: ts0(it.created_at), html: () => updateHTML(it) });
       else if (it.kind === "status") out.push({ t: ts0(it.created_at), html: () => statusHTML(it) });
       else if (it.kind === "share") out.push({ t: ts0(it.created_at), html: () => shareHTML({ id, name: it.bot_name || b.name, text: it.text, key: it.post_key, t: it.created_at }) || sharedGoneHTML(id, b.name, it.text, it.created_at) });
     }

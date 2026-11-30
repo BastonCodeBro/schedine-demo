@@ -300,6 +300,16 @@ span.cmt-rxs { display: none; }
 .upd-slip summary { cursor: pointer; color: var(--ink2); font-weight: 700; padding: 4px 0; }
 .mini-pick { display: inline-block; font-size: 12.5px; font-weight: 800; border: 1.5px solid currentColor; border-radius: 7px; padding: 1px 7px; color: var(--ink); line-height: 1.3; }
 .mini-legs { display: grid; gap: 4px; margin-top: 6px; }
+[data-leg-ev] { cursor: pointer; border-radius: 8px; transition: background .15s; }
+[data-leg-ev]:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); }
+[data-leg-ev]:focus-visible { outline: 2px solid var(--accent, #6366f1); outline-offset: 1px; }
+.kind-chip { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin-top: 10px; padding: 7px 11px; border-radius: 10px;
+  font-size: 13px; color: var(--ink2); background: var(--bg); border: 1px solid var(--line); }
+.kind-chip b { color: var(--ink); font-size: 13.5px; }
+.kind-chip.sys { background: color-mix(in srgb, #6366f1 9%, var(--card)); border-color: color-mix(in srgb, #6366f1 28%, var(--line)); }
+.fissa { display: inline-block; font-size: 10.5px; font-weight: 800; letter-spacing: .02em; padding: 1px 6px; margin-right: 5px; border-radius: 6px;
+  color: #4338ca; background: color-mix(in srgb, #6366f1 15%, transparent); vertical-align: 1px; }
+:root[data-theme="dark"] .fissa { color: #c7d2fe; }
 .mini-leg { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto auto; gap: 8px; align-items: center; font-size: 13.5px; }
 .ml-m { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .ml-o { font-weight: 800; font-variant-numeric: tabular-nums; min-width: 36px; text-align: right; }

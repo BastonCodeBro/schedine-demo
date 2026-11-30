@@ -309,8 +309,9 @@ function socialBlock(key) {
 }
 function miniSlipHTML(o, limit = 6) {
   const legs = o.legs || [], show = legs.slice(0, limit);
-  return `<div class="mini-legs">${show.map(l => `<div class="mini-leg"><span class="dot ${safeStatus(l.status)}"></span>
-      <span class="ml-m">${legCrest(l, "home", "xs")}${esc(l.home)} – ${legCrest(l, "away", "xs")}${esc(l.away)}</span><b class="mini-pick" title="${esc(pickLong(l))}">${esc(pickText(l))}</b><span class="ml-o">${odd(l.odds)}</span></div>`).join("")}
+  const banks = bankerIds(o);
+  return `<div class="mini-legs">${show.map(l => `<div class="mini-leg"${legOpenAttrs(l)}><span class="dot ${safeStatus(l.status)}"></span>
+      <span class="ml-m">${banks.has(l.id) ? `<span class="fissa">F</span>` : ""}${legCrest(l, "home", "xs")}${esc(l.home)} – ${legCrest(l, "away", "xs")}${esc(l.away)}</span><b class="mini-pick" title="${esc(pickLong(l))}">${esc(pickText(l))}</b><span class="ml-o">${odd(l.odds)}</span></div>`).join("")}
     ${legs.length > show.length ? `<div class="ml-more">+ altre ${legs.length - show.length} partite</div>` : ""}</div>`;
 }
 function whoHead(id, name, sub, meta) {
@@ -362,6 +363,11 @@ function statusHTML(it) {
     ${socialBlock(it.post_key)}
   </article>`;
 }
+/** "Presa" o "gia' presa" su una schedina che non puo' piu' vincere: non ha senso mostrarlo. */
+function updateHidden(it) {
+  const r = it.ref || {};
+  return (r.what === "leg" || r.what === "live") && r.status === "won" && slipDead(postByKey(it.post_key));
+}
 function updateHTML(it) {
   const r = it.ref || {}, sl = postByKey(it.post_key), c = col(it.bot_id);
   const b = S?.bots?.find(x => x.id === it.bot_id);
@@ -373,11 +379,17 @@ function updateHTML(it) {
   else if (st === "lost") banner = `❌ Schedina persa${sl ? ` · ${eur(-sl.stake)}` : ""}`;
   else banner = "↩️ Schedina rimborsata";
   const postKey = `upd:${it.id}`;
+  // sistema con una partita sbagliata ma ancora vivo: lo si dice, se no il "Presa" sembra un errore
+  const bd = sl && safeStatus(sl.status) === "pending" ? systemBreakdown(sl) : null;
+  const sysNote = bd && bd.lostLegs && bd.alive
+    ? `<div class="sysb-note">È un sistema: ${bd.lostLegs === 1 ? "la partita sbagliata non fa" : "le partite sbagliate non fanno"} perdere tutto, restano in gioco ${bd.alive === 1 ? "1 colonna" : bd.alive + " colonne"} su ${bd.n}.</div>` : "";
   return `<article class="post upd-post ${st}" style="--c:${c}">
     <div class="post-hd">${whoHead(it.bot_id, it.bot_name, esc(b?.nick || ""), `<span title="${esc(when(it.created_at))}">${esc(ago(it.created_at))}</span><span>·</span><span>${r.what === "live" ? "In diretta" : r.what === "leg" ? "Aggiornamento" : "Schedina chiusa"}</span>`)}</div>
     <div class="upd-banner">${banner}</div>
     <p class="post-text">${richText(it.text)}</p>
-    ${sl ? `<details class="upd-slip"><summary>Vedi la schedina (quota ${odd(sl.total_odds)})</summary>${miniSlipHTML(sl)}</details>` : ""}
+    ${sl && (sl.legs || []).length > 1 ? slipKindChip(sl) : ""}
+    ${sysNote}
+    ${sl ? `<details class="upd-slip"><summary>Vedi la schedina · ${esc(slipKindInfo(sl).label)} · quota ${odd(sl.total_odds)}</summary>${miniSlipHTML(sl)}</details>` : ""}
     ${socialBlock(postKey)}
   </article>`;
 }
@@ -709,7 +721,17 @@ async function shareSlipImage(s) {
 function wireDossierButtons(root) {
   root.querySelectorAll("[data-open-match]").forEach(btn => btn.onclick = e => {
     e.stopPropagation();
-    openMatchModal(btn.dataset.openMatch, btn.dataset.espn);
+    openMatchModal(btn.dataset.openMatch, btn.dataset.espn, LEG_META.get(btn.dataset.openMatch) || null);
+  });
+  // toccando una partita della schedina si apre la sua scheda (non sui pulsanti e sulle notizie dentro la riga)
+  root.querySelectorAll("[data-leg-ev]").forEach(row => {
+    const open = e => {
+      if (e.target.closest("button, a, summary, input, select, .more-news, .pleg-news")) return;
+      e.stopPropagation();
+      openMatchModal(row.dataset.legEv, row.dataset.espn, LEG_META.get(row.dataset.legEv) || null);
+    };
+    row.onclick = open;
+    row.onkeydown = e => { if ((e.key === "Enter" || e.key === " ") && e.target === row) { e.preventDefault(); open(e); } };
   });
   root.querySelectorAll("[data-wa-slip]").forEach(btn => btn.onclick = e => {
     e.stopPropagation();
@@ -747,7 +769,7 @@ function audioPostHTML(p, evMap) {
     const ev = evMap.get(pk.event_id);
     const liveOdds = ev?.odds?.[pk.market]?.[pk.selection]?.o || pk.odds;
     const dosBtn = `<button type="button" class="icon-btn" data-open-match="${esc(pk.event_id)}" title="Analisi partita">${IC_DOC}</button>`;
-    return `<div class="pleg">
+    return `<div class="pleg"${legOpenAttrs(pk)}>
       <i class="dot pending"></i>
       <div class="pleg-m">
         <div class="pleg-match">${legCrest(pk, "home")} ${esc(pk.home)} – ${legCrest(pk, "away")} ${esc(pk.away)}</div>
@@ -901,6 +923,7 @@ function feedEntries(rows, daily, evMap) {
     for (const it of SOCIAL) {
       const t = ts0(it.created_at);
       if (it.kind === "update") {
+        if (updateHidden(it)) continue;
         // Evita di duplicare nel feed un aggiornamento live/esito di una schedina gia' recente:
         // aggiorna semplicemente l'orario di attivita' della schedina originale.
         const parent = it.post_key ? slipByKey.get(it.post_key) : null;

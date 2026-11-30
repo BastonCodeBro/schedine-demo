@@ -435,6 +435,7 @@ function slipHTML(s, compact, evMap) {
   const isBot = Boolean(S?.bots?.some(b => b.id === s.bot_id));
   const story = slipStory(s, isBot);
   let anyLive = false;
+  const banks = bankerIds(s);
   const legs = s.legs.map(l => {
     const lv = LIVE_BY_ID[l.event_id];
     const hasLive = !l.score && lv && (lv.state === "in" || lv.state === "post") && lv.h != null;
@@ -464,11 +465,11 @@ function slipHTML(s, compact, evMap) {
         ${showNews ? `<p class="news-sint">${esc(news)}</p>` : ""}
         ${nl.rows.length ? `<ul>${nl.rows.join("")}</ul>` : ""}
         ${nl.press.length ? `<div class="press-h">Dalla stampa</div><ul class="press">${nl.press.join("")}</ul>` : ""}</details>` : "";
-    return `<div class="pleg" data-ev="${esc(l.event_id || "")}">
+    return `<div class="pleg" data-ev="${esc(l.event_id || "")}"${legOpenAttrs(l)}>
       <span class="dot ${dotCls}" title="${esc(ST[dotCls] || "")}"></span>
       <div class="pleg-info">
         <div class="pleg-match">${legCrest(l, "home")} ${esc(l.home)} – ${legCrest(l, "away")} ${esc(l.away)} ${sc}</div>
-        <div class="pleg-meta">${esc(l.league)} · ${esc(when(l.kickoff))}${phaseBadge(l.kickoff, l.status, l.event_id)}${est}${injBadge}</div>
+        <div class="pleg-meta">${banks.has(l.id) ? `<span class="fissa" title="Fissa del sistema: deve entrare">Fissa</span>` : ""}${esc(l.league)} · ${esc(when(l.kickoff))}${phaseBadge(l.kickoff, l.status, l.event_id)}${est}${injBadge}</div>
       </div>
       <div class="pleg-bet"><b class="pleg-pick" title="${esc(pickLong(l))}">${esc(pickText(l))}</b><span class="pleg-odd">${odd(l.odds)}</span></div>
       ${dosBtn}
@@ -506,6 +507,7 @@ function slipHTML(s, compact, evMap) {
     <div class="post-hd">${head}<span class="st ${live ? "live" : stKey}">${live ? "Live" : ST[stKey]}</span></div>
     ${story ? `<p class="post-text">${richText(story)}</p>` : ""}
     ${botVoice}
+    ${slipKindChip(s)}
     ${systemBoxHTML(s)}
     <div class="post-legs">${legs}</div>
     ${isBot && s.reaction && stKey !== "pending" ? `<div class="post-reply">${avatarHTML(s.bot_id, s.bot_name, c, { cls: "xs" })}<div><b>${esc(s.bot_name)}</b> ${richText(s.reaction)}</div></div>` : ""}
