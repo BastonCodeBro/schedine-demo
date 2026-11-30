@@ -218,6 +218,14 @@ h2 small { font-size: 13px; color: var(--muted); font-weight: 500; }
 .soc-btn { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px; border: 0; border-radius: 10px;
   background: none; color: var(--ink2); font-weight: 700; font-size: 14px; cursor: pointer; }
 .soc-btn { min-width: 0; padding-left: 6px; padding-right: 6px; white-space: nowrap; overflow: hidden; }
+/* I tre pulsanti si dividono lo spazio in base al testo ("Condividi" e' piu' lungo di "Mi piace") e, se lo schermo
+   e' stretto o il testo del telefono e' ingrandito, stringono margini e spazi invece di uscire dal riquadro */
+.soc-bar { container-type: inline-size; }
+.soc-btn { flex: 1 1 auto; }
+.soc-btn > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.soc-bar { font-size: 15px; }
+@container (max-width: 23em) { .soc-btn { gap: 4px; padding-left: 2px; padding-right: 2px; font-size: 13px; } }
+@container (max-width: 19em) { .soc-btn { gap: 3px; font-size: 12px; letter-spacing: -.01em; } }
 .soc-btn:hover { background: var(--chip); }
 .soc-btn b { font-variant-numeric: tabular-nums; color: var(--muted); font-weight: 700; }
 .soc-btn.on { color: var(--won); }
@@ -264,7 +272,7 @@ span.cmt-rxs { display: none; }
 .cmt .avatar.xs { width: 32px; height: 32px; font-size: 13px; flex: none; }
 .cmt.reply .avatar.xs { width: 26px; height: 26px; font-size: 11px; }
 .cmt-b { min-width: 0; flex: 1; }
-.cmt-bubble { display: inline-block; max-width: 100%; background: var(--chip); border-radius: 16px; padding: 7px 12px; }
+.cmt-bubble { display: inline-block; max-width: calc(100% - 12px); background: var(--chip); border-radius: 16px; padding: 7px 12px; }
 .cmt-bubble .name-link { font-weight: 800; font-size: 13.5px; }
 .cmt-ia { font-size: 10px; font-weight: 800; margin-left: 6px; padding: 1px 6px; border-radius: 999px; background: var(--c, var(--ink)); color: #fff; vertical-align: 1px; }
 .cmt-txt { font-size: 14px; line-height: 1.42; color: var(--ink); overflow-wrap: anywhere; white-space: pre-wrap; }
@@ -460,8 +468,15 @@ button.avatar { cursor: pointer; }
   font-size: 14px; font-weight: 800; line-height: 1.2; text-align: center; color: var(--ink); overflow-wrap: anywhere; }
 @media (max-width: 560px) {
   .pleg { gap: 4px 8px; padding: 10px 10px; }
-  .pleg-bet { flex-direction: column; align-items: flex-end; gap: 3px; }
-  .pleg-pick { max-width: 96px; font-size: 13.5px; padding: 4px 8px; }
+  /* Su telefono la riga va su due livelli: partita e dettagli a tutta larghezza, sotto pronostico e quota */
+  .pleg:has(> .pleg-bet) { grid-template-columns: 10px minmax(0, 1fr) auto; gap: 8px 10px; }
+  .pleg:has(> .pleg-bet) > .dot { grid-row: 1; align-self: start; margin-top: 7px; }
+  .pleg:has(> .pleg-bet) > .pleg-info { grid-column: 2; grid-row: 1; }
+  .pleg:has(> .pleg-bet) > .icon-btn { grid-column: 3; grid-row: 1 / span 2; align-self: center; }
+  .pleg:has(> .pleg-bet) > .pleg-bet { grid-column: 2; grid-row: 2; justify-content: space-between; gap: 10px; }
+  .pleg:has(> .pleg-bet) > .pleg-news { grid-column: 2 / -1; }
+  .pleg-pick { max-width: 100%; font-size: 13.5px; padding: 4px 9px; }
+  .pleg-m { min-width: 0; }
   .pleg-odd { font-size: 15px; }
   .pleg .icon-btn { width: 36px; height: 36px; }
 }
@@ -620,16 +635,18 @@ ul.press li { font-style: italic; }
   .show-m { display: inline; }
   .lbr { grid-template-columns: 34px 32px minmax(0, 1fr) auto; gap: 8px; padding: 10px 6px; }
   .lbr-head { display: none; }
+  .lbr-name .badge-type { display: none; }
   .lb-hero { margin-bottom: 12px; }
   .lb-hero .lead { font-size: 13.5px; }
-  .lb-search { width: 100%; margin-left: 0; order: 9; min-height: 40px; }
+  .lb-search { flex: 1 1 0; width: auto; min-width: 0; margin-left: 0; order: 9; min-height: 40px; }
   .lb-controls { gap: 8px; }
   .lb-controls .tabs { flex: 1 1 100%; flex-wrap: nowrap; }
   .lb-controls .tabs button { flex: 1; min-height: 34px; padding: 0 8px; font-size: 12.5px; white-space: nowrap; }
-  #lbPeriodTabs { flex: 1 1 0; min-width: 0; }
-  .lb-sort { flex: none; }
+  #lbPeriodTabs { flex: 1 1 100%; min-width: 0; }
+  .lb-controls .tabs button { min-width: 0; padding: 0 6px; }
+  .lb-sort { flex: none; order: 8; }
   .lb-sort > span { display: none; }
-  .lb-sort select { min-height: 40px; padding: 0 8px; }
+  .lb-sort select { min-height: 40px; padding: 0 8px; max-width: 132px; }
   .podium { gap: 8px; }
   .pod { padding: 14px 6px 12px; }
   .pod-1 { padding-top: 18px; }
@@ -637,7 +654,8 @@ ul.press li { font-style: italic; }
   .pod .pod-av { width: 44px; height: 44px; font-size: 18px; }
   .pod-1 .pod-av { width: 54px; height: 54px; font-size: 21px; }
   .pod-name { font-size: 13px; }
-  .pod-val { font-size: 15px; } .pod-1 .pod-val { font-size: 17px; }
+  .pod-val { font-size: 14px; white-space: nowrap; letter-spacing: -.02em; } .pod-1 .pod-val { font-size: 15.5px; }
+  .pod { padding-left: 4px; padding-right: 4px; }
   .pod-g { font-size: 11px; }
   .pod-badges, .pod-tags { display: none; }
   .lb-me-card { gap: 10px; padding: 12px; }
@@ -870,6 +888,9 @@ ul.press li { font-style: italic; }
 .mc-name { font-weight: 800; font-size: 15px; line-height: 1.2; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mc-rk { flex: none; font-size: 11px; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; }
 .mc-form { margin-left: auto; flex: none; }
+.mc-teams { container-type: inline-size; }
+/* Spazio poco: prima il nome della squadra, poi la forma (V/N/P) */
+@container (max-width: 15em) { .mc-form { display: none; } }
 .mc-dos { flex: none; align-self: stretch; display: grid; place-items: center; align-content: center; gap: 2px; width: 58px; border: 1px solid var(--line); border-radius: var(--r-sm);
   background: var(--bg); color: var(--ink2); font: inherit; font-size: 10.5px; font-weight: 700; cursor: pointer; }
 .mc-dos:hover { border-color: var(--ink2); color: var(--ink); }
@@ -883,7 +904,8 @@ ul.press li { font-style: italic; }
 .more-btn:hover { border-color: var(--ink2); color: var(--ink); }
 .more-btn.on { border-style: solid; background: var(--chip); color: var(--ink); font-size: 11.5px; }
 .qbtn.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
-.qbtn span { font-size: 11px; font-weight: 700; opacity: .75; }
+.qbtn span { font-size: 11px; font-weight: 700; opacity: .75; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 400px) { .qbtn { padding: 6px 3px; } .qbtn span { font-size: 10.5px; } }
 .qbtn b { font-size: 15px; font-weight: 800; font-variant-numeric: tabular-nums; margin-top: 1px; }
 .more-mkts { border-top: 1px dashed var(--line); padding-top: 10px; display: grid; gap: 10px; }
 .mkt-grp .mkt-lbl { font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 5px; }
@@ -965,7 +987,9 @@ ul.press li { font-style: italic; }
 .fp-open { color: var(--accent, #4f46e5); font-weight: 700; white-space: nowrap; }
 .pleg.hl-leg { background: var(--pend-bg); box-shadow: inset 3px 0 0 var(--pend); }
 .modal { width: min(440px, 100%); background: var(--card); border: 1px solid var(--line); border-radius: var(--r-xl); box-shadow: var(--shadow-lg);
-         padding: 22px; position: relative; display: grid; gap: 14px; max-height: 92vh; overflow-y: auto; }
+         padding: 22px; position: relative; display: grid; gap: 14px; max-height: 92vh; overflow-y: auto;
+         grid-template-columns: minmax(0, 1fr); overflow-x: hidden; }
+.modal > * { min-width: 0; }
 .modal h3 { margin: 0; font-size: 20px; letter-spacing: -.02em; padding-right: 48px; }
 .modal [hidden] { display: none !important; }
 .field { display: grid; gap: 5px; }
@@ -1013,7 +1037,9 @@ ul.press li { font-style: italic; }
 .user-pill b { color: var(--won); font-variant-numeric: tabular-nums; }
 .app-btn { display: inline-flex; align-items: center; gap: 6px; }
 .app-modal { width: min(560px, 100%); }
-.app-cards { display: grid; gap: 12px; }
+.app-cards { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+/* Griglie a una colonna: la colonna non si allarga oltre lo spazio disponibile */
+#authForm { grid-template-columns: minmax(0, 1fr); }
 .app-card { background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-md); padding: 14px; display: grid; gap: 8px; }
 .app-card h4 { margin: 0; font-size: 15px; font-weight: 800; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .app-card p { margin: 0; font-size: 13.5px; color: var(--ink2); line-height: 1.45; }
@@ -1065,19 +1091,26 @@ footer a, footer .link-btn { color: var(--ink2); font-weight: 600; }
   .brand { font-size: 19px; }
   .post { padding: 14px; border-radius: 18px; }
   .live-main { margin: 0 -16px; border-radius: 0; border-left: 0; border-right: 0; padding: 10px 16px 6px; }
-  main.wrap > #view-live { margin-top: -16px; }
+  main.wrap > #view-live { margin-top: -28px; }
+  #view-live .live-main { border-top: 0; }
   .lv-top { gap: 8px; }
   .lv-tabs { width: 100%; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
-  .lv-tabs button { padding: 0 4px; font-size: 11.5px; justify-content: center; letter-spacing: .02em; }
+  .lv-tabs { display: flex; flex-wrap: nowrap; gap: 4px; }
+  .lv-tabs button { flex: 1 1 auto; min-width: 0; padding: 0 5px; font-size: 11px; justify-content: center; letter-spacing: 0;
+                    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .lv-date { width: 100%; justify-content: space-between; }
   .lv-day { flex: 1; justify-content: center; }
   .lv-arrow { width: 48px; }
-  .lv-tools { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .lv-tools { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lv-tools .lv-sort { grid-column: 1 / -1; order: 1; display: flex; min-width: 0; }
+  #liveFavBtn { order: 2; } #liveNotifyBtn { order: 3; } #liveBetsBtn { order: 4; grid-column: 1 / -1; }
+  .lv-sort button { flex: 1 1 auto; min-width: 0; padding: 6px 8px; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; text-align: center; }
   .lv-tools .inp { grid-column: 1 / -1; }
   .lv-tools .seg { justify-content: center; padding: 0 6px; font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .m-row { grid-template-columns: 30px 46px minmax(0, 1fr) 22px 46px; gap: 4px 6px; padding: 4px 12px 4px 4px; }
   .m-team { font-size: 13.5px; gap: 6px; }
   .m-time { font-size: 12px; }
+  .m-time.ht { font-size: 10px; letter-spacing: -.02em; }
   .lv-faces .lv-face:nth-child(n+3) { display: none; }
   .lv-doc { display: none; }
   .lg-head { padding: 0 12px; gap: 8px; }
