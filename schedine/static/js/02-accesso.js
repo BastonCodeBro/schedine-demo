@@ -397,6 +397,7 @@ function openAuthModal(mode = "login", { edit = false } = {}) {
   if ($("fPassLabel")) $("fPassLabel").textContent = signup ? "Password (min 8 caratteri)" : "Password";
   $("googleBtnTxt").textContent = signup ? "Registrati con Google" : "Continua con Google";
   if ($("fbBtnTxt")) $("fbBtnTxt").textContent = signup ? "Registrati con Facebook" : "Continua con Facebook";
+  checkOAuthProviders();
   $("authSubmit").textContent = authEdit ? "Salva profilo" : profile ? "Salva e inizia a giocare" : signup ? "Crea account e inizia con 1.000 €" : "Accedi";
   $("fColors").innerHTML = AV_COLORS.map(c => `<button type="button" class="sw ${authColor === c ? "on" : ""}" style="--c:${c}" data-c="${c}" aria-label="Colore ${c}"></button>`).join("");
   $("fColors").querySelectorAll(".sw").forEach(b => b.onclick = () => {
@@ -503,6 +504,16 @@ const b64url = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").
 const sessionFrom = d => ({ access_token: d.access_token, refresh_token: d.refresh_token,
                             expires_at: Math.floor(Date.now() / 1000) + (d.expires_in || 3600), user: d.user });
 const OAUTH_NAMES = { google: "Google", facebook: "Facebook" };
+// il pulsante Facebook compare solo quando l'accesso con Facebook e' attivo su Supabase
+let oauthProvidersAt = 0;
+async function checkOAuthProviders() {
+  if (Date.now() - oauthProvidersAt < 10 * 60 * 1000) return;
+  oauthProvidersAt = Date.now();
+  try {
+    const st = await fetch(`${SB_URL}/auth/v1/settings`, { headers: sbHeaders(), cache: "no-store" }).then(r => r.json());
+    if ($("fbBtn")) $("fbBtn").hidden = !st?.external?.facebook;
+  } catch (e) { oauthProvidersAt = 0; }
+}
 const OAUTH_PROV_KEY = "schedine_oauth_provider";
 async function startGoogleLogin() { return startOAuthLogin("google"); }
 async function startOAuthLogin(provider = "google") {
