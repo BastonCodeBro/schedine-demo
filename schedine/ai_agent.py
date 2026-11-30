@@ -450,6 +450,35 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
     if only:
         models = [m for m in models if m in only]
 
+    # Coda unica dal piu' intelligente (Artificial Analysis Intelligence Index): i Gemini e i modelli gratuiti
+    # di NVIDIA e Groq. A parita' di intelligenza vince il piu' veloce; i modelli troppo lenti per il compito
+    # si saltano (Kimi K3.1 Pro, lentissimo, scrive solo le schedine di Sofia).
+    from . import model_rank
+    wanted = (cfg or {}).get("gemini_model", "")
+    entries = []
+    for i, m in enumerate(models):
+        s, tps, _src = model_rank.gemini_score(m, db)
+        entries.append({"kind": "gemini", "model": m, "tag": m, "score": s, "tps": tps, "idx": i,
+                        "prio": 1 if m == wanted else 0})
+    has_ext = False
+    if not only:
+        lat = _latency(db)
+        max_lat = ROLE_MAX_LATENCY.get(role, 60)
+        try:
+            externals = model_rank.external_models(db)
+        except Exception as e:
+            externals = []
+            print(f"[{label}] modelli esterni non disponibili: {type(e).__name__}: {e}")
+        for j, e in enumerate(externals):
+            tag = f"{e['provider']}:{e['model']}"
+            if blocked.get(tag, 0) > time.time() or lat.get(tag, 0) > max_lat:
+                continue
+            # senza la lettura dei link (solo Gemini la fa) un modello esterno vale un po' meno nelle notizie
+            sc = e["score"] - (8 if url_context else 0)
+            entries.append({**e, "kind": "ext", "tag": tag, "score": sc, "idx": 100 + j, "prio": 0})
+            has_ext = True
+    queue = model_rank.order(entries)
+
     paid_search = bool((cfg or {}).get("gemini_paid_search") or os.environ.get("GEMINI_PAID_SEARCH", "").lower() == "true")
     raw_sb = db.get_meta("ai_search_blocked", {})
     search_blocked = {} if isinstance(raw_sb, (int, float)) else {m: t for m, t in (raw_sb or {}).items() if t > time.time()}
@@ -458,11 +487,18 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
     tried, started, data, model = [], time.time(), None, None
     used_search, used_url = False, False
 
-    while models and len(tried) < 8 and time.time() - started < budget_s:
-        model = next((m for m in models if m not in tried), None)
-        if model is None:
+    while queue and len(tried) < 10 and time.time() - started < budget_s:
+        ent = next((q for q in queue if q["tag"] not in tried), None)
+        if ent is None:
             break
-        tried.append(model)
+        tried.append(ent["tag"])
+        if ent["kind"] == "ext":
+            data = _try_external(ent, prompt, role, label, budget_s - (time.time() - started), errors, pause, db)
+            if data is not None:
+                model = ent["tag"]
+                break
+            continue
+        model = ent["model"]
         use_search = bool(search and paid_search and not model.startswith("gemma") and time.time() >= search_blocked.get(model, 0))
         use_url = bool(url_context and not model.startswith("gemma"))
         rpm_retried = False
@@ -490,9 +526,9 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                     f"{model}{' +url' if use_url else ''}{' +ricerca' if use_search else ''}: HTTP {e.code} {detail[:140]}"
                 )
                 hint = re.search(r"use models/([\w.-]+)", detail)
-                if (hint and hint.group(1) not in tried and hint.group(1) not in models and hint.group(1) not in PAID_ONLY_MODELS
-                        and not only):
-                    models.insert(models.index(model) + 1, hint.group(1))
+                if (hint and hint.group(1) not in tried and all(q["tag"] != hint.group(1) for q in queue)
+                        and hint.group(1) not in PAID_ONLY_MODELS and not only):
+                    queue.insert(queue.index(ent) + 1, {**ent, "model": hint.group(1), "tag": hint.group(1)})
                 if use_url and e.code == 400:
                     use_url = False
                     continue
@@ -543,7 +579,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
         print(f"[{label}] scartato:", e[:200])
 
     if data is None:
-        fb_data, fb_model = _fallback_openai_compat(prompt) if allow_fallback else (None, None)
+        fb_data, fb_model = _fallback_openai_compat(prompt) if (allow_fallback and not has_ext) else (None, None)
         if fb_data is not None:
             print(f"[{label}] fallback usato:", fb_model)
             return fb_data, fb_model
@@ -552,9 +588,82 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
 
     used = model + (" + url" if used_url else "") + (" + ricerca Google" if used_search else "")
     print(f"[{label}] modello usato:", used)
-    if role == "sofia":
+    if role == "sofia" and ":" not in model:
         db.set_meta("ai_model", model)
     return data, used
+
+
+# Tempo massimo di risposta accettato per compito (secondi, misurato sulle chiamate vere): i modelli piu' lenti
+# si saltano per quel compito. Sofia aspetta di piu' perche' le schedine contano piu' dei post.
+ROLE_MAX_LATENCY = {"sofia": 200, "intel": 75, "podcast": 75, "posts": 60}
+# tempi misurati il 30/11/2026 (controllo IA di riserva), aggiornati poi da ogni chiamata
+_SEED_LATENCY = {"nvidia:moonshotai/kimi-k3.1-pro": 95, "nvidia:stepfun-ai/step-5-preview": 18,
+                 "nvidia:minimaxai/minimax-m3.1-flash": 11, "nvidia:z-ai/glm-5.3-flash": 120, "groq:qwen/qwen3.8-27b": 1}
+
+
+def _latency(db):
+    out = dict(_SEED_LATENCY)
+    try:
+        out.update({k: float(v) for k, v in (db.get_meta("llm_latency") or {}).items()})
+    except Exception:
+        pass
+    return out
+
+
+def _note_latency(db, tag, seconds):
+    """Media mobile dei secondi di risposta di un modello esterno (per saltare quelli lenti)."""
+    try:
+        cur = db.get_meta("llm_latency") or {}
+        old = float(cur.get(tag) or _SEED_LATENCY.get(tag) or seconds)
+        cur[tag] = round(0.6 * old + 0.4 * seconds, 1)
+        db.set_meta("llm_latency", cur)
+    except Exception:
+        pass
+
+
+def _try_external(ent, prompt, role, label, left, errors, pause, db):
+    """Un modello gratuito NVIDIA/Groq (API compatibile OpenAI). Restituisce i dati JSON o None."""
+    key = (os.environ.get(ent["env"]) or "").strip()
+    tag = ent["tag"]
+    if not key or left < 20:
+        return None
+    limit = ROLE_MAX_LATENCY.get(role, 60)
+    timeout = max(20, min(left - 5, limit * 1.2))
+    body = {"model": ent["model"], "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.95 if role == "posts" else 0.3, "max_tokens": 8192,
+            "response_format": {"type": "json_object"}}
+    for attempt in range(2):
+        t0 = time.time()
+        try:
+            resp = _post(f"{ent['base']}/chat/completions", {"Authorization": f"Bearer {key}"}, body, timeout=timeout)
+            _note_latency(db, tag, time.time() - t0)
+            msg = (resp.get("choices") or [{}])[0].get("message") or {}
+            data = _parse_json_text(msg.get("content") or "")
+            if data is None:
+                raise ValueError("risposta non in JSON")
+            print(f"[{label}] {tag}: risposta in {time.time() - t0:.0f}s (intelligenza {ent['score']:.0f})")
+            return data
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode("utf-8", "replace")[:300]
+            errors.append(f"{tag}: HTTP {e.code} {detail[:140]}")
+            if e.code in (400, 422) and attempt == 0 and "response_format" in body:
+                body.pop("response_format")  # modello senza modalita' JSON: il JSON si chiede nel testo
+                continue
+            if e.code == 429:
+                daily = _is_daily_or_unsupported_429(detail) or "quota" in detail.lower()
+                pause(tag, _until_quota_reset() if daily else 180, "quota del giorno" if daily else "troppe richieste al minuto")
+            elif e.code >= 500:
+                pause(tag, 600, "sovraccarico")
+            else:
+                pause(tag, 6 * 3600, "non disponibile")
+            return None
+        except Exception as e:
+            errors.append(f"{tag}: {type(e).__name__}: {str(e)[:140]}")
+            if "timed out" in str(e).lower() or isinstance(e, TimeoutError):
+                _note_latency(db, tag, timeout)
+                pause(tag, 3 * 3600, "troppo lento")
+            return None
+    return None
 
 
 # --- Sofia ------------------------------------------------------------------------------

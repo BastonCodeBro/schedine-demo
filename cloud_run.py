@@ -109,7 +109,14 @@ def main():
             "embed_blocked_until": meta("embed_blocked_until"),
         }
         usage.share_llm_keys()
+        try:
+            from schedine import model_rank
+            rank = model_rank.summary(engine.db)
+            rank["latency"] = engine.db.get_meta("llm_latency") or {}
+        except Exception as e:
+            rank = {"error": f"{type(e).__name__}: {e}"}
         usage.send_run({
+            "model_rank": rank,
             "started_at": datetime.fromtimestamp(t_start, timezone.utc).isoformat(),
             "duration_s": round(time.time() - t_start, 1),
             "trigger": os.environ.get("GITHUB_EVENT_NAME", "locale"),

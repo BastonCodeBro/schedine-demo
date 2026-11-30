@@ -37,6 +37,7 @@ export async function sha256Hex(text: string): Promise<string> {
 const service = (u: string) =>
   u.includes("generativelanguage.googleapis.com") ? "gemini"
   : u.includes("openrouter.ai/api/v1/chat") ? "openrouter"
+  : u.includes("integrate.api.nvidia.com/v1/chat") ? "nvidia"
   : u.includes("espn.com") ? "espn"
   : u.includes("github.io") ? "github-pages"
   : u.includes("pwnedpasswords.com") ? "hibp" : "";
@@ -53,7 +54,7 @@ export function installApiLog(source: string) {
     let model: string | null = null;
     const m = /\/models\/([\w.\-]+?):/.exec(url);
     if (m) model = m[1];
-    else if ((svc === "gemini" || svc === "openrouter") && typeof init?.body === "string") {
+    else if ((svc === "gemini" || svc === "openrouter" || svc === "nvidia") && typeof init?.body === "string") {
       const mm = /"model"\s*:\s*"([\w.\-/:]+)"/.exec(init.body);
       if (mm) model = mm[1];
     }

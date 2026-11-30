@@ -774,6 +774,84 @@ async function askOpenRouter(messages: ChatMsg[], budgetMs: number): Promise<{ t
   return null;
 }
 
+// --- NVIDIA (build.nvidia.com): modelli gratuiti piu' intelligenti, scelti per la chat anche per velocita' -----
+// Ordine dall'Artificial Analysis Intelligence Index (30/11/2026); per la chat contano anche i secondi di attesa:
+// Kimi K3.1 Pro (47) e' escluso perche' impiega oltre un minuto anche per risposte brevi.
+const NV_CHAT: RegExp[] = [/step-5/, /deepseek-v4\.1-flash$/, /glm-5\.3$/, /minimax-m3\.1-flash$/, /deepseek-v4-pro$/];
+let nvModelsCache: { at: number; list: string[] } | null = null;
+let nvKeyCache: { at: number; key: string } | null = null;
+
+async function nvidiaKey(): Promise<string> {
+  const env = (Deno.env.get("NVIDIA_API_KEY") || "").trim().replace(/^["']|["']$/g, "");
+  if (env) return env;
+  if (nvKeyCache && Date.now() - nvKeyCache.at < 10 * 60_000) return nvKeyCache.key;
+  let key = "";
+  try {
+    const { data } = await coolClient().rpc("get_llm_key", { p_provider: "nvidia" });
+    key = typeof data === "string" ? data.trim() : "";
+  } catch (_e) { /* niente chiave: si passa a OpenRouter */ }
+  nvKeyCache = { at: Date.now(), key };
+  return key;
+}
+
+async function nvidiaModels(key: string): Promise<string[]> {
+  if (nvModelsCache && Date.now() - nvModelsCache.at < 6 * 3600_000) return nvModelsCache.list;
+  let ids: string[] = [];
+  try {
+    const r = await fetch("https://integrate.api.nvidia.com/v1/models", {
+      headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(6000),
+    });
+    if (r.ok) ids = (((await r.json())?.data || []) as any[]).map((m) => String(m?.id || "")).filter(Boolean);
+  } catch (_e) { /* elenco non raggiungibile */ }
+  const list: string[] = [];
+  for (const re of NV_CHAT) {
+    const hit = ids.find((id) => re.test(id.toLowerCase()));
+    if (hit && !list.includes(hit)) list.push(hit);
+  }
+  nvModelsCache = { at: Date.now(), list: list.slice(0, 3) };
+  return nvModelsCache.list;
+}
+
+async function askNvidia(messages: ChatMsg[], budgetMs: number): Promise<{ text: string; model: string } | null> {
+  const key = await nvidiaKey();
+  if (!key) return null;
+  const cool = await loadCooldowns();
+  const started = Date.now();
+  const models = await nvidiaModels(key);
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    const tag = `nvidia:${model}`.slice(0, 80); // stessa pausa condivisa del giro nel cloud
+    if ((cool.get(tag) || 0) > Date.now()) continue;
+    const left = budgetMs - (Date.now() - started);
+    if (left < 6000) break;
+    try {
+      const r = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
+        method: "POST",
+        signal: AbortSignal.timeout(Math.min(left, i === 0 ? 30_000 : 16_000)),
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+        body: JSON.stringify({ model, messages, max_tokens: 4096, temperature: 0.3 }),
+      });
+      if (!r.ok) {
+        const errTxt = (await r.text()).slice(0, 300);
+        console.error("chat nvidia error:", model, r.status, errTxt.slice(0, 200));
+        if (r.status === 429) pauseModel(tag, /day|daily|quota/i.test(errTxt) ? msToUtcMidnight() : 3 * 60_000, "troppe richieste");
+        else if (r.status >= 500) pauseModel(tag, 10 * 60_000, "sovraccarico");
+        else if (r.status === 401 || r.status === 403) { nvKeyCache = null; return null; }
+        else pauseModel(tag, 6 * 3600_000, "non disponibile");
+        continue;
+      }
+      const d = await r.json();
+      const txt = d?.choices?.[0]?.message?.content;
+      const text = typeof txt === "string" ? txt.trim() : "";
+      if (text) return { text, model: `nvidia:${model}` };
+    } catch (e) {
+      console.error("chat nvidia exception:", model, String(e).slice(0, 200));
+      if (/timeout|timed out|abort/i.test(String(e))) pauseModel(tag, 15 * 60_000, "troppo lento");
+    }
+  }
+  return null;
+}
+
 function parseChatJson(raw: string): { reply: string; picks: any[]; ok: boolean } {
   const clean = String(raw || "").replace(/<think>[\s\S]*?<\/think>/g, "").trim();
   const unfenced = clean.replace(/^```(?:json)?\s*|\s*```$/g, "").trim();
@@ -936,7 +1014,9 @@ Messaggio dell'utente: ${message}`;
     }
     messages.push({ role: "user", content: contextMsg });
 
-    let ai = await askOpenRouter(messages, 40_000);
+    // prima i modelli gratuiti piu' intelligenti di NVIDIA, poi OpenRouter, poi Gemini
+    let ai = await askNvidia(messages, 34_000);
+    if (!ai) ai = await askOpenRouter(messages, 30_000);
     if (!ai && gemKey) {
       const flat = `${system}\n\nCONVERSAZIONE PRECEDENTE:\n${history.map((m) => `${m.role === "user" ? "Utente" : "Assistente"}: ${m.text}`).join("\n") || "(nessuna)"}\n\n${contextMsg}`;
       ai = await askGemini(gemKey, flat);

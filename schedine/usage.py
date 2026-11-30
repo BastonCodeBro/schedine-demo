@@ -20,6 +20,8 @@ from .supabase_cfg import SB_KEY, SB_URL  # chiave pubblica, la stessa dell'app
 _lock = threading.Lock()
 _stats = {}      # servizio -> contatori
 _gemini = {}     # modello Gemini -> contatori
+_llm = {}        # servizio IA esterno (nvidia, groq, openrouter) -> modello -> contatori
+LLM_SERVICES = ("nvidia", "groq", "openrouter")
 _quotas = {}     # quote residue lette dagli header (Odds API, API-Football)
 _orig_urlopen = urllib.request.urlopen
 _installed = False
@@ -35,6 +37,8 @@ HOSTS = [
     ("bsky.social", "bluesky"),
     ("api.telegram.org", "telegram"),
     ("api.groq.com", "groq"),
+    ("integrate.api.nvidia.com", "nvidia"),
+    ("artificialanalysis.ai", "artificialanalysis"),
     ("openrouter.ai", "openrouter"),
     ("supabase.co", "supabase"),
     ("github.io", "github-pages"),
@@ -66,6 +70,15 @@ def _gemini_model(url, data):
     return "?"
 
 
+def _llm_model(data):
+    try:
+        raw = data if isinstance(data, (bytes, bytearray)) else str(data or "").encode()
+        m = re.search(rb'"model"\s*:\s*"([\w.\-/:]+)"', raw[:4000])
+        return m.group(1).decode() if m else "?"
+    except Exception:
+        return "?"
+
+
 def _bump(table, key, status, ms, nbytes):
     s = table.setdefault(key, {"calls": 0, "ok": 0, "err": 0, "r429": 0, "ms": 0, "bytes": 0, "status": {}})
     s["calls"] += 1
@@ -91,6 +104,9 @@ def _record(url, data, status, ms, headers=None, nbytes=0):
             _bump(_stats, svc, status, ms, nbytes)
             if svc == "gemini":
                 _bump(_gemini, _gemini_model(url, data), status, ms, nbytes)
+            elif svc in LLM_SERVICES:
+                mod = _llm_model(data) if "/chat/completions" in url else "elenco-modelli"
+                _bump(_llm.setdefault(svc, {}), mod, status, ms, nbytes)
             if headers is not None:
                 if svc == "oddsapi":
                     for h in ("x-requests-remaining", "x-requests-used", "x-requests-last"):
@@ -140,7 +156,7 @@ def install():
 
 def snapshot():
     with _lock:
-        return json.loads(json.dumps({"services": _stats, "gemini": _gemini, "quotas": _quotas}))
+        return json.loads(json.dumps({"services": _stats, "gemini": _gemini, "llm": _llm, "quotas": _quotas}))
 
 
 def _cloud_secret():
@@ -232,13 +248,13 @@ def report_cooldown(model, until_ts, reason):
 
 # ------------------------------------------------------------------ chiavi per la chat
 def share_llm_keys():
-    """Copia la chiave gratuita di OpenRouter (segreto di GitHub) nel database privato di Supabase,
-    cosi' la chat dell'app puo' usarla. La chiave non viene mai stampata; il database la aggiorna solo se cambia."""
+    """Copia le chiavi gratuite di OpenRouter e NVIDIA (segreti di GitHub) nel database privato di Supabase,
+    cosi' la chat dell'app puo' usarle. La chiave non viene mai stampata; il database la aggiorna solo se cambia."""
     secret = _cloud_secret()
     if not secret:
         return False
     sent = False
-    for prov, env in (("openrouter", "OPENROUTER_API_KEY"),):
+    for prov, env in (("openrouter", "OPENROUTER_API_KEY"), ("nvidia", "NVIDIA_API_KEY")):
         key = (os.environ.get(env) or "").strip().strip('"').strip("'")
         if not key:
             continue

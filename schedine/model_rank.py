@@ -196,9 +196,15 @@ def order(entries):
 
 def summary(db=None):
     """Per la dashboard: da dove vengono i punteggi e i modelli esterni scelti."""
+    from .ai_agent import FREE_BY_CAPABILITY, ROLE_MAX_LATENCY
     data = _aa_rows(db)
+    gem = []
+    for m in FREE_BY_CAPABILITY:
+        s, tps, src = gemini_score(m, db)
+        gem.append({"provider": "gemini", "model": m, "score": s, "tps": tps, "source": src})
     return {
         "source": data.get("source"), "version": data.get("version"), "at": data.get("t"),
-        "static_date": STATIC_DATE,
+        "static_date": STATIC_DATE, "role_max_latency": ROLE_MAX_LATENCY,
         "external": [{k: e[k] for k in ("provider", "model", "score", "tps", "source")} for e in external_models(db)],
+        "gemini": gem,
     }

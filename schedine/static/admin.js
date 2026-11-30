@@ -11,7 +11,7 @@ const GEMINI_ORDER = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash
   "gemma-4-31b-it", "gemma-4-26b-a4b-it", "gemini-decision-1", "gemini-embedding-2", "gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"];
 const SERVICE_NAMES = { espn: "ESPN (partite, quote, risultati)", gemini: "Google Gemini (IA)", oddsapi: "The Odds API (quote)",
   apifootball: "API-Football", openmeteo: "Open-Meteo (meteo)", googlenews: "Google News", bluesky: "Bluesky", telegram: "Telegram",
-  groq: "Groq (riserva IA)", openrouter: "OpenRouter (riserva IA)", rss: "Feed RSS testate", supabase: "Supabase",
+  groq: "Groq (IA gratuita)", openrouter: "OpenRouter (IA gratuita)", nvidia: "NVIDIA (IA gratuita)", artificialanalysis: "Artificial Analysis (classifica IA)", rss: "Feed RSS testate", supabase: "Supabase",
   "github-pages": "Dati pubblicati (Pages)", hibp: "HaveIBeenPwned (password)", altro: "Altro" };
 const TAB_NAMES = { dash: "Per te", live: "Live", play: "Gioca", rank: "Classifica", bots: "Agenti", search: "Cerca", me: "Profilo" };
 const PLATFORM_NAMES = { "app-android": "App Android", "app-windows": "App Windows", app: "App", pwa: "App installata (PWA)", web: "Sito web" };
@@ -1228,6 +1228,29 @@ function renderApi() {
     </tbody></table></div>
     ${last?.data?.state_quotas ? `<p class="sub">Davide (Decision): ${last.data.state_quotas.decision_blocked_until && last.data.state_quotas.decision_blocked_until * 1000 > Date.now() ? "in pausa fino alle " + esc(new Date(last.data.state_quotas.decision_blocked_until * 1000).toLocaleTimeString("it-IT")) : "disponibile"} ·
       Embedding: ${last.data.state_quotas.embed_blocked_until && last.data.state_quotas.embed_blocked_until * 1000 > Date.now() ? "in pausa" : "disponibile"}</p>` : ""}
+    ${(() => {
+      // classifica dei modelli usata dal giro: punteggi Artificial Analysis + secondi di risposta misurati
+      const rk = (api.runs || []).find(r => r.data?.model_rank && !r.data.model_rank.error)?.data?.model_rank;
+      if (!rk) return "";
+      const lat = rk.latency || {}, lim = rk.role_max_latency || {};
+      const coolNow = new Map((D.extra?.cooldowns || []).filter(c => ts(c.until) > Date.now()).map(c => [c.model, c]));
+      const PROV = { gemini: "Google Gemini", nvidia: "NVIDIA", groq: "Groq" };
+      const rows = [...(rk.gemini || []), ...(rk.external || [])].filter(r => r.score != null)
+        .sort((a, b) => b.score - a.score || (b.tps || 0) - (a.tps || 0));
+      const roles = sec => Object.entries(lim).filter(([, max]) => sec == null || sec <= max).map(([r]) => ({ sofia: "schedine", intel: "notizie", podcast: "podcast", posts: "post" }[r] || r));
+      const srcTxt = rk.source === "aa" ? `aggiornati ogni giorno dall'API di Artificial Analysis (indice v${esc(rk.version)})` : `letti dalla classifica il ${esc(rk.static_date)} (con la chiave ARTIFICIAL_ANALYSIS_API_KEY si aggiornano da soli)`;
+      return sec("Modelli IA in ordine di intelligenza", `Ogni testo prova i modelli dall'alto in basso: il più intelligente disponibile scrive. A parità di punteggio vince il più veloce; quelli troppo lenti si usano solo dove l'attesa conta meno. Punteggi ${srcTxt}.`) +
+        `<div class="tw"><table><thead><tr><th>Modello</th><th>Servizio</th><th class="n">Intelligenza</th><th class="n">Risposta</th><th>Usato per</th><th>Stato</th></tr></thead><tbody>${rows.map(r => {
+          const tag = r.provider === "gemini" ? r.model : `${r.provider}:${r.model}`;
+          const sec = lat[tag], c = coolNow.get(tag), ro = r.provider === "gemini" ? ["tutto"] : roles(sec);
+          return `<tr><td class="mono">${esc(r.model)}</td><td>${esc(PROV[r.provider] || r.provider)}</td>
+            <td class="n"><b>${num(r.score)}</b>${r.source === "stima" ? ' <span class="dim" data-tip="Non in classifica: stima prudente">~</span>' : ""}</td>
+            <td class="n">${sec != null ? esc(num(sec, sec < 10 ? 1 : 0) + " s") : '<span class="dim">—</span>'}</td>
+            <td>${ro.length ? esc(ro.join(", ")) : '<span class="dim">troppo lento</span>'}</td>
+            <td>${c ? `<span class="pill warn">⏸ ${esc(c.reason || "in pausa")}</span>` : '<span class="pill good">✓ pronto</span>'}</td></tr>`;
+        }).join("")}</tbody></table></div>
+        <p class="sub">Punteggi: <a href="https://artificialanalysis.ai/leaderboards/models" target="_blank" rel="noopener">Artificial Analysis Intelligence Index</a>. "~" = stima per i Gemini Flash non in classifica.</p>`;
+    })()}
     <h2>Pause dei modelli IA <small>condivise tra giro nel cloud e chat: un modello lento o senza quota viene saltato da tutti</small></h2>
     ${(() => {
       const cl = (D.extra?.cooldowns || []);
