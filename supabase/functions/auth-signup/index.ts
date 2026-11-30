@@ -1,5 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { corsHeaders, installApiLog, jsonFor, sha256Hex, SITE_ORIGIN } from "../_shared/http.ts";
+import { corsHeaders, installApiLog, jsonFor, sha256Hex } from "../_shared/http.ts";
+import { confirmEmail, sendBrevoEmail, SITE_URL } from "../_shared/email.ts";
 
 installApiLog("auth-signup");
 
@@ -36,43 +37,12 @@ async function isLeakedPassword(password: string): Promise<boolean> {
 const BREVO_KEY = Deno.env.get("BREVO_API_KEY") ?? "";
 const MAIL_FROM = Deno.env.get("MAIL_FROM") ?? "";
 const MAILER_ON = BREVO_KEY.length > 10 && MAIL_FROM.includes("@");
-const CONFIRM_URL = `${SITE_ORIGIN}/schedine-demo/`;
-
-const escHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
+const CONFIRM_URL = SITE_URL;
 
 async function sendConfirmEmail(to: string, username: string, tokenHash: string): Promise<boolean> {
   const link = `${CONFIRM_URL}?conferma=${encodeURIComponent(tokenHash)}`;
-  const name = escHtml(username);
-  const html = `<!doctype html><html><body style="margin:0;background:#f4f4f7;font-family:Arial,Helvetica,sans-serif;color:#1f2937">
-<div style="max-width:480px;margin:24px auto;background:#fff;border-radius:14px;padding:28px">
-<h1 style="font-size:20px;margin:0 0 12px">Ciao ${name}, conferma la tua email</h1>
-<p style="font-size:15px;line-height:1.5;margin:0 0 20px">Manca un passo per attivare il tuo account CombiBet con 1.000 € virtuali.</p>
-<p style="text-align:center;margin:0 0 20px"><a href="${link}" style="display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;font-weight:bold;padding:12px 22px;border-radius:10px">Conferma email</a></p>
-<p style="font-size:13px;line-height:1.5;color:#6b7280;margin:0 0 8px">Se il pulsante non funziona copia questo indirizzo nel browser:<br><span style="word-break:break-all">${link}</span></p>
-<p style="font-size:13px;line-height:1.5;color:#6b7280;margin:0">Il link vale per poco tempo: se è scaduto registrati di nuovo con la stessa email. Se non sei stato tu, ignora questa email: senza conferma l'account viene cancellato in 2 giorni.</p>
-<p style="font-size:12px;color:#9ca3af;margin:20px 0 0">CombiBet · gioco dimostrativo con denaro virtuale, vietato ai minori di 18 anni</p>
-</div></body></html>`;
-  const text = `Ciao ${username}, conferma la tua email per attivare l'account CombiBet: ${link}\n` +
-    `Se il link e' scaduto registrati di nuovo con la stessa email. Se non sei stato tu, ignora questa email.`;
-  try {
-    const r = await fetch("https://api.brevo.com/v3/smtp/email", {
-      method: "POST",
-      headers: { "api-key": BREVO_KEY, "Content-Type": "application/json", "Accept": "application/json" },
-      body: JSON.stringify({
-        sender: { name: "CombiBet", email: MAIL_FROM },
-        to: [{ email: to }],
-        subject: "Conferma la tua email su CombiBet",
-        htmlContent: html,
-        textContent: text,
-        tags: ["signup-confirm"],
-      }),
-    });
-    if (!r.ok) console.error("auth-signup brevo error:", r.status, (await r.text()).slice(0, 300));
-    return r.ok;
-  } catch (e) {
-    console.error("auth-signup brevo fetch error:", e);
-    return false;
-  }
+  const mail = confirmEmail(username, link);
+  return await sendBrevoEmail({ apiKey: BREVO_KEY, from: MAIL_FROM, to, tag: "signup-confirm", ...mail });
 }
 
 Deno.serve(async (req: Request) => {
