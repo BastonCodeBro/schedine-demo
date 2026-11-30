@@ -453,16 +453,20 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
     # Coda unica dal piu' intelligente (Artificial Analysis Intelligence Index): i Gemini e i modelli gratuiti
     # di NVIDIA e Groq. A parita' di intelligenza vince il piu' veloce; i modelli troppo lenti per il compito
     # si saltano (Kimi K3.1 Pro, lentissimo, scrive solo le schedine di Sofia).
+    # Le schedine (e le notizie che le preparano) vogliono il modello piu' intelligente; post e podcast il miglior
+    # rapporto intelligenza/tempo (model_rank.STRATEGY).
     from . import model_rank
     wanted = (cfg or {}).get("gemini_model", "")
+    strategy = model_rank.STRATEGY.get(role, "max")
+    lat = _latency(db)
     entries = []
     for i, m in enumerate(models):
         s, tps, _src = model_rank.gemini_score(m, db)
         entries.append({"kind": "gemini", "model": m, "tag": m, "score": s, "tps": tps, "idx": i,
+                        "lat": lat.get(m) or model_rank.aa_latency(m) or _GEMINI_LAT_DEFAULT,
                         "prio": 1 if m == wanted else 0})
     has_ext = False
     if not only:
-        lat = _latency(db)
         max_lat = ROLE_MAX_LATENCY.get(role, 60)
         try:
             externals = model_rank.external_models(db)
@@ -471,13 +475,18 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
             print(f"[{label}] modelli esterni non disponibili: {type(e).__name__}: {e}")
         for j, e in enumerate(externals):
             tag = f"{e['provider']}:{e['model']}"
-            if blocked.get(tag, 0) > time.time() or lat.get(tag, 0) > max_lat:
+            if blocked.get(tag, 0) > time.time():
                 continue
+            # troppo lento per questo compito: resta in fondo alla coda, come ultima riserva
+            slow = lat.get(tag, 0) > max_lat
             # senza la lettura dei link (solo Gemini la fa) un modello esterno vale un po' meno nelle notizie
             sc = e["score"] - (8 if url_context else 0)
-            entries.append({**e, "kind": "ext", "tag": tag, "score": sc, "idx": 100 + j, "prio": 0})
+            entries.append({**e, "kind": "ext", "tag": tag, "score": sc, "idx": 100 + j, "prio": -1 if slow else 0, "slow": slow,
+                            "lat": lat.get(tag) or model_rank.aa_latency(e["model"]) or 45})
             has_ext = True
-    queue = model_rank.order(entries)
+    queue = model_rank.order(entries, strategy)
+    print(f"[{label}] ordine ({strategy}): " + " > ".join(
+        f"{q['tag'].split('/')[-1]} {q['score']:.0f}" + (f"/{q['eff']:.0f}" if "eff" in q else "") for q in queue[:6]))
 
     paid_search = bool((cfg or {}).get("gemini_paid_search") or os.environ.get("GEMINI_PAID_SEARCH", "").lower() == "true")
     raw_sb = db.get_meta("ai_search_blocked", {})
@@ -504,6 +513,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
         rpm_retried = False
 
         for attempt in range(4):
+            t_call = time.time()
             try:
                 data = _call_gemini_model(
                     key, model, prompt,
@@ -515,6 +525,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                     timeout=max(25, min(150, budget_s - (time.time() - started))),
                 )
                 used_search, used_url = use_search, use_url
+                _note_latency(db, model, time.time() - t_call)
                 break
             except urllib.error.HTTPError as e:
                 detail = e.read().decode("utf-8", "replace")
@@ -601,6 +612,9 @@ _SEED_LATENCY = {"nvidia:moonshotai/kimi-k3.1-pro": 95, "nvidia:stepfun-ai/step-
                  "nvidia:minimaxai/minimax-m3.1-flash": 11, "nvidia:z-ai/glm-5.3-flash": 120, "groq:qwen/qwen3.8-27b": 1}
 
 
+_GEMINI_LAT_DEFAULT = 30  # finche' non e' misurato sulle chiamate vere
+
+
 def _latency(db):
     out = dict(_SEED_LATENCY)
     try:
@@ -628,7 +642,7 @@ def _try_external(ent, prompt, role, label, left, errors, pause, db):
     if not key or left < 20:
         return None
     limit = ROLE_MAX_LATENCY.get(role, 60)
-    timeout = max(20, min(left - 5, limit * 1.2))
+    timeout = max(20, min(left - 5, max(limit, _latency(db).get(tag, 0)) * 1.3 if ent.get("slow") else limit * 1.2))
     body = {"model": ent["model"], "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.95 if role == "posts" else 0.3, "max_tokens": 8192,
             "response_format": {"type": "json_object"}}

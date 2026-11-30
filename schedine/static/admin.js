@@ -1239,14 +1239,18 @@ function renderApi() {
         .sort((a, b) => b.score - a.score || (b.tps || 0) - (a.tps || 0));
       const roles = sec => Object.entries(lim).filter(([, max]) => sec == null || sec <= max).map(([r]) => ({ sofia: "schedine", intel: "notizie", podcast: "podcast", posts: "post" }[r] || r));
       const srcTxt = rk.source === "aa" ? `aggiornati ogni giorno dall'API di Artificial Analysis (indice v${esc(rk.version)})` : `letti dalla classifica il ${esc(rk.static_date)} (con la chiave ARTIFICIAL_ANALYSIS_API_KEY si aggiornano da soli)`;
-      return sec("Modelli IA in ordine di intelligenza", `Ogni testo prova i modelli dall'alto in basso: il più intelligente disponibile scrive. A parità di punteggio vince il più veloce; quelli troppo lenti si usano solo dove l'attesa conta meno. Punteggi ${srcTxt}.`) +
+      const RN = { sofia: "schedine", intel: "notizie", podcast: "podcast", posts: "post" };
+      const st = rk.strategy || {};
+      const byMax = Object.keys(st).filter(r => st[r] === "max").map(r => RN[r] || r), byEff = Object.keys(st).filter(r => st[r] !== "max").map(r => RN[r] || r);
+      const how = byMax.length ? `Per <b>${esc(byMax.join(" e "))}</b> scrive il più intelligente disponibile, anche se lento. Per <b>${esc(byEff.join(" e "))}</b> conta il rapporto intelligenza/tempo: un modello molto più veloce può passare davanti a uno appena più intelligente.` : "Ogni testo prova i modelli dall'alto in basso: il più intelligente disponibile scrive.";
+      return sec("Modelli IA in ordine di intelligenza", `${how} Un modello troppo lento per un compito resta come ultima riserva. Punteggi ${srcTxt}.`) +
         `<div class="tw"><table><thead><tr><th>Modello</th><th>Servizio</th><th class="n">Intelligenza</th><th class="n">Risposta</th><th>Usato per</th><th>Stato</th></tr></thead><tbody>${rows.map(r => {
           const tag = r.provider === "gemini" ? r.model : `${r.provider}:${r.model}`;
           const sec = lat[tag], c = coolNow.get(tag), ro = r.provider === "gemini" ? ["tutto"] : roles(sec);
           return `<tr><td class="mono">${esc(r.model)}</td><td>${esc(PROV[r.provider] || r.provider)}</td>
             <td class="n"><b>${num(r.score)}</b>${r.source === "stima" ? ' <span class="dim" data-tip="Non in classifica: stima prudente">~</span>' : ""}</td>
             <td class="n">${sec != null ? esc(num(sec, sec < 10 ? 1 : 0) + " s") : '<span class="dim">—</span>'}</td>
-            <td>${ro.length ? esc(ro.join(", ")) : '<span class="dim">troppo lento</span>'}</td>
+            <td>${ro.length ? esc(ro.join(", ")) : '<span class="dim">solo come riserva (lento)</span>'}</td>
             <td>${c ? `<span class="pill warn">⏸ ${esc(c.reason || "in pausa")}</span>` : '<span class="pill good">✓ pronto</span>'}</td></tr>`;
         }).join("")}</tbody></table></div>
         <p class="sub">Punteggi: <a href="https://artificialanalysis.ai/leaderboards/models" target="_blank" rel="noopener">Artificial Analysis Intelligence Index</a>. "~" = stima per i Gemini Flash non in classifica.</p>`;

@@ -70,6 +70,19 @@ def _matches(ours, theirs):
 _mem = {"aa": None}
 
 
+def _aa_latency(perf, old, tps):
+    """Secondi stimati per una risposta tipica (~2000 token, ragionamento incluso) dai tempi misurati da AA."""
+    first = None
+    for d in (perf, old):
+        for k, v in (d or {}).items():
+            if isinstance(v, (int, float)) and v > 0 and ("first_answer_token" in k or "first_token" in k):
+                if first is None or "answer" in k:
+                    first = float(v)
+    if not tps:
+        return round(first, 1) if first else None
+    return round((first or 0) + 2000 / float(tps), 1)
+
+
 def _aa_rows(db=None):
     """Righe {name, slug, score, tps} della classifica: API di Artificial Analysis (cache 24 h) oppure STATIC."""
     now = time.time()
@@ -94,7 +107,7 @@ def _aa_rows(db=None):
                     old = m.get("performance") or {}
                     tps = perf.get("mean_output_tokens_per_second") or old.get("median_output_tokens_per_second")
                     rows.append({"name": m.get("name") or "", "slug": m.get("slug") or "", "score": float(score),
-                                 "tps": float(tps) if tps else None})
+                                 "tps": float(tps) if tps else None, "lat": _aa_latency(perf, old, tps)})
                 if not (d.get("pagination") or {}).get("has_more"):
                     break
                 page += 1
@@ -126,6 +139,7 @@ def score(model_id, db=None):
             if best is None or r["score"] > best["score"]:
                 best = r
     if best is not None:
+        _mem.setdefault("lat", {})[str(model_id)] = best.get("lat")
         return best["score"], best.get("tps"), ("aa" if data.get("source") == "aa" else "aa-statico")
     base = str(model_id).split("/")[-1].lower()
     for k, v in ESTIMATES.items():
@@ -189,8 +203,34 @@ def external_models(db=None):
     return out
 
 
-def order(entries):
-    """Ordina per intelligenza; entro 2 punti vince il piu' veloce. entries: dict con score/tps/prio."""
+def aa_latency(model_id):
+    """Tempo di risposta stimato da Artificial Analysis (solo con la chiave API), None se sconosciuto."""
+    return (_mem.get("lat") or {}).get(str(model_id))
+
+
+# Come si sceglie il modello per ogni compito:
+#  - "max": le schedine di Sofia e le notizie che le preparano usano il modello piu' intelligente disponibile,
+#    anche se lento (entro ROLE_MAX_LATENCY);
+#  - "efficienza": post e podcast badano al rapporto intelligenza/tempo: ogni raddoppio del tempo di risposta
+#    oltre i 20 secondi costa EFF_PER_DOUBLING punti (e ogni dimezzamento sotto ne fa guadagnare, fino a 5 s).
+STRATEGY = {"sofia": "max", "intel": "max", "posts": "efficienza", "podcast": "efficienza"}
+EFF_PER_DOUBLING = 6
+EFF_REF_S = 20
+
+
+def efficiency(score, seconds):
+    import math
+    s = min(max(float(seconds or 30), 5.0), 300.0)
+    return float(score) - EFF_PER_DOUBLING * math.log2(s / EFF_REF_S)
+
+
+def order(entries, strategy="max"):
+    """Ordina la coda. "max": per intelligenza, entro 2 punti vince il piu' veloce.
+    "efficienza": per intelligenza corretta dal tempo di risposta (campo "lat", secondi)."""
+    if strategy == "efficienza":
+        for e in entries:
+            e["eff"] = round(efficiency(e["score"], e.get("lat")), 1)
+        return sorted(entries, key=lambda e: (-e.get("prio", 0), -e["eff"], e.get("idx", 0)))
     return sorted(entries, key=lambda e: (-e.get("prio", 0), -round(e["score"] / 2), -(e.get("tps") or 0), e.get("idx", 0)))
 
 
@@ -204,7 +244,7 @@ def summary(db=None):
         gem.append({"provider": "gemini", "model": m, "score": s, "tps": tps, "source": src})
     return {
         "source": data.get("source"), "version": data.get("version"), "at": data.get("t"),
-        "static_date": STATIC_DATE, "role_max_latency": ROLE_MAX_LATENCY,
+        "static_date": STATIC_DATE, "role_max_latency": ROLE_MAX_LATENCY, "strategy": STRATEGY,
         "external": [{k: e[k] for k in ("provider", "model", "score", "tps", "source")} for e in external_models(db)],
         "gemini": gem,
     }
