@@ -1,0 +1,16 @@
+<resources>
+    <!-- Android 15 disegna l'app sotto le barre di sistema: la WebView non gestisce gli spazi,
+         quindi l'intestazione e il menu in basso finirebbero sotto l'ora e la barra dei gesti.
+         Questa opzione mantiene le barre colorate separate (vale finché targetSdk è 35). -->
+    <style name="AppTheme" parent="Base.AppTheme">
+        <item name="android:colorPrimary">@color/colorPrimary</item>
+        <item name="android:colorPrimaryDark">@color/colorPrimaryDark</item>
+        <item name="android:colorAccent">@color/colorAccent</item>
+        <item name="android:statusBarColor">@color/barBackground</item>
+        <item name="android:windowLightStatusBar">@bool/lightSystemBars</item>
+        <item name="android:navigationBarColor">@color/barBackground</item>
+        <item name="android:windowLightNavigationBar">@bool/lightSystemBars</item>
+        <item name="android:windowBackground">@color/windowBackground</item>
+        <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
+    </style>
+</resources>

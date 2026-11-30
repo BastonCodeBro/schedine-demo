@@ -111,6 +111,63 @@ $("logout").onclick = () => {
 };
 function showLogin(msg) { $("app").hidden = true; $("login").hidden = false; if (msg) $("loginMsg").textContent = msg; }
 
+// Accesso con Google (OAuth PKCE senza librerie). Nell'app Android "CombiBet Admin" Google si apre nel browser
+// (le WebView sono bloccate da Google): la pagina torna qui nel browser con ?app=1 e rimanda il codice all'app.
+const IN_ADMIN_APP = /CombiBetAdmin\//.test(navigator.userAgent);
+document.documentElement.classList.toggle("in-admin-app", IN_ADMIN_APP);
+const PKCE_KEY = "cb_admin_pkce";
+const b64url = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+$("googleBtn").onclick = async () => {
+  const btn = $("googleBtn");
+  $("lErr").hidden = true; btn.disabled = true; $("googleTxt").textContent = "Apertura di Google…";
+  setTimeout(() => { btn.disabled = false; $("googleTxt").textContent = "Continua con Google"; }, 5000);
+  try {
+    if (!window.crypto?.subtle) throw new Error("Questo browser non supporta l'accesso con Google: usa email e password.");
+    const verifier = b64url(crypto.getRandomValues(new Uint8Array(48)));
+    const challenge = b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
+    localStorage.setItem(PKCE_KEY, JSON.stringify({ v: verifier, t: Date.now() }));
+    const redirect = location.origin + location.pathname + (IN_ADMIN_APP ? "?app=1" : "");
+    const qs = new URLSearchParams({ provider: "google", redirect_to: redirect, code_challenge: challenge, code_challenge_method: "s256" });
+    location.assign(`${SB_URL}/auth/v1/authorize?${qs}`);
+  } catch (err) { $("lErr").textContent = err.message; $("lErr").hidden = false; btn.disabled = false; }
+};
+// true = la pagina ha finito qui (rimando all'app), false = prosegui con boot()
+async function handleOAuthReturn() {
+  const url = new URL(location.href);
+  const code = url.searchParams.get("code");
+  const oauthErr = url.searchParams.get("error_description");
+  const fromApp = url.searchParams.get("app") === "1";
+  if (!code && !oauthErr) return false;
+  ["code", "error", "error_code", "error_description", "state", "app"].forEach(k => url.searchParams.delete(k));
+  history.replaceState(null, "", url.pathname + url.search + location.hash);
+  if (fromApp && !IN_ADMIN_APP) {
+    // siamo nel browser aperto dall'app: il codice va riconsegnato all'app, che ha la chiave PKCE
+    const q = code ? "code=" + encodeURIComponent(code) : "error_description=" + encodeURIComponent(oauthErr);
+    const target = `intent://auth-callback?${q}#Intent;scheme=combibetadmin;package=com.bastoncodebro.combibet.admin;end`;
+    showLogin(code ? "Accesso con Google riuscito. Torna nell'app per entrare nella dashboard." : "Accesso con Google annullato.");
+    $("googleBtn").hidden = true; $("loginForm").hidden = true;
+    document.querySelectorAll("#login .sub").forEach(p => { if (p.id !== "loginMsg") p.hidden = true; });
+    $("appBackBtn").href = target; $("appBack").hidden = false;
+    setTimeout(() => { location.href = target; }, 300);
+    return true;
+  }
+  let pk = null;
+  try { pk = JSON.parse(localStorage.getItem(PKCE_KEY) || "null"); localStorage.removeItem(PKCE_KEY); } catch (e) {}
+  const fail = m => { showLogin(); $("lErr").textContent = m; $("lErr").hidden = false; };
+  if (oauthErr) { fail("Accesso con Google annullato o non riuscito: " + oauthErr.replace(/\+/g, " ")); return true; }
+  if (!pk?.v || Date.now() - (pk.t || 0) > 30 * 60 * 1000) { fail("La richiesta di accesso è scaduta: premi di nuovo \"Continua con Google\"."); return true; }
+  try {
+    const r = await fetch(`${SB_URL}/auth/v1/token?grant_type=pkce`, {
+      method: "POST", headers: { ...sbHeaders(), "Content-Type": "application/json" },
+      body: JSON.stringify({ auth_code: code, code_verifier: pk.v }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.access_token) throw new Error(d.error_description || d.msg || "Accesso con Google non riuscito");
+    saveAuth({ access_token: d.access_token, refresh_token: d.refresh_token, expires_at: Math.floor(Date.now() / 1000) + (d.expires_in || 3600), user: d.user });
+    return false;
+  } catch (err) { fail(err.message); return true; }
+}
+
 // ------------------------------------------------------------------ utilita' interfaccia
 function toast(msg) {
   const t = document.createElement("div"); t.className = "toast"; t.textContent = msg; t.setAttribute("role", "status");
@@ -453,9 +510,11 @@ function exportUsersCsv() {
     u.last_device?.country, u.last_device?.city, sourceLine(u.signup), u.signup?.landing, u.bankroll, u.equity, u.n, u.won, u.lost, u.staked, u.returned,
     u.comments, u.followers, u.banned_at ? "si" : ""]);
   const csv = [head, ...rows].map(r => r.map(v => { const s = String(v ?? ""); return /[",;\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }).join(";")).join("\n");
+  const fileName = `combibet-iscritti-${romeDay()}.csv`;
+  if (window.CombiBetAdminNative?.saveFile) { window.CombiBetAdminNative.saveFile(fileName, "﻿" + csv); return; }
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8" }));
-  a.download = `combibet-iscritti-${romeDay()}.csv`; a.click();
+  a.download = fileName; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 
@@ -1166,4 +1225,4 @@ async function boot() {
   await loadAll();
   setInterval(() => { if (document.visibilityState === "visible" && !document.querySelector(".drawer")) loadAll(); }, 120000);
 }
-boot();
+handleOAuthReturn().then(done => { if (!done) boot(); });
