@@ -192,6 +192,21 @@ document.addEventListener("mousemove", e => {
   tip.style.left = x + "px"; tip.style.top = y + "px";
 });
 document.addEventListener("scroll", () => { tip.style.display = "none"; }, true);
+// sul telefono non c'e' il passaggio del mouse: un tocco su un elemento con spiegazione la mostra vicino al dito
+let tipTimer = 0;
+document.addEventListener("click", e => {
+  const el = e.target.closest?.("[data-tip]");
+  const touch = matchMedia("(hover: none)").matches;
+  if (!el || (!touch && !el.classList.contains("info"))) return;
+  if (el.classList.contains("info")) e.stopPropagation();
+  tip.innerHTML = el.getAttribute("data-tip"); tip.style.display = "block";
+  const r = el.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
+  const x = Math.min(Math.max(8, r.left + r.width / 2 - w / 2), innerWidth - w - 8);
+  let y = r.top - h - 8;
+  if (y < 60) y = r.bottom + 8;
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+  clearTimeout(tipTimer); tipTimer = setTimeout(() => { tip.style.display = "none"; }, 5000);
+}, true);
 
 // grafico a colonne (una serie): niceMax, 3 righe guida, etichette rade, tooltip su tutta la colonna
 function niceMax(v) { if (v <= 4) return Math.max(1, Math.ceil(v)); const p = Math.pow(10, Math.floor(Math.log10(v))); const n = v / p; return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * p; }
@@ -241,7 +256,77 @@ function hbars(rows, { label = r => r.k, max = 12, fmt = num } = {}) {
     <span class="hb-v">${esc(fmt(r.n))} <small>${pctf(100 * r.n / tot, 0)}</small></span></div>`).join("")}</div>`;
 }
 const card = (title, body, sub = "") => `<div class="card"><h3>${esc(title)}${sub ? ` <span class="sub">${esc(sub)}</span>` : ""}</h3>${body}</div>`;
-const kpi = (l, v, s = "", t = "") => `<div class="kpi"${t ? ` data-tip="${esc(t)}"` : ""}><div class="l">${esc(l)}</div><div class="v">${v}</div>${s ? `<div class="s">${s}</div>` : ""}</div>`;
+const info = t => t ? `<button class="info" type="button" aria-label="Cosa significa" data-tip="${esc(t)}">i</button>` : "";
+const kpi = (l, v, s = "", t = "", o = {}) => `<div class="kpi"><div class="l">${esc(l)}${info(t)}</div>
+  <div class="vr"><div class="v">${v}</div>${o.delta || ""}</div>${s ? `<div class="s">${s}</div>` : ""}${o.spark ? `<div class="spark">${o.spark}</div>` : ""}</div>`;
+// variazione rispetto al periodo precedente: verde se migliora, rosso se peggiora (invert dove "meno" e' meglio)
+function delta(cur, prev, { invert = false, fmt = v => num(v) } = {}) {
+  cur = Number(cur); prev = prev == null ? null : Number(prev);
+  if (prev == null || !isFinite(cur) || !isFinite(prev)) return "";
+  const per = `nei ${D.days} giorni prima`;
+  if (prev === 0 && cur === 0) return `<span class="delta" data-tip="Uguale a ${esc(per)}">= uguale</span>`;
+  if (prev === 0) return `<span class="delta up" data-tip="${esc(per[0].toUpperCase() + per.slice(1))} era zero">▲ nuovo</span>`;
+  const p = 100 * (cur - prev) / Math.abs(prev);
+  if (Math.abs(p) < 1) return `<span class="delta" data-tip="Quasi uguale a ${esc(per)}">= stabile</span>`;
+  const good = (p > 0) !== invert;
+  return `<span class="delta ${good ? "up" : "down"}" data-tip="${esc(per[0].toUpperCase() + per.slice(1))}: <b>${esc(fmt(prev))}</b>">${p > 0 ? "▲" : "▼"} ${num(Math.abs(p), Math.abs(p) < 10 ? 1 : 0)}%</span>`;
+}
+function spark(vals) {
+  vals = (vals || []).map(Number).filter(v => isFinite(v));
+  if (vals.length < 2 || !vals.some(v => v)) return "";
+  const W = 100, H = 30, max = Math.max(...vals) || 1, step = W / (vals.length - 1);
+  const pts = vals.map((v, i) => `${(i * step).toFixed(2)},${(H - 2 - (H - 4) * v / max).toFixed(2)}`);
+  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"><path class="sa" d="M0,${H} L${pts.join(" L")} L${W},${H} Z"/><path class="sl" d="M${pts.join(" L")}"/></svg>`;
+}
+// titolo di sezione con una riga che spiega a cosa serve
+const sec = (title, desc = "", extra = "") => `<div class="sec"><h2>${title}${extra ? ` <small>${extra}</small>` : ""}</h2>${desc ? `<p>${desc}</p>` : ""}</div>`;
+// giudizio semplice (Buono / Nella media / Da migliorare) con la posizione su una scala colorata
+function gauge(title, value, { good, ok, max, fmt = v => pctf(v, 0), explain = "", tipText = "" }) {
+  const head = `<div class="kpi" style="border:0;padding:0;box-shadow:none;background:none"><div class="l">${esc(title)}${info(tipText)}</div></div>`;
+  if (value == null || !isFinite(value)) return `<div class="card gauge">${head}<div class="gv">—</div><p>Servono più dati: torna a guardare tra qualche giorno.</p></div>`;
+  value = Math.round(value * 10) / 10;
+  const lv = value >= good ? ["good", "Buono"] : value >= ok ? ["warn", "Nella media"] : ["bad", "Da migliorare"];
+  const pos = value <= ok ? 33 * value / (ok || 1) : value <= good ? 33 + 33 * (value - ok) / ((good - ok) || 1) : 66 + 34 * Math.min(1, (value - good) / ((max - good) || 1));
+  return `<div class="card gauge">${head}
+    <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap"><span class="gv">${esc(fmt(value))}</span><span class="pill ${lv[0]}">${lv[1]}</span></div>
+    <div class="scale" aria-hidden="true"><i style="left:${Math.max(1, Math.min(99, pos)).toFixed(1)}%"></i></div><p>${explain}</p></div>`;
+}
+// colonne impilate (es. visitatori nuovi + di ritorno)
+function stackChart(rows, series, { label = r => r.x } = {}) {
+  if (!rows.length) return `<div class="empty">Nessun dato</div>`;
+  const W = 640, H = 200, L = 34, B = 22, T = 8, R = 4;
+  const tot = r => series.reduce((a, s) => a + Number(r[s.k] || 0), 0);
+  const max = niceMax(Math.max(...rows.map(tot), 0));
+  const iw = W - L - R, ih = H - T - B, slot = iw / rows.length, bw = Math.max(2, slot - 2);
+  let g = "";
+  for (let i = 0; i <= 2; i++) { const v = max * i / 2, y = T + ih - ih * i / 2; g += `<line class="gl" x1="${L}" x2="${W - R}" y1="${y}" y2="${y}"/><text x="${L - 6}" y="${y + 3.5}" text-anchor="end">${esc(num(v))}</text>`; }
+  const every = Math.ceil(rows.length / 10);
+  rows.forEach((r, i) => {
+    const x = L + i * slot + 1; let y = T + ih;
+    const t = `${esc(label(r))}<br>` + series.map(s => `${esc(s.label)}: <b>${esc(num(r[s.k] || 0))}</b>`).join("<br>");
+    series.forEach(s => { const h = max ? ih * Number(r[s.k] || 0) / max : 0; if (h > 0) { y -= h; g += `<rect class="${s.cls}" x="${x}" y="${y}" width="${bw}" height="${h}" rx="1.5"/>`; } });
+    g += `<rect class="hit" x="${L + i * slot}" y="${T}" width="${slot}" height="${ih}" data-tip="${esc(t)}"/>`;
+    if (i % every === 0) g += `<text x="${x + bw / 2}" y="${H - 6}" text-anchor="middle">${esc(label(r))}</text>`;
+  });
+  return `<div class="legend">${series.map(s => `<span><i class="${s.leg}"></i>${esc(s.label)}</span>`).join("")}</div><svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Grafico">${g}</svg>`;
+}
+const DAYS_IT = ["Lun", "Mar", "Mer", "Gio", "Ven", "Sab", "Dom"];
+const DAYS_LONG = ["lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica"];
+function heatmap(cells) {
+  const m = {}; let max = 0;
+  for (const c of cells || []) { m[c.w + "-" + c.h] = c.n; max = Math.max(max, c.n); }
+  if (!max) return `<div class="empty">Ancora nessuna visita nel periodo</div>`;
+  let h = `<div class="heat" role="img" aria-label="Visite per giorno della settimana e ora"><span></span>`;
+  for (let hr = 0; hr < 24; hr++) h += `<span class="hl">${hr % 3 === 0 ? hr : ""}</span>`;
+  for (let w = 1; w <= 7; w++) {
+    h += `<span class="dl">${DAYS_IT[w - 1]}</span>`;
+    for (let hr = 0; hr < 24; hr++) {
+      const n = m[w + "-" + hr] || 0, a = n ? 18 + 82 * n / max : 0;
+      h += `<span class="c"${n ? ` style="background:color-mix(in srgb, var(--series) ${a.toFixed(0)}%, var(--chip))"` : ""} data-tip="${esc(DAYS_LONG[w - 1])}, ore ${hr}:00–${hr}:59<br><b>${esc(num(n))}</b> ${n === 1 ? "visita" : "visite"}"></span>`;
+    }
+  }
+  return h + `</div><div class="heat-scale">meno <span style="background:var(--chip)"></span><span style="background:color-mix(in srgb, var(--series) 35%, var(--chip))"></span><span style="background:color-mix(in srgb, var(--series) 70%, var(--chip))"></span><span style="background:var(--series)"></span> più</div>`;
+}
 function sortable(tableEl, rows, cols, rowHtml, onClick) {
   let key = null, dir = -1;
   const body = tableEl.querySelector("tbody");
@@ -261,7 +346,7 @@ function sortable(tableEl, rows, cols, rowHtml, onClick) {
 
 // ------------------------------------------------------------------ dati
 const D = { ov: null, users: [], sessions: [], api: null, content: null, settings: {}, runs: null, bots: [], days: 30,
-  extra: null, state: null, botSlips: [], social: [], follows: [] };
+  extra: null, state: null, botSlips: [], social: [], follows: [], ins: null };
 const pub = name => fetch(`data/${name}?t=${Date.now()}`, { cache: "no-store" }).then(r => r.ok ? r.json() : null);
 async function loadAll() {
   D.days = Number($("period").value) || 30;
@@ -279,6 +364,7 @@ async function loadAll() {
     pub("slips.json"),
     pub("social.json"),
     pub("follows.json"),
+    rpc("admin_insights", { p_days: D.days }),
   ]);
   const val = (i, d) => res[i].status === "fulfilled" ? res[i].value : (console.warn(res[i].reason), d);
   D.ov = val(0, null); D.users = val(1, []) || []; D.sessions = val(2, []) || []; D.api = val(3, null);
@@ -289,8 +375,9 @@ async function loadAll() {
   const sl = val(9, []); D.botSlips = Array.isArray(sl) ? sl : [];
   const so = val(10, []); D.social = Array.isArray(so) ? so : (so?.items || []);
   const fo = val(11, []); D.follows = Array.isArray(fo) ? fo : [];
+  D.ins = val(12, null);
   const failed = res.filter(r => r.status === "rejected").map(r => r.reason?.message).filter(Boolean);
-  $("updated").textContent = `Aggiornato alle ${new Date().toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" })}` +
+  $("updated").textContent = `Dati aggiornati alle ${new Date().toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" })} · si aggiornano da soli ogni 2 minuti` +
     (failed.length ? ` · alcune parti non sono state caricate: ${[...new Set(failed)].join("; ")}` : "");
   $("reload").disabled = false;
   renderAll();
@@ -302,119 +389,246 @@ function renderAll() {
 
 // ------------------------------------------------------------------ Panoramica
 function alerts() {
+  // [livello, testo, scheda dove risolverlo]
   const out = [];
   const runs = D.api?.runs || [];
   const last = runs[0];
-  if (!last) out.push(["warn", "Nessun giro del cloud registrato finora: il primo arriva entro 15 minuti dalla pubblicazione."]);
+  if (!last) out.push(["warn", "Nessun giro del cloud registrato finora: il primo arriva entro 15 minuti dalla pubblicazione.", "api"]);
   else {
-    if (Date.now() - ts(last.ts) > 45 * 60000) out.push(["bad", `L'ultimo giro del cloud è di ${ago(last.ts)}: la sveglia potrebbe essersi fermata.`]);
-    if (last.ok === false) out.push(["bad", `L'ultimo giro ha avuto errori: ${String(last.error || "").slice(0, 180)}`]);
+    if (Date.now() - ts(last.ts) > 45 * 60000) out.push(["bad", `L'ultimo giro automatico è di ${ago(last.ts)}: la sveglia potrebbe essersi fermata.`, "api"]);
+    if (last.ok === false) out.push(["bad", `L'ultimo giro automatico ha avuto errori: ${String(last.error || "").slice(0, 180)}`, "api"]);
     const q = last.data?.quotas || {};
-    if (q.oddsapi_remaining != null && Number(q.oddsapi_remaining) < 50) out.push(["warn", `The Odds API: restano solo ${q.oddsapi_remaining} richieste questo mese.`]);
-    if (q.apifootball_remaining != null && Number(q.apifootball_remaining) < 10) out.push(["warn", `API-Football: restano ${q.apifootball_remaining} richieste oggi.`]);
+    if (q.oddsapi_remaining != null && Number(q.oddsapi_remaining) < 50) out.push(["warn", `The Odds API: restano solo ${q.oddsapi_remaining} richieste questo mese.`, "api"]);
+    if (q.apifootball_remaining != null && Number(q.apifootball_remaining) < 10) out.push(["warn", `API-Football: restano ${q.apifootball_remaining} richieste oggi.`, "api"]);
     const blocked = Object.entries(last.data?.state_quotas?.ai_blocked || {});
-    if (blocked.some(([m]) => m === "gemini-4-hydrogen")) out.push(["warn", "Gemini 4 Hydrogen ha finito la quota di oggi: l'IA usa i modelli successivi."]);
-    if (blocked.length >= 5) out.push(["bad", `${blocked.length} modelli Gemini sono senza quota: l'IA potrebbe fermarsi.`]);
+    if (blocked.some(([m]) => m === "gemini-4-hydrogen")) out.push(["warn", "Gemini 4 Hydrogen ha finito la quota di oggi: l'IA usa i modelli successivi.", "api"]);
+    if (blocked.length >= 5) out.push(["bad", `${blocked.length} modelli Gemini sono senza quota: l'IA potrebbe fermarsi.`, "api"]);
   }
   const sys = D.ov?.system;
-  if (sys && sys.db_bytes > FREE_DB_BYTES * 0.8) out.push(["warn", `Database al ${pctf(100 * sys.db_bytes / FREE_DB_BYTES, 0)} del piano gratuito.`]);
+  if (sys && sys.db_bytes > FREE_DB_BYTES * 0.8) out.push(["warn", `Database al ${pctf(100 * sys.db_bytes / FREE_DB_BYTES, 0)} del piano gratuito.`, "api"]);
   const stale = (D.content?.slips || []).filter(s => s.status === "pending" && s.first_kickoff && Date.now() - ts(s.first_kickoff) > 3 * 86400000);
-  if (stale.length) out.push(["warn", `${stale.length === 1 ? "1 schedina risulta" : stale.length + " schedine risultano"} ancora in corso a 3+ giorni dalla partita: controllale in "Gioco e contenuti".`]);
-  if (D.settings.maintenance === true) out.push(["warn", "La manutenzione è attiva: nessuno può giocare né commentare."]);
-  if (D.settings.ai_paused === true) out.push(["warn", "L'IA è in pausa dalla dashboard."]);
-  if ((D.settings.bots_paused || []).length) out.push(["warn", `Agenti in pausa: ${(D.settings.bots_paused || []).join(", ")}.`]);
+  if (stale.length) out.push(["warn", `${stale.length === 1 ? "1 schedina risulta" : stale.length + " schedine risultano"} ancora in corso a 3+ giorni dalla partita.`, "game"]);
+  if (D.settings.maintenance === true) out.push(["warn", "La manutenzione è attiva: nessuno può giocare né commentare.", "settings"]);
+  if (D.settings.ai_paused === true) out.push(["warn", "L'IA è in pausa dalla dashboard.", "settings"]);
+  if ((D.settings.bots_paused || []).length) out.push(["warn", `Agenti in pausa: ${(D.settings.bots_paused || []).join(", ")}.`, "agents"]);
   if (D.bots.length) {
     const idle = agentStats().filter(a => !a.paused && !(a.lastAct > Date.now() - 86400000));
-    if (idle.length >= 3) out.push(["warn", `${idle.length} agenti non giocano né scrivono da più di 24 ore: ${idle.map(a => a.name).join(", ")}.`]);
+    if (idle.length >= 3) out.push(["warn", `${idle.length} agenti non giocano né scrivono da più di 24 ore: ${idle.map(a => a.name).join(", ")}.`, "agents"]);
   }
-  if (D.state?.updated_at && Date.now() - ts(D.state.updated_at) > 60 * 60000) out.push(["bad", `I dati pubblicati del sito sono fermi da ${ago(D.state.updated_at)}.`]);
+  if (D.state?.updated_at && Date.now() - ts(D.state.updated_at) > 60 * 60000) out.push(["bad", `I dati pubblicati del sito sono fermi da ${ago(D.state.updated_at)}.`, "api"]);
   const coolNow = (D.extra?.cooldowns || []).filter(c => ts(c.until) > Date.now());
-  if (coolNow.length >= 4) out.push(["warn", `${coolNow.length} modelli IA in pausa in questo momento (${coolNow.map(c => c.model).join(", ")}).`]);
-  if (D.extra && !(D.extra.llm_keys || []).some(k => k.present)) out.push(["warn", "La chat IA non ha una chiave OpenRouter: risponde solo con i testi di riserva."]);
+  if (coolNow.length >= 4) out.push(["warn", `${coolNow.length} modelli IA in pausa in questo momento (${coolNow.map(c => c.model).join(", ")}).`, "api"]);
+  if (D.extra && !(D.extra.llm_keys || []).some(k => k.present)) out.push(["warn", "La chat IA non ha una chiave OpenRouter: risponde solo con i testi di riserva.", "api"]);
   const banned = D.users.filter(u => u.banned_at).length;
-  if (banned) out.push(["", `${banned} account sospesi.`]);
+  if (banned) out.push(["", `${banned === 1 ? "1 account sospeso" : banned + " account sospesi"}.`, "users"]);
   return out;
 }
+// semafori dei servizi in cima alla panoramica
+function services() {
+  const out = [];
+  const last = (D.api?.runs || [])[0];
+  const runAge = last ? Date.now() - ts(last.ts) : Infinity;
+  out.push(["Giri automatici", !last || runAge > 45 * 60000 || last.ok === false ? "bad" : runAge > 25 * 60000 ? "warn" : "", last ? `ultimo ${ago(last.ts)}` : "nessuno"]);
+  const pubAge = D.state?.updated_at ? Date.now() - ts(D.state.updated_at) : Infinity;
+  out.push(["Dati del sito", pubAge > 60 * 60000 ? "bad" : pubAge > 35 * 60000 ? "warn" : "", D.state?.updated_at ? `aggiornati ${ago(D.state.updated_at)}` : "non letti"]);
+  const blocked = Object.keys(last?.data?.state_quotas?.ai_blocked || {}).length;
+  const coolNow = (D.extra?.cooldowns || []).filter(c => ts(c.until) > Date.now()).length;
+  const paused = Math.max(blocked, coolNow);
+  out.push(["IA", D.settings.ai_paused ? "warn" : paused >= 5 ? "bad" : paused >= 2 ? "warn" : "", D.settings.ai_paused ? "in pausa" : paused ? `${paused} ${paused === 1 ? "modello" : "modelli"} in pausa` : "tutti i modelli disponibili"]);
+  const db = D.ov?.system?.db_bytes;
+  if (db) out.push(["Database", db > FREE_DB_BYTES * 0.9 ? "bad" : db > FREE_DB_BYTES * 0.7 ? "warn" : "", `${pctf(100 * db / FREE_DB_BYTES, 0)} dello spazio gratuito`]);
+  return out;
+}
+let ovMetric = "visitors";
 function renderOverview() {
   const o = D.ov;
-  if (!o) { $("tab-overview").innerHTML = `<div class="card empty">Dati non disponibili</div>`; return; }
-  const u = o.users, a = o.active, g = o.game, s = o.social, r = o.retention, x = D.extra;
+  if (!o) { $("tab-overview").innerHTML = `<div class="card empty">Dati non disponibili: premi il pulsante di aggiornamento.</div>`; return; }
+  const u = o.users, a = o.active, g = o.game, s = o.social, r = o.retention, x = D.extra, I = D.ins;
+  const C = I?.compare?.cur || {}, P = I?.compare?.prev || null;
+  const pv = k => P ? P[k] : null;
   const ag = D.bots.length ? agentStats() : [];
   const margin = g.staked > 0 ? 100 * (g.staked - g.returned) / g.staked : null;
-  const al = alerts();
+  const al = alerts(), svc = services();
   const byDay = o.by_day || [];
   const dayLbl = r => dshort(r.d);
-  const hours = Array.from({ length: 24 }, (_, h) => ({ x: String(h).padStart(2, "0"), v: (o.hours.find(x => x.h === h) || {}).n || 0 }));
-  $("tab-overview").innerHTML = `
-    ${al.length ? `<div class="card" style="margin-bottom:12px"><h3>Da controllare</h3><div class="grid" style="gap:6px">${al.map(([lv, t]) =>
-      `<div><span class="pill ${lv}">${lv === "bad" ? "⛔ Problema" : lv === "warn" ? "⚠️ Attenzione" : "ℹ️ Info"}</span> ${esc(t)}</div>`).join("")}</div></div>` :
-      `<div class="card" style="margin-bottom:12px"><span class="pill good">✓ Tutto regolare</span> <span class="sub">Cloud, quote API, database e impostazioni senza problemi.</span></div>`}
-    <h2>Iscritti e attività <small>periodo: ${D.days} giorni</small></h2>
-    <div class="kpis">
-      ${kpi("Iscritti", num(u.total), `+${num(u.new_7d)} in 7 giorni · +${num(u.new_30d)} in 30`)}
-      ${kpi("Nuovi oggi", num(u.new_1d), `${num(u.signed_in_1d)} accessi nelle ultime 24 h`)}
-      ${kpi("Online ora", num(a.online_now), "attivi negli ultimi 5 minuti", "Persone e visitatori con l'app aperta negli ultimi 5 minuti")}
-      ${kpi("Attivi oggi", num(a.dau), `di cui iscritti ${num(a.dau_users)}`, "Utenti unici (iscritti + visitatori) nelle ultime 24 ore")}
-      ${kpi("Attivi 7 giorni", num(a.wau), `iscritti ${num(a.wau_users)}`)}
-      ${kpi("Attivi 30 giorni", num(a.mau), `iscritti ${num(a.mau_users)}`)}
-      ${kpi("Visitatori", num(a.visitors), `${num(a.anon_visitors)} mai iscritti`, "Dispositivi unici nel periodo")}
-      ${kpi("Sessioni", num(a.sessions), `${num(a.avg_hits, 1)} azioni per sessione`)}
-      ${kpi("Durata media", dur(a.avg_session_s), `rimbalzo ${pctf(a.bounce_pct)}`, "Rimbalzo: sessioni con una sola schermata")}
-      ${kpi("Ritorno dopo 1 giorno", pctf(r.d1_pct), `dopo 7 giorni ${pctf(r.d7_pct)}`, "Iscritti tornati almeno 1 (o 7) giorni dopo l'iscrizione")}
-      ${kpi("Conversione", pctf(r.visitor_to_signup_pct), `${num(r.returning_users)} iscritti tornati più giorni`, "Dispositivi che hanno poi fatto l'accesso")}
-      ${kpi("Mai giocato", num(u.never_played), `${num(u.banned)} sospesi · ${num(u.reloads)} ricariche`)}
+  const serie = k => byDay.map(d => d[k] || 0);
+  const per = D.days === 365 ? "nell'ultimo anno" : `negli ultimi ${D.days} giorni`;
+
+  // ---- stato generale
+  const bad = al.filter(x => x[0] === "bad").length, warn = al.filter(x => x[0] === "warn").length;
+  const lv = bad ? "bad" : warn ? "warn" : "good";
+  const title = lv === "good" ? "Tutto funziona" : `${bad + warn} ${bad + warn === 1 ? "cosa da controllare" : "cose da controllare"}`;
+  const interactions = ["comments", "posts", "reactions", "follows", "shares"].reduce((t, k) => t + Number(C[k] || 0), 0);
+  const interPrev = P ? ["comments", "posts", "reactions", "follows", "shares"].reduce((t, k) => t + Number(P[k] || 0), 0) : null;
+  const lead = I ? `${per[0].toUpperCase() + per.slice(1)}: <b>${num(C.active)}</b> ${C.active === 1 ? "persona ha" : "persone hanno"} usato CombiBet, ` +
+    `<b>${num(C.signups)}</b> ${C.signups === 1 ? "nuovo iscritto" : "nuovi iscritti"}, <b>${num(C.slips)}</b> ${C.slips === 1 ? "schedina giocata" : "schedine giocate"} e <b>${num(interactions)}</b> interazioni (commenti, reazioni, follow…).` : "";
+  const hero = `<div class="card hero ${lv}">
+    <div class="hero-ic" aria-hidden="true">${lv === "good" ? "✓" : lv === "warn" ? "!" : "⛔"}</div>
+    <div style="min-width:0">
+      <h3>${esc(title)}</h3>
+      ${lead ? `<p class="lead">${lead}</p>` : ""}
+      <div class="svcs">${svc.map(([k, l, t]) => `<span class="svc"><span class="dot ${l}"></span><b>${esc(k)}</b> ${esc(t)}</span>`).join("")}</div>
+      <div class="live">
+        <span class="pill good"><span class="pulse"></span> ${num(a.online_now)} online ora</span>
+        <span class="pill">${num(a.dau)} attivi oggi</span>
+        <span class="pill">${num(u.total)} iscritti in tutto</span>
+        <span class="pill">+${num(u.new_1d)} iscritti oggi</span>
+      </div>
+      ${al.length ? `<div class="alist">${al.map(([l, t, tab]) => `<div class="aitem ${l}"><span>${l === "bad" ? "⛔" : l === "warn" ? "⚠️" : "ℹ️"} ${esc(t)}</span>${tab ? `<button class="btn sm" type="button" data-go="${tab}">Apri</button>` : ""}</div>`).join("")}</div>` : ""}
+    </div></div>`;
+
+  // ---- numeri principali con confronto
+  const main = `<div class="kpis big" style="margin-top:12px">
+    ${kpi("Persone attive", num(C.active ?? a.mau), "iscritti e visitatori che hanno aperto l'app", "Persone diverse (iscritte o no) che hanno aperto CombiBet nel periodo. La freccia confronta con il periodo precedente della stessa durata.", { delta: delta(C.active, pv("active")), spark: spark(serie("visitors")) })}
+    ${kpi("Nuovi iscritti", num(C.signups ?? u.new_30d), `${num(u.total)} iscritti in tutto`, "Account creati nel periodo.", { delta: delta(C.signups, pv("signups")), spark: spark(serie("signups")) })}
+    ${kpi("Schedine giocate", num(C.slips ?? g.slips), `da ${num(C.players)} ${C.players === 1 ? "giocatore" : "giocatori"}${C.won_pct != null ? ` · vinte ${pctf(C.won_pct, 0)}` : ""}`, "Schedine giocate dalle persone (non dagli agenti) nel periodo.", { delta: delta(C.slips, pv("slips")), spark: spark(serie("slips")) })}
+    ${kpi("Tempo medio per visita", C.avg_session_s != null ? esc(dur(C.avg_session_s)) : esc(dur(a.avg_session_s)), `${num(a.avg_hits, 1)} schermate per visita`, "Quanto resta in media una persona ogni volta che apre CombiBet. Più è alto, più l'app interessa.", { delta: delta(C.avg_session_s, pv("avg_session_s"), { fmt: v => dur(v) }) })}
+    ${kpi("Interazioni", num(interactions), `${num(C.comments)} commenti · ${num(C.reactions)} reazioni · ${num(C.follows)} follow`, "Commenti, post, reazioni, follow e condivisioni fatti dalle persone nel periodo.", { delta: delta(interactions, interPrev), spark: spark(serie("comments")) })}
+    ${kpi("Puntato dalle persone", eur0(C.staked ?? 0), `puntata media ${eur(g.avg_stake)}`, "Somma delle puntate (soldi virtuali) delle schedine giocate nel periodo.", { delta: delta(C.staked, pv("staked"), { fmt: eur0 }) })}
+  </div>`;
+
+  // ---- percorso dei nuovi iscritti
+  let funnel = "";
+  if (I?.funnel) {
+    const f = I.funnel, base = Math.max(f.signups, 1);
+    const steps = [
+      ["Hanno giocato almeno una schedina", "", f.played],
+      ["…già nelle prime 24 ore", "si sono attivati subito", f.played_24h],
+      ["Hanno commentato, reagito o seguito", "", f.social],
+      ["Sono tornati un altro giorno", "", f.returned],
+    ];
+    if (f.returned_7d_base) steps.push(["Sono tornati dopo una settimana", `su ${num(f.returned_7d_base)} iscritti da almeno 7 giorni`, f.returned_7d, f.returned_7d_base]);
+    const conv = f.visitors ? 100 * f.signups / f.visitors : null;
+    const act = f.signups ? 100 * f.played / f.signups : null;
+    funnel = sec("Percorso dei nuovi arrivati", `Dalla prima visita al gioco ${per}: quanti visitatori si iscrivono e cosa fanno poi gli iscritti.`) +
+      `<div class="card"><div class="fhead">
+        <div><div class="fbig">${num(f.visitors)}</div><div class="sub">visitatori</div></div>
+        <div class="farrow" aria-hidden="true">→<small>${pctf(conv, 0)}</small></div>
+        <div><div class="fbig">${num(f.signups)}</div><div class="sub">si sono iscritti</div></div>
+      </div>
+      ${f.signups ? `<div class="sub" style="margin:14px 0 8px;font-weight:650">Dei ${num(f.signups)} nuovi iscritti:</div><div class="funnel">${steps.map(([k, sub, n, of]) => { const b = of || base, p = 100 * n / b; return `<div class="fstep">
+        <div class="k">${esc(k)}${sub ? `<small>${esc(sub)}</small>` : ""}</div>
+        <div class="fbar"><div style="width:${Math.max(1.5, p).toFixed(1)}%">${p >= 14 ? pctf(p, 0) : ""}</div></div>
+        <div class="p"><b>${num(n)}</b><small>${pctf(p, 0)}</small></div></div>`; }).join("")}</div>` : `<div class="empty">Nessun nuovo iscritto ${per}</div>`}
+        <div class="callout">${conv != null ? `Su <b>100 visitatori</b>, circa <b>${num(conv, 0)}</b> si iscrivono` : "Ancora nessun visitatore nel periodo"}${act != null ? ` e su 100 iscritti <b>${num(act, 0)}</b> giocano almeno una schedina` : ""}.${f.median_first_slip_h != null ? ` Di solito la prima schedina arriva <b>${f.median_first_slip_h < 1 ? "entro un'ora" : f.median_first_slip_h < 24 ? `dopo circa ${num(f.median_first_slip_h, 0)} ore` : `dopo circa ${num(f.median_first_slip_h / 24, 0)} giorni`}</b> dall'iscrizione.` : ""}</div></div>`;
+  }
+
+  // ---- fedelta'
+  const stick = a.mau ? 100 * a.dau / a.mau : null;
+  let loyalty = sec("Fedeltà", "Le persone tornano? Tre indicatori con un giudizio semplice, e chi rischia di andarsene.") +
+    `<div class="grid g3">
+      ${gauge("Abitudine quotidiana", stick, { good: 20, ok: 10, max: 50, tipText: "Attivi oggi diviso attivi negli ultimi 30 giorni. Nelle app social il 20% o più è considerato buono.", explain: stick != null ? `Su 100 persone attive nel mese, <b>${num(stick, 0)}</b> aprono l'app ogni giorno.` : "" })}
+      ${gauge("Tornano il giorno dopo", r.d1_pct, { good: 40, ok: 25, max: 80, tipText: "Iscritti che hanno riaperto l'app almeno un giorno dopo l'iscrizione. 40% o più è buono.", explain: r.d1_pct != null ? `<b>${num(r.d1_pct, 0)}</b> iscritti su 100 tornano dopo il primo giorno.` : "" })}
+      ${gauge("Tornano dopo una settimana", r.d7_pct, { good: 20, ok: 10, max: 60, tipText: "Iscritti che hanno riaperto l'app almeno 7 giorni dopo l'iscrizione. 20% o più è buono.", explain: r.d7_pct != null ? `<b>${num(r.d7_pct, 0)}</b> iscritti su 100 sono ancora qui dopo 7 giorni.` : "" })}
+    </div>`;
+  if (I?.loyalty) {
+    const L = I.loyalty, tot = L.total || 1;
+    const risk = I.at_risk || [];
+    loyalty += `<div class="grid g2" style="margin-top:12px">
+      <div class="card"><h3>Stato degli iscritti ${info("Attivi: aperta l'app negli ultimi 7 giorni. A rischio: l'ultima volta 8-30 giorni fa. Dormienti: più di 30 giorni fa.")}</h3>
+        <div class="stackbar" role="img" aria-label="Attivi ${L.active}, a rischio ${L.at_risk}, dormienti ${L.dormant}">
+          <div class="c-good" style="width:${100 * L.active / tot}%" data-tip="Attivi: <b>${num(L.active)}</b>"></div>
+          <div class="c-warn" style="width:${100 * L.at_risk / tot}%" data-tip="A rischio: <b>${num(L.at_risk)}</b>"></div>
+          <div class="c-mute" style="width:${100 * L.dormant / tot}%" data-tip="Dormienti: <b>${num(L.dormant)}</b>"></div></div>
+        <div class="legend"><span><i class="c-good"></i>Attivi <b>${num(L.active)}</b> (${pctf(100 * L.active / tot, 0)})</span><span><i class="c-warn"></i>A rischio <b>${num(L.at_risk)}</b></span><span><i class="c-mute"></i>Dormienti <b>${num(L.dormant)}</b></span></div>
+        <div class="callout">${L.at_risk ? `<b>${num(L.at_risk)}</b> ${L.at_risk === 1 ? "persona non apre" : "persone non aprono"} l'app da 1-4 settimane: una notifica può riportarle.` : "Nessuno a rischio di abbandono in questo momento."}
+          ${I.economy ? ` Intanto <b>${num(I.economy.in_profit)}</b> iscritti sono sopra il saldo iniziale, <b>${num(I.economy.broke)}</b> sono a zero.` : ""}</div></div>
+      <div class="card"><h3>Da richiamare <span class="sub">i più attivi tra chi non si vede da 8-30 giorni</span></h3>
+        ${risk.length ? `<div class="tw" style="border:0"><table><thead><tr><th>Persona</th><th>Ultima volta</th><th class="n">Schedine</th><th></th></tr></thead><tbody>${risk.map(t => `
+          <tr class="click" data-id="${esc(t.id)}"><td><div class="uname">${avatar(t)}<b>${esc(t.username)}</b></div></td><td class="nw">${esc(ago(t.last_seen))}</td><td class="n">${num(t.slips)}</td>
+          <td class="n"><button class="btn sm" type="button" data-notify="${esc(t.id)}">Scrivigli</button></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">Nessuno da richiamare: ottimo!</div>`}</div>
+    </div>`;
+  }
+
+  // ---- quando usano l'app
+  let when = "";
+  if (I) {
+    const hm = I.heatmap || [];
+    const peak = hm.reduce((b, c) => c.n > (b?.n || 0) ? c : b, null);
+    const byW = Array.from({ length: 7 }, (_, i) => hm.filter(c => c.w === i + 1).reduce((t, c) => t + c.n, 0));
+    const bestW = byW.indexOf(Math.max(...byW));
+    const nr = (I.new_ret || []).map(d => ({ ...d, x: dshort(d.d + "T12:00:00") }));
+    const newTot = nr.reduce((t, d) => t + d.new, 0), retTot = nr.reduce((t, d) => t + d.ret, 0);
+    when = sec("Quando e chi", "In quali giorni e a che ora si usa CombiBet (utile per scegliere quando mandare avvisi e post), e quanti visitatori sono nuovi o di ritorno.") +
+      `<div class="grid g2">
+        <div class="card"><h3>Visite per giorno e ora <span class="sub">ora italiana</span></h3>${heatmap(hm)}
+          ${peak ? `<div class="callout">Momento più affollato: <b>${DAYS_LONG[peak.w - 1]} alle ${peak.h}</b>. Giorno più attivo: <b>${DAYS_LONG[bestW]}</b>.</div>` : ""}</div>
+        <div class="card"><h3>Visitatori nuovi e di ritorno ${info("Nuovo: il dispositivo è entrato per la prima volta quel giorno. Di ritorno: era già venuto prima.")}</h3>
+          ${stackChart(nr, [{ k: "ret", label: "Di ritorno", cls: "bar", leg: "c-ser" }, { k: "new", label: "Nuovi", cls: "bar2", leg: "c-ser2" }])}
+          ${newTot + retTot ? `<div class="callout">Ogni giorno in media il <b>${num(100 * retTot / (newTot + retTot), 0)}%</b> dei visitatori è già stato su CombiBet.</div>` : ""}</div>
+      </div>`;
+  }
+
+  // ---- andamento giorno per giorno (un grafico grande con scelta della misura)
+  const METRICS = { visitors: ["Visitatori", "visitatori diversi"], users: ["Iscritti attivi", "iscritti che hanno aperto l'app"], signups: ["Iscrizioni", "nuovi account"], slips: ["Schedine", "schedine giocate dalle persone"], comments: ["Commenti", "commenti scritti"], sessions: ["Visite", "aperture dell'app"] };
+  if (!METRICS[ovMetric]) ovMetric = "visitors";
+  const tot = byDay.reduce((t, d) => t + (d[ovMetric] || 0), 0);
+  const best = byDay.reduce((b, d) => (d[ovMetric] || 0) > (b?.[ovMetric] || 0) ? d : b, null);
+  const trend = sec("Andamento giorno per giorno", "Scegli cosa vedere: ogni colonna è un giorno (ora italiana).") +
+    `<div class="card"><div class="toolbar" style="justify-content:space-between"><div class="seg" id="ovMetric" role="group" aria-label="Misura del grafico" style="flex-wrap:wrap">${Object.entries(METRICS).map(([k, [l]]) =>
+      `<button type="button" data-m="${k}" class="${k === ovMetric ? "on" : ""}">${esc(l)}</button>`).join("")}</div>
+      <span class="sub">${best && best[ovMetric] ? `media <b>${num(tot / (byDay.length || 1), 1)}</b> al giorno · record <b>${num(best[ovMetric])}</b> il ${esc(dshort(best.d))}` : "nessun dato nel periodo"}</span></div>
+      ${colChart(byDay.map(r => ({ ...r, v: r[ovMetric] || 0 })), { label: dayLbl, tipFn: r => `${esc(dshort(r.d))}<br><b>${esc(num(r[ovMetric] || 0))}</b> ${esc(METRICS[ovMetric][1])}` })}
+      <div style="margin-top:10px">${card("A che ora", colChart(Array.from({ length: 24 }, (_, h) => ({ x: String(h).padStart(2, "0"), v: (o.hours.find(x => x.h === h) || {}).n || 0 })), { label: r => r.x, tipFn: r => `ore ${r.x}:00<br><b>${num(r.v)}</b> visite` }), "visite per ora, tutto il periodo").replace('class="card"', 'class="card" style="border:0;padding:0;box-shadow:none"')}</div></div>`;
+
+  // ---- gioco e social
+  const game = sec("Gioco e community", "Come giocano le persone (soldi virtuali) e quanto partecipano alla parte social.") +
+    `<div class="kpis big six">
+      ${kpi("Schedine in corso", num(g.pending), `${eur(g.at_risk)} in gioco adesso`, "Schedine delle persone non ancora chiuse.")}
+      ${kpi("Vinte / perse", `${num(g.won)} / ${num(g.lost)}`, `su ${num(g.slips)} schedine in tutto`, "Schedine delle persone dall'inizio: vinte e perse.")}
+      ${kpi("Margine del banco", pctf(margin), "quanto perdono le persone in media", "Su 100 € puntati, quanti non tornano indietro: (puntato − vinto) ÷ puntato, sulle schedine chiuse.")}
+      ${kpi("Quota media", num(g.avg_odds, 2), `${num(g.avg_legs, 1)} partite per schedina · ${num(g.systems)} sistemi`, "Più è alta, più le persone rischiano.")}
+      ${kpi("Saldo di tutti", eur0(g.bankroll_total), `${num(u.never_played)} iscritti non hanno mai giocato · ${num(u.reloads)} ricariche`, "Somma dei saldi virtuali di tutti gli iscritti.")}
+      ${kpi("Giocatori in tutto", num(I?.economy?.players_ever ?? (u.total - u.never_played)), `${pctf(u.total ? 100 * (u.total - u.never_played) / u.total : null, 0)} degli iscritti`, "Iscritti che hanno giocato almeno una schedina.")}
     </div>
-    <div class="grid g2" style="margin-top:12px">
-      ${card("Iscrizioni al giorno", colChart(byDay.map(r => ({ ...r, v: r.signups })), { label: dayLbl }))}
-      ${card("Visitatori unici al giorno", colChart(byDay.map(r => ({ ...r, v: r.visitors })), { label: dayLbl }))}
-      ${card("Iscritti attivi al giorno", colChart(byDay.map(r => ({ ...r, v: r.users })), { label: dayLbl }))}
-      ${card("Schedine giocate dalle persone al giorno", colChart(byDay.map(r => ({ ...r, v: r.slips })), { label: dayLbl }))}
-      ${card("A che ora usano l'app", colChart(hours, { label: r => r.x, tipFn: r => `ore ${r.x}:00<br><b>${num(r.v)}</b> sessioni` }), "ora italiana")}
-      ${card("Commenti al giorno", colChart(byDay.map(r => ({ ...r, v: r.comments })), { label: dayLbl }))}
-    </div>
-    <h2>Gioco e social</h2>
-    <div class="kpis">
-      ${kpi("Schedine", num(g.slips), `${num(g.pending)} in corso · ${num(g.won)} vinte · ${num(g.lost)} perse`)}
-      ${kpi("Puntato", eur(g.staked), `restituito ${eur(g.returned)}`)}
-      ${kpi("Margine del banco", pctf(margin), "quanto perdono le persone in media", "(puntato - vinto) / puntato sulle schedine chiuse")}
-      ${kpi("In gioco ora", eur(g.at_risk), `saldo totale persone ${eur(g.bankroll_total)}`)}
-      ${kpi("Puntata media", eur(g.avg_stake), `quota media ${num(g.avg_odds, 2)} · ${num(g.avg_legs, 1)} partite`)}
-      ${kpi("Sistemi", num(g.systems), "schedine a sistema")}
-      ${kpi("Commenti", num(s.comments), `${num(s.shares)} condivisioni`)}
-      ${kpi("Follow", num(s.follows), `${num(s.reactions)} reazioni`)}
-      ${kpi("Notifiche", num(s.notifications), `${num(s.unread)} non lette`)}
-      ${kpi("Profili curati", num(s.avatars), `${num(s.bios)} con bio`, "Persone con foto/avatar")}
-      ${x ? kpi("Post delle persone", num(x.people_posts.period), `${num(x.people_posts.authors)} autori · ${num(x.people_posts.total)} in tutto`) : ""}
-      ${x ? kpi("Avvisi push attivi", num(x.push.devices), `${num(x.push.users)} persone (${pctf(x.push.pct_users, 0)}) · +${num(x.push.new_7d)} in 7 giorni`, "Dispositivi che ricevono le notifiche anche ad app chiusa") : ""}
-      ${x ? kpi("Seguono", num(x.follows.people_to_people + x.follows.people_to_agents), `${num(x.follows.people_to_agents)} agenti · ${num(x.follows.people_to_people)} persone`) : ""}
-    </div>
-    ${ag.length ? `<h2>Agenti IA <small><a href="#agents" id="goAgents">vedi tutti</a></small></h2>
-    <div class="kpis">
-      ${kpi("Agenti attivi 24 h", `${num(ag.filter(a => a.lastAct > Date.now() - 86400000).length)}<span class="sub"> / ${num(ag.length)}</span>`, `${num(ag.filter(a => a.paused).length)} in pausa`)}
-      ${kpi("Giocate agenti 24 h", num(ag.reduce((t, a) => t + a.slips24, 0)), `${num(ag.reduce((t, a) => t + a.pending, 0))} schedine in corso`)}
-      ${kpi("Social agenti 24 h", num(ag.reduce((t, a) => t + a.social24, 0)), `${num(ag.reduce((t, a) => t + a.replies, 0))} risposte alle persone in tutto`)}
-      ${kpi("Patrimonio agenti", eur0(ag.reduce((t, a) => t + a.equity, 0)), `ROI medio ${pctf(ag.reduce((t, a) => t + (a.roi || 0), 0) / ag.length)}`)}
-      ${kpi("In testa", esc([...ag].sort((p, q) => q.equity - p.equity)[0].name), eur([...ag].sort((p, q) => q.equity - p.equity)[0].equity))}
-      ${kpi("Interazioni persone → agenti", num(ag.reduce((t, a) => t + a.peopleComments + a.peopleReactions + a.peopleFollowers + a.peopleShares, 0)), "commenti, reazioni, condivisioni, follow")}
-    </div>` : ""}
-    <div class="grid g3" style="margin-top:12px">
-      ${card("Da dove si collegano", hbars(o.breakdown.platform, { label: r => PLATFORM_NAMES[r.k] || r.k }), "visitatori unici")}
+    <div class="sub" style="margin:14px 0 8px;font-weight:650">Community</div>
+    <div class="kpis big six">
+      ${kpi("Commenti", num(s.comments), `${num(s.shares)} condivisioni · ${num(s.reactions)} reazioni`, "Totale dall'inizio.")}
+      ${kpi("Follow", num(s.follows), x ? `${num(x.follows.people_to_agents)} verso agenti · ${num(x.follows.people_to_people)} tra persone` : "", "Quante volte qualcuno ha iniziato a seguire un altro profilo.")}
+      ${x ? kpi("Post delle persone", num(x.people_posts.period), `${num(x.people_posts.authors)} autori · ${num(x.people_posts.total)} in tutto`, `Post scritti ${per}.`) : ""}
+      ${x ? kpi("Avvisi sul telefono", num(x.push.devices), `${num(x.push.users)} persone (${pctf(x.push.pct_users, 0)} degli iscritti)`, "Dispositivi che ricevono le notifiche anche ad app chiusa.") : ""}
+      ${kpi("Notifiche lette", pctf(s.notifications ? 100 * (s.notifications - s.unread) / s.notifications : null, 0), `${num(s.unread)} ancora da leggere su ${num(s.notifications)}`, "Quante notifiche dentro l'app sono state aperte.")}
+      ${kpi("Profili completi", num(s.avatars), `${num(s.bios)} con una descrizione`, "Iscritti con foto o avatar scelto.")}
+    </div>`;
+
+  const agents = ag.length ? sec(`Agenti IA <small><a href="#agents" data-go="agents">vedi tutti →</a></small>`, "Gli agenti automatici che giocano e scrivono sul social.") + `<div class="kpis">
+      ${kpi("Attivi nelle ultime 24 ore", `${num(ag.filter(a => a.lastAct > Date.now() - 86400000).length)}<span class="sub"> / ${num(ag.length)}</span>`, `${num(ag.filter(a => a.paused).length)} in pausa`, "Agenti che hanno giocato o scritto qualcosa nelle ultime 24 ore.")}
+      ${kpi("Schedine degli agenti 24 h", num(ag.reduce((t, a) => t + a.slips24, 0)), `${num(ag.reduce((t, a) => t + a.pending, 0))} in corso`)}
+      ${kpi("Post e commenti 24 h", num(ag.reduce((t, a) => t + a.social24, 0)), `${num(ag.reduce((t, a) => t + a.replies, 0))} risposte alle persone in tutto`)}
+      ${kpi("Il migliore", esc([...ag].sort((p, q) => q.equity - p.equity)[0].name), `patrimonio ${eur0([...ag].sort((p, q) => q.equity - p.equity)[0].equity)}`)}
+      ${kpi("Le persone con gli agenti", num(ag.reduce((t, a) => t + a.peopleComments + a.peopleReactions + a.peopleFollowers + a.peopleShares, 0)), "commenti, reazioni, condivisioni e follow ricevuti", "Interazioni delle persone con i profili degli agenti.")}
+    </div>` : "";
+
+  const where = sec("Da dove arrivano", "Dispositivi, paesi e canali delle persone. I dettagli sono nella sezione Visite e dispositivi.") + `<div class="grid g3">
+      ${card("Dispositivo", hbars(o.breakdown.platform, { label: r => PLATFORM_NAMES[r.k] || r.k }), "visitatori diversi")}
       ${card("Paesi", hbars(o.breakdown.country, { label: r => country(r.k), max: 8 }))}
-      ${card("Provenienza iscritti", hbars(o.breakdown.signup_source), "primo arrivo")}
-      ${x ? card("Notifiche mandate", (x.notifications || []).length ? `<div class="tw"><table><thead><tr><th>Tipo</th><th class="n">Mandate</th><th class="n">Lette</th></tr></thead><tbody>${x.notifications.map(r => `
-          <tr><td>${esc(NOTIF_NAMES[r.k] || r.k)}</td><td class="n">${num(r.n)}</td><td class="n">${pctf(r.read_pct, 0)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">Nessuna notifica</div>`, `ultimi ${D.days} giorni`) : ""}
-      ${x ? card("Avvisi push per tipo di dispositivo", hbars(x.push.by_type)) : ""}
-      ${x ? card("Ritorno per settimana di iscrizione", (x.cohorts || []).length ? `<div class="tw"><table><thead><tr><th>Settimana</th><th class="n">Iscritti</th><th class="n">Sett. 1</th><th class="n">Sett. 2</th><th class="n">Sett. 4</th></tr></thead><tbody>${x.cohorts.map(c => {
+      ${card("Come hanno scoperto CombiBet", hbars(o.breakdown.signup_source), "iscritti")}
+      ${x ? card("Notifiche mandate", (x.notifications || []).length ? `<div class="tw" style="border:0"><table><thead><tr><th>Tipo</th><th class="n">Mandate</th><th class="n">Lette</th></tr></thead><tbody>${x.notifications.map(r => `
+          <tr><td>${esc(NOTIF_NAMES[r.k] || r.k)}</td><td class="n">${num(r.n)}</td><td class="n">${pctf(r.read_pct, 0)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">Nessuna notifica</div>`, per) : ""}
+      ${x ? card("Avvisi sul telefono per tipo", hbars(x.push.by_type)) : ""}
+      ${x ? card("Ritorno per settimana di iscrizione", (x.cohorts || []).length ? `<div class="tw" style="border:0"><table><thead><tr><th>Iscritti dal</th><th class="n">Quanti</th><th class="n">Sett. 1</th><th class="n">Sett. 2</th><th class="n">Sett. 4</th></tr></thead><tbody>${x.cohorts.map(c => {
           const cell = (n, ready) => ready ? `${pctf(100 * n / (c.users || 1), 0)}` : `<span class="dim" data-tip="Settimana non ancora finita">${num(n)}…</span>`;
-          return `<tr><td class="nw">dal ${esc(dshort(c.week + "T12:00:00"))}</td><td class="n">${num(c.users)}</td><td class="n">${cell(c.w1, c.w1_ready)}</td><td class="n">${cell(c.w2, c.w2_ready)}</td><td class="n">${cell(c.w4, c.w4_ready)}</td></tr>`;
-        }).join("")}</tbody></table></div>` : `<div class="empty">Ancora nessun dato</div>`, "chi torna a usare l'app") : ""}
-    </div>
-    ${x && (x.top_users || []).length ? `<h2>Persone più attive <small>ultimi ${D.days} giorni</small></h2>
-    <div class="tw"><table><thead><tr><th>Persona</th><th class="n">Sessioni</th><th class="n">Tempo in app</th><th class="n">Azioni</th><th class="n">Schedine</th><th class="n">Commenti</th><th class="n">Post</th><th class="n">Reazioni</th></tr></thead><tbody>${x.top_users.map(t => `
+          return `<tr><td class="nw">${esc(dshort(c.week + "T12:00:00"))}</td><td class="n">${num(c.users)}</td><td class="n">${cell(c.w1, c.w1_ready)}</td><td class="n">${cell(c.w2, c.w2_ready)}</td><td class="n">${cell(c.w4, c.w4_ready)}</td></tr>`;
+        }).join("")}</tbody></table></div>` : `<div class="empty">Ancora nessun dato</div>`, "quanti sono tornati") : ""}
+    </div>`;
+
+  const top = x && (x.top_users || []).length ? sec("Persone più attive", `Chi usa di più CombiBet ${per}. Tocca una riga per aprire il profilo.`) +
+    `<div class="tw"><table><thead><tr><th>Persona</th><th class="n">Visite</th><th class="n">Tempo in app</th><th class="n">Schedine</th><th class="n">Commenti</th><th class="n">Post</th><th class="n">Reazioni</th></tr></thead><tbody>${x.top_users.map(t => `
       <tr class="click" data-id="${esc(t.id)}"><td><div class="uname">${avatar(t)}<b>${esc(t.username)}</b></div></td><td class="n">${num(t.sessions)}</td><td class="n">${esc(dur(t.seconds))}</td>
-      <td class="n">${num(t.hits)}</td><td class="n">${num(t.slips)}</td><td class="n">${num(t.comments)}</td><td class="n">${num(t.posts)}</td><td class="n">${num(t.reactions)}</td></tr>`).join("")}</tbody></table></div>` : ""}`;
-  $("tab-overview").querySelectorAll("tr.click[data-id]").forEach(tr => tr.onclick = () => openUser(tr.dataset.id));
-  if ($("goAgents")) $("goAgents").onclick = e => { e.preventDefault(); showTab("agents"); scrollTo(0, 0); };
+      <td class="n">${num(t.slips)}</td><td class="n">${num(t.comments)}</td><td class="n">${num(t.posts)}</td><td class="n">${num(t.reactions)}</td></tr>`).join("")}</tbody></table></div>` : "";
+
+  $("tab-overview").innerHTML = hero + main + funnel + loyalty + when + trend + game + agents + where + top;
+  const root = $("tab-overview");
+  root.querySelectorAll("tr.click[data-id]").forEach(tr => tr.onclick = e => { if (!e.target.closest("button")) openUser(tr.dataset.id); });
+  root.querySelectorAll("[data-go]").forEach(b => b.onclick = e => { e.preventDefault(); showTab(b.dataset.go); scrollTo(0, 0); });
+  root.querySelectorAll("[data-notify]").forEach(b => b.onclick = e => {
+    e.stopPropagation();
+    const p = (I?.at_risk || []).find(t => t.id === b.dataset.notify) || D.users.find(t => t.id === b.dataset.notify);
+    if (p) notifyDialog({ id: p.id, username: p.username });
+  });
+  root.querySelectorAll("#ovMetric button").forEach(b => b.onclick = () => { ovMetric = b.dataset.m; renderOverview(); });
+  const badge = $("navAlerts");
+  if (badge) { badge.hidden = !(bad + warn); badge.textContent = bad + warn; badge.classList.toggle("warn", !bad); badge.title = `${bad + warn} da controllare`; }
 }
 
 // ------------------------------------------------------------------ Iscritti
@@ -1212,7 +1426,15 @@ function showTab(t) {
 }
 document.querySelectorAll("#nav button").forEach(b => b.onclick = () => showTab(b.dataset.tab));
 $("reload").onclick = loadAll;
-$("period").onchange = loadAll;
+function setPeriod(d, reload = true) {
+  d = [7, 30, 90, 365].includes(Number(d)) ? Number(d) : 30;
+  $("period").value = String(d);
+  document.querySelectorAll("#periodSeg button").forEach(b => { const on = Number(b.dataset.d) === d; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
+  try { localStorage.setItem("cb_admin_days", String(d)); } catch (e) {}
+  if (reload) loadAll();
+}
+document.querySelectorAll("#periodSeg button").forEach(b => b.onclick = () => setPeriod(b.dataset.d));
+try { setPeriod(localStorage.getItem("cb_admin_days") || 30, false); } catch (e) { setPeriod(30, false); }
 async function boot() {
   if (!AUTH?.refresh_token) { showLogin(); return; }
   try {
