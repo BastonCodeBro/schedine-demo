@@ -1,5 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { corsHeaders, installApiLog, jsonFor } from "../_shared/http.ts";
+import { corsHeaders, installApiLog, jsonFor, SITE_ORIGIN } from "../_shared/http.ts";
 
 installApiLog("auth-signup");
 
@@ -28,6 +28,50 @@ async function isLeakedPassword(password: string): Promise<boolean> {
     return false;
   } catch (_e) {
     return false; // se il servizio non risponde non blocchiamo la registrazione
+  }
+}
+
+// Email di conferma tramite Brevo (piano gratuito, 300 email al giorno). Senza i secret BREVO_API_KEY e MAIL_FROM
+// la registrazione resta senza conferma, come prima.
+const BREVO_KEY = Deno.env.get("BREVO_API_KEY") ?? "";
+const MAIL_FROM = Deno.env.get("MAIL_FROM") ?? "";
+const MAILER_ON = BREVO_KEY.length > 10 && MAIL_FROM.includes("@");
+const CONFIRM_URL = `${SITE_ORIGIN}/schedine-demo/`;
+
+const escHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
+
+async function sendConfirmEmail(to: string, username: string, tokenHash: string): Promise<boolean> {
+  const link = `${CONFIRM_URL}?conferma=${encodeURIComponent(tokenHash)}`;
+  const name = escHtml(username);
+  const html = `<!doctype html><html><body style="margin:0;background:#f4f4f7;font-family:Arial,Helvetica,sans-serif;color:#1f2937">
+<div style="max-width:480px;margin:24px auto;background:#fff;border-radius:14px;padding:28px">
+<h1 style="font-size:20px;margin:0 0 12px">Ciao ${name}, conferma la tua email</h1>
+<p style="font-size:15px;line-height:1.5;margin:0 0 20px">Manca un passo per attivare il tuo account CombiBet con 1.000 € virtuali.</p>
+<p style="text-align:center;margin:0 0 20px"><a href="${link}" style="display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;font-weight:bold;padding:12px 22px;border-radius:10px">Conferma email</a></p>
+<p style="font-size:13px;line-height:1.5;color:#6b7280;margin:0 0 8px">Se il pulsante non funziona copia questo indirizzo nel browser:<br><span style="word-break:break-all">${link}</span></p>
+<p style="font-size:13px;line-height:1.5;color:#6b7280;margin:0">Il link vale per poco tempo: se è scaduto registrati di nuovo con la stessa email. Se non sei stato tu, ignora questa email: senza conferma l'account viene cancellato in 2 giorni.</p>
+<p style="font-size:12px;color:#9ca3af;margin:20px 0 0">CombiBet · gioco dimostrativo con denaro virtuale, vietato ai minori di 18 anni</p>
+</div></body></html>`;
+  const text = `Ciao ${username}, conferma la tua email per attivare l'account CombiBet: ${link}\n` +
+    `Se il link e' scaduto registrati di nuovo con la stessa email. Se non sei stato tu, ignora questa email.`;
+  try {
+    const r = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: { "api-key": BREVO_KEY, "Content-Type": "application/json", "Accept": "application/json" },
+      body: JSON.stringify({
+        sender: { name: "CombiBet", email: MAIL_FROM },
+        to: [{ email: to }],
+        subject: "Conferma la tua email su CombiBet",
+        htmlContent: html,
+        textContent: text,
+        tags: ["signup-confirm"],
+      }),
+    });
+    if (!r.ok) console.error("auth-signup brevo error:", r.status, (await r.text()).slice(0, 300));
+    return r.ok;
+  } catch (e) {
+    console.error("auth-signup brevo fetch error:", e);
+    return false;
   }
 }
 
@@ -83,28 +127,39 @@ Deno.serve(async (req: Request) => {
       }, 400);
     }
 
+    // Un account email mai confermato con questo indirizzo (link scaduto o registrazione fatta da altri): si
+    // cancella e si ricomincia, cosi' chi ha davvero l'accesso alla casella puo' sempre registrarsi.
+    if (MAILER_ON) {
+      const { data: pendingId } = await admin.rpc("pending_signup_user", { p_email: email });
+      if (pendingId) await admin.auth.admin.deleteUser(String(pendingId));
+    }
+
     // Biglietto monouso: il database accetta registrazioni email solo se passano da qui (trigger guard_email_signup).
-    // email_confirm resta true perche' il progetto non ha un servizio email gratuito per i link di conferma; il furto
-    // dell'account con un'email altrui e' bloccato dal trigger secure_identity_link (vedi 20261130_security_hardening.sql).
     const { error: ticketErr } = await admin.rpc("issue_signup_ticket", { p_email: email });
     if (ticketErr) {
       console.error("auth-signup ticket error:", ticketErr.message);
       return json(req, { error: "Registrazione momentaneamente non disponibile, riprova tra poco" }, 503);
     }
 
-    const { data: created, error: authErr } = await admin.auth.admin.createUser({
-      email,
-      password,
-      email_confirm: true,
-      user_metadata: { username },
-    });
+    // Con il servizio email: account da confermare con il link. Senza: account subito attivo (come prima).
+    let created: any = null, authErr: any = null, tokenHash = "";
+    if (MAILER_ON) {
+      const r = await admin.auth.admin.generateLink({
+        type: "signup", email, password, options: { data: { username } },
+      });
+      created = r.data; authErr = r.error; tokenHash = r.data?.properties?.hashed_token || "";
+    } else {
+      const r = await admin.auth.admin.createUser({ email, password, email_confirm: true, user_metadata: { username } });
+      created = r.data; authErr = r.error;
+    }
 
-    if (authErr || !created?.user) {
+    if (authErr || !created?.user || (MAILER_ON && !tokenHash)) {
       const msg = (authErr?.message || "").toLowerCase();
       if (msg.includes("already") || msg.includes("registered")) {
         return json(req, { error: "Questa email è già registrata: prova ad accedere" }, 409);
       }
-      console.error("auth-signup createUser error:", authErr?.message);
+      console.error("auth-signup create error:", authErr?.message);
+      if (created?.user?.id) await admin.auth.admin.deleteUser(created.user.id);
       return json(req, { error: "Impossibile creare l'account con i dati inseriti" }, 400);
     }
 
@@ -128,7 +183,15 @@ Deno.serve(async (req: Request) => {
     }
 
     await admin.from("user_history").insert({ user_id: userId, equity: bonus });
-    return json(req, { ok: true, user_id: userId, username });
+
+    if (MAILER_ON) {
+      if (!(await sendConfirmEmail(email, username, tokenHash))) {
+        await admin.auth.admin.deleteUser(userId);
+        return json(req, { error: "Non riesco a inviare l'email di conferma: riprova tra qualche minuto" }, 503);
+      }
+      return json(req, { ok: true, confirm: true, username });
+    }
+    return json(req, { ok: true, confirm: false, user_id: userId, username });
   } catch (e) {
     console.error("auth-signup internal error:", e);
     return json(req, { error: "Errore interno" }, 500);

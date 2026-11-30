@@ -1066,7 +1066,8 @@ function openAuthModal(mode = "login", { edit = false } = {}) {
   authMode = mode; authEdit = edit && mode === "profile";
   const profile = mode === "profile", signup = mode === "signup";
   if ($("authModal").hidden) overlayOpened();
-  $("authErr").hidden = true; $("authModal").hidden = false; document.body.classList.add("lock");
+  $("authErr").hidden = true; if ($("authOk")) $("authOk").hidden = true;
+  $("authModal").hidden = false; document.body.classList.add("lock");
   $("authTitle").textContent = authEdit ? "Il tuo profilo" : profile ? "Benvenuto in CombiBet!" : "Area Giocatori";
   $("authTabs").hidden = profile; $("googleWrap").hidden = profile;
   $("authHint").hidden = !profile;
@@ -1246,6 +1247,33 @@ async function handleOAuthReturn() {
     showAuthError(err.message || "Accesso con Google non riuscito");
   }
 }
+/* Link di conferma dell'email (?conferma=...): conferma l'account ed entra subito */
+async function handleEmailConfirm() {
+  const url = new URL(location.href);
+  const tokenHash = url.searchParams.get("conferma");
+  if (!tokenHash) return;
+  url.searchParams.delete("conferma");
+  history.replaceState(null, "", url.pathname + url.search + url.hash);
+  try {
+    const r = await fetch(`${SB_URL}/auth/v1/verify`, {
+      method: "POST", headers: { ...sbHeaders(), "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "signup", token_hash: tokenHash }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.access_token) throw new Error("link");
+    saveAuth(sessionFrom(d));
+    await Promise.all([loadMe(), loadLeaderboard()]);
+    renderSlipBox();
+    openAuthModal("login");
+    $("authTabs").hidden = true; $("googleWrap").hidden = true; $("authForm").style.display = "none";
+    $("authOk").textContent = "Email confermata: il tuo account è attivo, buon divertimento!";
+    $("authOk").hidden = false;
+    $("authTitle").textContent = "Benvenuto in CombiBet!";
+    setTimeout(() => { $("authForm").style.display = "grid"; closeAuthModal(); }, 2500);
+  } catch (err) {
+    showAuthError("Il link di conferma è scaduto o è già stato usato. Se non riesci ad accedere, registrati di nuovo con la stessa email per riceverne uno nuovo.");
+  }
+}
 function closeAuthModal(fromPop = false) {
   if ($("authModal").hidden) return;
   $("authModal").hidden = true; if (!drawerBot && !mmState && $("appModal").hidden) document.body.classList.remove("lock");
@@ -1317,13 +1345,24 @@ $("authForm").onsubmit = async e => {
       });
       const sd = await sr.json();
       if (!sr.ok) throw new Error(sd.error || "Registrazione non riuscita");
+      if (sd.confirm) {
+        // account da confermare: si entra dal link arrivato per email
+        $("authOk").textContent = `Ti abbiamo mandato un'email a ${email}: apri il link per confermare e iniziare a giocare. Se non la trovi guarda nello spam.`;
+        $("authOk").hidden = false;
+        return;
+      }
     }
     const lr = await fetch(`${SB_URL}/auth/v1/token?grant_type=password`, {
       method: "POST", headers: { ...sbHeaders(), "Content-Type": "application/json" },
       body: JSON.stringify({ email, password }),
     });
     const ld = await lr.json();
-    if (!lr.ok) throw new Error(ld.error_description || ld.msg || "Credenziali non valide");
+    if (!lr.ok) {
+      if (ld.error_code === "email_not_confirmed" || /not confirmed/i.test(ld.error_description || ld.msg || "")) {
+        throw new Error("Devi prima confermare l'email: apri il link che ti abbiamo mandato (guarda anche nello spam). Se è scaduto, registrati di nuovo con la stessa email.");
+      }
+      throw new Error(ld.error_description || ld.msg || "Credenziali non valide");
+    }
     saveAuth({ access_token: ld.access_token, refresh_token: ld.refresh_token,
                expires_at: Math.floor(Date.now() / 1000) + (ld.expires_in || 3600), user: ld.user });
     if (authMode === "signup" && authAvatar) {
@@ -6175,6 +6214,7 @@ async function refresh(full) {
 }
 renderAuthBar(); renderSlipBox();
 handleOAuthReturn();
+handleEmailConfirm();
 $("toggle").onclick = async () => { await api("api/control", { action: S && S.running ? "pause" : "resume" }); refresh(true); };
 $("step").onclick = async () => {
   $("step").disabled = true; $("step").textContent = "Aggiorno…";
