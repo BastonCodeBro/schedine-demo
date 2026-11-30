@@ -968,7 +968,7 @@ function stopAllAudio(exceptEl = null) {
   }
   if (sofiaChatAudio && sofiaChatAudio !== exceptEl && !sofiaChatAudio.paused) {
     sofiaChatAudio.pause();
-    if (sofiaChatBtn) sofiaChatBtn.textContent = "🔊 Ascolta Sofia";
+    if (sofiaChatBtn) sofiaChatBtn.textContent = "🔊 Ascolta";
     sofiaChatBtn = null;
   }
   document.querySelectorAll("audio.ap-aud").forEach(a => {
@@ -1273,7 +1273,7 @@ window.addEventListener("popstate", () => {
   else if ($("settingsModal") && !$("settingsModal").hidden) closeSettings(true);
   else if ($("notifModal") && !$("notifModal").hidden) closeNotifModal(true);
   else if ($("peopleModal") && !$("peopleModal").hidden) closePeopleModal(true);
-  else if ($("sofiaModal") && !$("sofiaModal").hidden) closeSofiaModal(true);
+  else if ($("postModal") && !$("postModal").hidden) closePostModal(true);
   else if (!$("authModal").hidden) closeAuthModal(true);
   else if (mmState) closeMatchModal(true);
   else if (drawerBot) closeDrawer(true);
@@ -2704,7 +2704,10 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 // Tocco su un avviso: si apre il pannello delle notifiche
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.addEventListener("message", e => {
-    if (e.data?.type === "open-notifs") { if (ME) loadNotifications(); openNotifModal(); }
+    if (e.data?.type === "open-notifs") {
+      if (e.data.nid && /^\d+$/.test(String(e.data.nid))) openNotifById(e.data.nid);
+      else { if (ME) loadNotifications(); openNotifModal(); }
+    }
     else if (e.data?.type === "push" && ME) { loadNotifications(); if (/won|lost/.test(e.data.kind || "")) refreshCredits(); }
   });
 }
@@ -3533,19 +3536,18 @@ function slipHTML(s, compact, evMap) {
     ? `<button type="button" class="voice-btn" data-voice="${esc(vMeta.audio_url)}" data-voice-label="▶ Vocale di ${esc(s.bot_name)}">▶ Vocale di ${esc(s.bot_name)}</button>`
     : "";
   const reactHtml = reactBarHTML(shareKey);
-  const head = compact
-    ? `<div class="post-who"><div class="post-name">${esc(kind)} ${sure}</div>
-         <div class="post-meta"><span class="tno">${ticketNo(s.id)}</span><span>·</span><span>${esc(when(s.created_at))}</span></div></div>`
-    : `${avatarHTML(s.bot_id, s.bot_name, c, { tag: "button", attrs: `type="button" data-open-bot="${esc(s.bot_id)}" data-kind="${isBot ? "bot" : "user"}" aria-label="Profilo di ${esc(s.bot_name)}"` })}
-       <div class="post-who"><div class="post-name"><button type="button" class="name-link" data-open-bot="${esc(s.bot_id)}" data-kind="${isBot ? "bot" : "user"}">${esc(s.bot_name)}</button> <span class="nick">${esc(nick)}</span></div>
-         <div class="post-meta"><span title="${esc(when(s.created_at))}">${esc(ago(s.created_at))}</span><span>·</span><span>${esc(kind)}</span>${sure}</div></div>`;
+  // Ovunque (feed, profili, notifiche) la schedina ha la stessa intestazione di un post: foto, nome, quando, tipo
+  const who = s.bot_name || authorName(s.bot_id);
+  const head = `${avatarHTML(s.bot_id, who, c, { tag: "button", attrs: `type="button" data-open-bot="${esc(s.bot_id)}" data-kind="${isBot ? "bot" : "user"}" aria-label="Profilo di ${esc(who)}"` })}
+       <div class="post-who"><div class="post-name"><button type="button" class="name-link" data-open-bot="${esc(s.bot_id)}" data-kind="${isBot ? "bot" : "user"}">${esc(who)}</button> <span class="nick">${esc(nick)}</span></div>
+         <div class="post-meta"><span title="${esc(when(s.created_at))}">${esc(ago(s.created_at))}</span><span>·</span><span>${esc(kind)}</span>${compact ? `<span>·</span><span class="tno">${ticketNo(s.id)}</span>` : ""}${sure}</div></div>`;
   return `<article class="post" style="--c:${c}" data-slip-key="${esc(shareKey)}">
     <div class="post-hd">${head}<span class="st ${live ? "live" : stKey}">${live ? "Live" : ST[stKey]}</span></div>
-    ${story ? `<p class="post-text">${esc(story)}</p>` : ""}
+    ${story ? `<p class="post-text">${richText(story)}</p>` : ""}
     ${botVoice}
     ${systemBoxHTML(s)}
     <div class="post-legs">${legs}</div>
-    ${isBot && s.reaction && stKey !== "pending" ? `<div class="post-reply">${avatarHTML(s.bot_id, s.bot_name, c, { cls: "xs" })}<div><b>${esc(s.bot_name)}</b> ${esc(s.reaction)}</div></div>` : ""}
+    ${isBot && s.reaction && stKey !== "pending" ? `<div class="post-reply">${avatarHTML(s.bot_id, s.bot_name, c, { cls: "xs" })}<div><b>${esc(s.bot_name)}</b> ${richText(s.reaction)}</div></div>` : ""}
     <div class="post-ft">
       <div class="post-sum">${sum}</div>
       ${reactHtml}
@@ -3621,11 +3623,18 @@ function tagIdForName(n) {
   const u = (USERS || []).find(x => String(x.username || "").toLowerCase() === k);
   return u ? u.id : "";
 }
+const TAG_ID_OK = /^(?:[a-z]{2,12}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 function fixLooseTags(t) {
   const fix = (m, n) => { n = n.trim(); const id = tagIdForName(n); return id ? `@[${n}](${id})` : "@" + n; };
+  const seen = new Set();
   return String(t || "")
-    .replace(/@\s*\[\s*["'“”]?([^\]\n"'“”]{1,40}?)["'“”]?\s*\](?!\()/g, fix)
-    .replace(/@\s*["“]([^"“”\n]{1,40})["”]/g, fix);
+    // '@[Nome](Nome)' o '@["Nome"](id)': tag con l'indirizzo sbagliato o il nome tra virgolette
+    .replace(/[@＠]\s*\[\s*["'“”«»‘’\\]*([^\]\n"'“”«»‘’\\]{1,40}?)["'“”«»‘’\\]*\s*\]\(([^)\n]{0,60})\)/g,
+      (m, n, id) => TAG_ID_OK.test(id.trim()) ? `@[${n.trim()}](${id.trim()})` : fix(m, n))
+    .replace(/[@＠]\s*\[\s*["'“”«»‘’\\]*([^\]\n"'“”«»‘’\\]{1,40}?)["'“”«»‘’\\]*\s*\](?!\()/g, fix)
+    .replace(/[@＠]\s*["“«‘]([^"“”«»‘’\n]{1,40})["”»’]/g, fix)
+    // la stessa persona taggata due volte: dalla seconda resta solo il nome
+    .replace(MENTION_RE, (m, n, id) => { if (seen.has(id)) return n; seen.add(id); return m; });
 }
 function richText(t) {
   const s = fixLooseTags(t);
@@ -3806,11 +3815,11 @@ function sharesFor(key) {
 }
 function cmtHTML(x, key, isReply) {
   const c = col(x.id), kind = x.bot ? "bot" : "user";
-  return `<div class="cmt ${isReply ? "reply" : ""}" style="--c:${c}">
+  return `<div class="cmt ${isReply ? "reply" : ""}" style="--c:${c}" data-ref="${esc(x.ref)}">
       ${avatarHTML(x.id, x.name, c, { cls: "xs", tag: "button", attrs: `type="button" data-open-bot="${esc(x.id)}" data-kind="${kind}" aria-label="Profilo di ${esc(x.name)}"` })}
       <div class="cmt-b">
         <div class="cmt-bubble"><button type="button" class="name-link" data-open-bot="${esc(x.id)}" data-kind="${kind}">${esc(x.name)}</button>${x.bot ? `<span class="cmt-ia">IA</span>` : ""}
-          <div class="cmt-txt">${isReply && x.toName && x.toName !== x.name ? `<span class="cmt-to">@${esc(x.toName)}</span> ` : ""}${richText(x.text)}</div></div>
+          <div class="cmt-txt">${isReply && x.toName && x.toName !== x.name && !plainMentions(x.text).toLowerCase().includes("@" + x.toName.toLowerCase()) ? `<span class="cmt-to">@${esc(x.toName)}</span> ` : ""}${richText(x.text)}</div></div>
         <div class="cmt-meta"><span title="${esc(when(x.t))}">${esc(ago(x.t))}</span>
           <button type="button" data-reply="${esc(x.ref)}" data-reply-name="${esc(x.name)}" data-post="${esc(key)}">Rispondi</button>
           ${x.mine ? `<button type="button" data-del-cmt="${esc(x.uid)}" data-post="${esc(key)}">Elimina</button>` : ""}</div>
@@ -3937,7 +3946,7 @@ function shareHTML(x) {
       <div class="shared-hd">${avatarHTML(p.bot_id, res.ownerName, oc, { cls: "xs" })}<b>${esc(res.ownerName)}</b><span>· 🎙️ Consiglio vocale</span></div>
       ${p.title ? `<div class="ap-title" style="margin:6px 0 4px">${esc(p.title)}</div>` : ""}
       ${audioPlayerHTML(p.id, p.audio_url, res.ownerName)}
-      ${p.transcript ? `<details class="more-news ap-tr"><summary>📝 Leggi trascrizione</summary><p>${esc(p.transcript)}</p></details>` : ""}
+      ${p.transcript ? `<details class="more-news ap-tr"><summary>📝 Leggi trascrizione</summary><p>${esc(plainMentions(p.transcript))}</p></details>` : ""}
       ${picks.length ? miniSlipHTML({ legs: picks }) : ""}
     </div>`;
   } else if (res.kind === "upost") {
@@ -3970,13 +3979,13 @@ function shareHTML(x) {
     sub = `ha condiviso la schedina di <button type="button" class="name-link" data-open-bot="${esc(o.bot_id)}" data-kind="${ok}">${esc(o.bot_name)}</button>`;
     card = `<div class="shared-card" style="--c:${oc}">
       <div class="shared-hd">${avatarHTML(o.bot_id, o.bot_name, oc, { cls: "xs" })}<b>${esc(o.bot_name)}</b><span>· ${esc(kind)} · quota <b>${odd(o.total_odds)}</b></span><span class="st ${stKey}">${ST[stKey]}</span></div>
-      ${story ? `<p class="shared-txt">${esc(story.length > 200 ? story.slice(0, 197) + "…" : story)}</p>` : ""}
+      ${story ? `<p class="shared-txt">${(t => esc(t.length > 200 ? t.slice(0, 197) + "…" : t))(plainMentions(story))}</p>` : ""}
       ${miniSlipHTML(o)}
     </div>`;
   }
   return `<article class="post share-post" style="--c:${col(x.id)}">
     <div class="post-hd">${whoHead(x.id, x.name, sub, `<span title="${esc(when(x.t))}">${esc(ago(x.t))}</span><span>·</span><span>🔁 Condivisione</span>`)}</div>
-    ${x.text ? `<p class="post-text">${esc(x.text)}</p>` : ""}
+    ${x.text ? `<p class="post-text">${richText(x.text)}</p>` : ""}
     ${card}
     ${socialBlock(x.key)}
   </article>`;
@@ -4272,11 +4281,12 @@ function wireDossierButtons(root) {
   root.querySelectorAll("[data-copy-slip]").forEach(btn => btn.onclick = e => {
     e.stopPropagation();
     const s = SLIP_SHARE_MAP.get(btn.dataset.copySlip);
-    if (s) { if (drawerBot) closeDrawer(); copySlip(s); }
+    if (s) { if (drawerBot) closeDrawer(); if ($("postModal") && !$("postModal").hidden) closePostModal(); copySlip(s); }
   });
   root.querySelectorAll("[data-open-bot]").forEach(btn => btn.onclick = e => {
     e.stopPropagation();
-    openPlayer(btn.dataset.kind || "bot", btn.dataset.openBot);
+    const go = () => openPlayer(btn.dataset.kind || "bot", btn.dataset.openBot);
+    if ($("postModal") && !$("postModal").hidden) swapOverlay(closePostModal, go); else go();
   });
 }
 const AUDIO_POST_MAP = new Map();
@@ -4314,7 +4324,7 @@ function audioPostHTML(p, evMap) {
     </div>
     ${p.title ? `<div class="ap-title">${esc(p.title)}</div>` : ""}
     ${audioPlayerHTML(p.id, p.audio_url, p.bot_name)}
-    ${p.transcript ? `<details class="more-news ap-tr"><summary>📝 Leggi trascrizione</summary><p>${esc(p.transcript)}</p></details>` : ""}
+    ${p.transcript ? `<details class="more-news ap-tr"><summary>📝 Leggi trascrizione</summary><p>${esc(plainMentions(p.transcript))}</p></details>` : ""}
     ${legsHtml ? `<div class="post-legs">${legsHtml}</div>` : ""}
     <div class="post-ft">
       ${reactHtml}
@@ -4765,7 +4775,7 @@ function profileTimeline(d, isBot, evm) {
 function sharedGoneHTML(id, name, text, t) {
   return `<article class="post share-post" style="--c:${col(id)}">
     <div class="post-hd">${whoHead(id, name, "ha condiviso un post", `<span title="${esc(when(t))}">${esc(ago(t))}</span><span>·</span><span>🔁 Condivisione</span>`)}</div>
-    ${text ? `<p class="post-text">${esc(text)}</p>` : ""}
+    ${text ? `<p class="post-text">${richText(text)}</p>` : ""}
     <div class="shared-card"><p class="shared-txt" style="color:var(--muted)">Il post originale non è più disponibile.</p></div>
   </article>`;
 }
@@ -4796,7 +4806,7 @@ function activityRowHTML(a) {
     : a.kind === "reply" ? `↪️ Ha risposto su ${target}`
     : a.kind === "comment" ? `💬 Ha commentato ${target}`
     : `📣 ${a.ref?.status === "won" ? "Ha festeggiato" : a.ref?.status === "lost" ? "Ha commentato una sconfitta" : "Ha pubblicato un aggiornamento"}`;
-  return `<div class="act-row"><div class="act-hd">${head}<span>${esc(ago(a.t))}</span></div>${a.text ? `<div class="act-txt">${esc(a.text)}</div>` : ""}</div>`;
+  return `<div class="act-row"><div class="act-hd">${head}<span>${esc(ago(a.t))}</span></div>${a.text ? `<div class="act-txt">${esc(plainMentions(a.text))}</div>` : ""}</div>`;
 }
 // Elenco seguaci / seguiti, come su Instagram: persone e agenti, ognuno apre il suo profilo
 let FOL_SEQ = 0;
@@ -5032,7 +5042,7 @@ document.addEventListener("keydown", e => {
   if (e.key === "Escape") {
     if ($("notifModal") && !$("notifModal").hidden) closeNotifModal();
     else if ($("peopleModal") && !$("peopleModal").hidden) closePeopleModal();
-    else if ($("sofiaModal") && !$("sofiaModal").hidden) closeSofiaModal();
+    else if ($("postModal") && !$("postModal").hidden) closePostModal();
     else if (!$("appModal").hidden) closeAppModal();
     else if (!$("authModal").hidden) closeAuthModal();
     else if (mmState) closeMatchModal();
@@ -5107,7 +5117,7 @@ function allNotifications() {
       id: "sb:" + r.id, sbId: r.id, kind: r.kind,
       actorId: r.actor_id, actorName: r.actor_name || "Giocatore",
       actorAvatar: r.actor_avatar || "", actorColor: r.actor_color, isBot: false,
-      post_key: r.post_key, emoji: r.emoji, preview: plainMentions(r.preview || ""),
+      post_key: r.post_key, cref: r.ref || "", emoji: r.emoji, preview: plainMentions(r.preview || ""),
       unread: !r.read_at, created_at: r.created_at,
     });
   }
@@ -5119,7 +5129,7 @@ function allNotifications() {
         out.push({
           id: nid, kind: it.parent_ref ? "reply" : "comment",
           actorId: it.bot_id, actorName: it.bot_name || authorName(it.bot_id), isBot: true,
-          post_key: it.post_key, preview: plainMentions(it.text || ""),
+          post_key: it.post_key, cref: "a:" + it.id, preview: plainMentions(it.text || ""),
           unread: !NOTIF_SEEN_LOCAL.has(nid), created_at: it.created_at,
         });
       } else if (it.kind === "status" && it.ref?.to_user === ME.id) {
@@ -5465,15 +5475,112 @@ async function handleNotifClick(n) {
     if (isBotId(n.actorId)) openDrawer(n.actorId); else openUserDrawer(n.actorId);
     return;
   }
-  if (n.post_key) OPEN_THREADS.add(n.post_key);
-  if (modalOpen) closeNotifModal();
-  switchView("dash");
-  await loadFeed();
-  if (n.post_key) {
-    const el = [...document.querySelectorAll(".soc")].find(x => x.dataset.soc === n.post_key);
-    if (el) { el.scrollIntoView({ behavior: "smooth", block: "center" }); return; }
+  // Post, commento, risposta, tag, reazione, condivisione, schedina chiusa: si apre proprio quel post
+  // (anche se non e' piu' nel feed) e si arriva al commento che ha fatto partire la notifica
+  if (n.post_key && n.post_key !== "system") {
+    const open = () => openPostModal(n.post_key, n.cref || "");
+    if (modalOpen) swapOverlay(closeNotifModal, open); else open();
+    return;
   }
-  if (ME?.id && String(n.post_key || "").startsWith(ME.id + ":")) openUserDrawer(ME.id);
+  if (modalOpen) closeNotifModal();
+  if (ME?.id) openUserDrawer(ME.id);
+}
+
+/* ---------- Un post aperto da solo (dalle notifiche): intero, con tutti i commenti, fino al commento giusto ---------- */
+let POST_MODAL_KEY = "", POST_MODAL_REF = "";
+async function ensurePostLoaded(key) {
+  const k = String(key || "");
+  const h = { headers: sbHeaders(), cache: "no-store" };
+  const getJ = u => fetch(`${SB_URL}/rest/v1/${u}`, h).then(r => r.ok ? r.json() : []).catch(() => []);
+  const jobs = [];
+  if (!resolvePost(k)) {
+    let m;
+    if ((m = k.match(/^([0-9a-f-]{36}):p(\d+)$/))) {
+      jobs.push(getJ(`user_posts?id=eq.${m[2]}&select=*,profiles(username,avatar,color)`).then(rows => {
+        const p = (rows || []).find(x => x.profiles);
+        if (p && !UPOSTS.some(x => x.id === p.id)) { rememberUser(p.user_id, p.profiles.color, p.profiles.avatar); UPOSTS.push(p); }
+      }));
+    } else if ((m = k.match(/^([0-9a-f-]{36}):(\d+)$/))) {
+      jobs.push(getJ(`user_slips?id=eq.${m[2]}&select=*,user_legs(*),profiles(username,avatar,color)`).then(rows => {
+        const x = (rows || []).find(r => r.profiles);
+        if (x) { rememberUser(x.user_id, x.profiles.color, x.profiles.avatar); USER_SLIPS.push(normUserSlip(x, { id: x.user_id, username: x.profiles.username })); }
+      }));
+    } else if ((m = k.match(/^([a-z]{2,12}):(\d+)$/))) {
+      jobs.push(api("api/bot?id=" + encodeURIComponent(m[1])).then(d => {
+        const sl = (d?.slips || []).find(x => Number(x.id) === Number(m[2]));
+        if (sl) { sl.bot_id = sl.bot_id || m[1]; sl.bot_name = sl.bot_name || d?.bot?.name || authorName(m[1]); ALLSLIPS = [...(ALLSLIPS || []), sl]; }
+      }).catch(() => {}));
+    } else if (k.startsWith("st:") || k.startsWith("upd:")) {
+      jobs.push(loadSocial().catch(() => {}));
+    }
+  }
+  // tutta la discussione, anche i commenti piu' vecchi di quelli caricati nel feed
+  jobs.push(getJ(`social_comments?post_key=eq.${encodeURIComponent(k)}&select=*&order=id.asc&limit=300`).then(rows => {
+    if (!Array.isArray(rows)) return;
+    const have = new Set(UCOMMENTS.map(c => String(c.id)));
+    for (const c of rows) {
+      rememberUser(c.user_id, c.color, c.avatar);
+      if (!have.has(String(c.id))) UCOMMENTS.push(c);
+    }
+  }));
+  await Promise.all(jobs);
+  return Boolean(resolvePost(k));
+}
+function singlePostHTML(key) {
+  const res = resolvePost(key);
+  if (!res) return "";
+  const evMap = playableEvents();
+  if (res.kind === "audio") return audioPostHTML(res.post, evMap);
+  if (res.kind === "upost") return upostHTML(res.post);
+  if (res.kind === "status") return statusHTML(res.it);
+  if (res.kind === "update") return updateHTML(res.it);
+  return slipHTML(res.slip, false, evMap);
+}
+function renderPostModal(scroll = true) {
+  const box = $("postBody");
+  if (!box) return;
+  const h = singlePostHTML(POST_MODAL_KEY);
+  box.innerHTML = h || `<div class="card empty">Questo post non è più disponibile.</div>`;
+  wireDossierButtons(box);
+  wireAudioPosts(box);
+  if (!scroll) return;
+  const target = POST_MODAL_REF ? [...box.querySelectorAll(".cmt")].find(el => el.dataset.ref === POST_MODAL_REF) : null;
+  if (target) {
+    target.classList.add("cmt-hl");
+    setTimeout(() => target.scrollIntoView({ block: "center", behavior: "smooth" }), 80);
+    setTimeout(() => target.classList.remove("cmt-hl"), 4500);
+  }
+}
+async function openPostModal(key, ref = "") {
+  if (!$("postModal")) return;
+  const k = String(key || "");
+  POST_MODAL_KEY = k; POST_MODAL_REF = String(ref || "");
+  OPEN_THREADS.add(k);
+  if ($("postModal").hidden) overlayOpened();
+  $("postModal").hidden = false;
+  document.body.classList.add("lock");
+  if (resolvePost(k)) renderPostModal(false); else $("postBody").innerHTML = `<div class="card empty">Carico il post…</div>`;
+  await ensurePostLoaded(k);
+  if ($("postModal").hidden || POST_MODAL_KEY !== k) return;
+  renderPostModal(true);
+}
+function closePostModal(fromPop = false) {
+  if (!$("postModal") || $("postModal").hidden) return;
+  $("postModal").hidden = true;
+  POST_MODAL_KEY = ""; POST_MODAL_REF = "";
+  if (!drawerBot && !mmState && $("authModal").hidden && $("appModal").hidden && (!$("notifModal") || $("notifModal").hidden) && (!$("peopleModal") || $("peopleModal").hidden)) {
+    document.body.classList.remove("lock");
+  }
+  if (fromPop !== true) overlayClosed();
+}
+if ($("postClose")) $("postClose").onclick = () => closePostModal();
+if ($("postModal")) $("postModal").onclick = e => { if (e.target === $("postModal")) closePostModal(); };
+/** Apre la notifica col numero indicato (tocco sull'avviso del telefono o del browser). */
+async function openNotifById(nid) {
+  if (!ME) { openNotifModal(); return; }
+  await loadNotifications();
+  const n = allNotifications().find(x => String(x.sbId || "") === String(nid));
+  if (n) handleNotifClick(n); else openNotifModal();
 }
 async function loadNotifications() {
   if (!ME?.id || !AUTH) { SB_NOTIFS = []; renderNotifBadge(); return; }
@@ -5519,7 +5626,7 @@ function openNotifModal() {
 function closeNotifModal(fromPop = false) {
   if (!$("notifModal") || $("notifModal").hidden) return;
   $("notifModal").hidden = true;
-  if (!drawerBot && !mmState && $("authModal").hidden && $("appModal").hidden && (!$("sofiaModal") || $("sofiaModal").hidden) && (!$("peopleModal") || $("peopleModal").hidden)) {
+  if (!drawerBot && !mmState && $("authModal").hidden && $("appModal").hidden && (!$("postModal") || $("postModal").hidden) && (!$("peopleModal") || $("peopleModal").hidden)) {
     document.body.classList.remove("lock");
   }
   if (fromPop !== true) overlayClosed();
@@ -5627,7 +5734,7 @@ function openPeopleModal() {
 function closePeopleModal(fromPop = false) {
   if (!$("peopleModal") || $("peopleModal").hidden) return;
   $("peopleModal").hidden = true;
-  if (!drawerBot && !mmState && $("authModal").hidden && $("appModal").hidden && (!$("sofiaModal") || $("sofiaModal").hidden)) {
+  if (!drawerBot && !mmState && $("authModal").hidden && $("appModal").hidden && (!$("postModal") || $("postModal").hidden)) {
     document.body.classList.remove("lock");
   }
   if (fromPop !== true) overlayClosed();
@@ -5816,9 +5923,11 @@ function handleDeepLink() {
   const botId = params.get("bot");
   const userId = params.get("user");
   if (params.get("notif")) {
-    // arrivi da un avviso: si apre il pannello delle notifiche
+    // arrivi da un avviso: si apre proprio il post/commento della notifica (o il pannello, se non si sa quale)
+    const nid = params.get("notif");
     const u = new URL(location.href); u.searchParams.delete("notif");
     history.replaceState(history.state, "", u.pathname + u.search + u.hash);
+    if (/^\d+$/.test(nid) && nid !== "1") { openNotifById(nid); return; }
     if (ME) loadNotifications();
     openNotifModal();
     return;
@@ -5830,7 +5939,7 @@ function handleDeepLink() {
   }
 }
 
-/* ---------- Widget "Chiedi a Sofia" (chat + voce reale Sofia TTS + microfono + carica schedina) ---------- */
+/* ---------- Chat IA (assistente + microfono + carica schedina) ---------- */
 function formatSofiaText(txt) {
   return esc(txt).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
 }
@@ -5890,7 +5999,7 @@ function localSofiaReply(msg) {
     picks,
   };
 }
-function addPicksToCart(picks, fromWho = "Sofia") {
+function addPicksToCart(picks, fromWho = "dalla chat IA") {
   if (!Array.isArray(picks) || !picks.length) return;
   const evMap = playableEvents();
   let added = 0;
@@ -5911,17 +6020,18 @@ function addPicksToCart(picks, fromWho = "Sofia") {
   }
   if (!added) return;
   saveCart();
-  slipMsg = { err: false, text: `Caricate ${added === 1 ? "1 selezione" : `${added} selezioni`} consigliate da ${fromWho} alle quote attuali. Scegli l'importo e gioca!` };
+  slipMsg = { err: false, text: `Caricate ${added === 1 ? "1 selezione" : `${added} selezioni`} consigliate ${fromWho} alle quote attuali. Scegli l'importo e gioca!` };
   renderEvents();
   renderSlipBox();
   goToSlip();
 }
 function loadSofiaPicks(picks) {
-  addPicksToCart(picks, "Sofia");
+  addPicksToCart(picks, "dalla chat IA");
 }
 function renderSofiaChat() {
   if (!$("sofiaLog")) return;
   const chips = [
+    "Schedina quota 100",
     "Consigliami 2 marcatori per oggi",
     "Schedina da 3 partite per oggi",
     "Chi ha assenze pesanti oggi?",
@@ -5930,7 +6040,7 @@ function renderSofiaChat() {
   $("sofiaChips").innerHTML = chips.map(c => `<button type="button" class="seg" data-sc="${esc(c)}">${esc(c)}</button>`).join("");
   $("sofiaChips").querySelectorAll("[data-sc]").forEach(b => b.onclick = () => sendSofiaMsg(b.dataset.sc));
   if (!SOFIA_CHAT.length) {
-    SOFIA_CHAT.push({ role: "bot", text: "Ciao! Sono Sofia. Chiedimi una schedina su misura (numero partite, campionato, quota o marcatori), info sulle assenze o un parere sulla tua bozza.", picks: [] });
+    SOFIA_CHAT.push({ role: "bot", text: "Ciao! Chiedimi una schedina su misura (quota totale, numero di partite, campionato o marcatori), info sulle assenze o un parere sulla tua bozza. Puoi anche chiedermi di modificare la schedina che ti ho proposto.", picks: [] });
   }
   const evMap = playableEvents();
   $("sofiaLog").innerHTML = SOFIA_CHAT.map((m, idx) => {
@@ -5951,13 +6061,12 @@ function renderSofiaChat() {
   $("sofiaLog").querySelectorAll("[data-load-picks]").forEach(b => b.onclick = () => loadSofiaPicks(SOFIA_CHAT[+b.dataset.loadPicks]?.picks));
   $("sofiaLog").scrollTop = $("sofiaLog").scrollHeight;
 }
-function closeSofiaModal() {}
 async function sendSofiaMsg(text) {
   const q = String(text || "").trim();
   if (!q) return;
   const history = SOFIA_CHAT.filter(m => !m.pending).slice(-8).map(m => ({
     role: m.role,
-    text: String(m.text || "").slice(0, 320),
+    text: String(m.text || "").slice(0, 600),
     picks: Array.isArray(m.picks) ? m.picks.map(p => ({ event_id: p.event_id, market: p.market, selection: p.selection })) : [],
   }));
   SOFIA_CHAT.push({ role: "user", text: q });

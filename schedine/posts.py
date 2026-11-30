@@ -497,20 +497,61 @@ def _write(db, cfg, rows, settled, now, budget_s, label, role, only=None, upgrad
     return saved
 
 
-# L'IA a volte tagga con '@[Nome]', '@["Nome"]' o '@"Nome"': il tag giusto e' '@Nome'
+# L'IA a volte tagga con '@[Nome]', '@["Nome"]', '@"Nome"' o '@[Nome](Nome)': il tag giusto e' '@Nome'
 # (poi, se il nome e' noto, diventa il tag cliccabile '@[Nome](id)').
-_QUOTES = "\"'“”"
-_LLM_TAG_BRACKET = re.compile(r"@\s*\[\s*[" + _QUOTES + r"]?([^\]\n" + _QUOTES + r"]{1,40}?)[" + _QUOTES + r"]?\s*\](?!\()")
-_LLM_TAG_QUOTED = re.compile(r"@\s*[\"“]([^\"“”\n]{1,40})[\"”]")
+_QUOTES = "\"'“”«»‘’\\\\"
+_TAG_ID = re.compile(r"^(?:[a-z]{2,12}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$")
+_LLM_TAG_LINKED = re.compile(r"[@＠]\s*\[\s*[" + _QUOTES + r"]*([^\]\n" + _QUOTES + r"]{1,40}?)[" + _QUOTES + r"]*\s*\]\(([^)\n]{0,60})\)")
+_LLM_TAG_BRACKET = re.compile(r"[@＠]\s*\[\s*[" + _QUOTES + r"]*([^\]\n" + _QUOTES + r"]{1,40}?)[" + _QUOTES + r"]*\s*\](?!\()")
+_LLM_TAG_QUOTED = re.compile(r"[@＠]\s*[\"“«‘]([^\"“”«»‘’\n]{1,40})[\"”»’]")
+_TAG_FULL = re.compile(r"@\[([^\]\n]{1,40})\]\(([a-z]{2,12}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\)")
 
 
 def fix_llm_tags(t):
-    t = _LLM_TAG_BRACKET.sub(lambda m: "@" + m.group(1).strip(), str(t or ""))
+    def linked(m):
+        name, tid = m.group(1).strip(), m.group(2).strip()
+        return f"@[{name}]({tid})" if _TAG_ID.match(tid) else "@" + name
+    t = _LLM_TAG_LINKED.sub(linked, str(t or ""))
+    t = _LLM_TAG_BRACKET.sub(lambda m: "@" + m.group(1).strip(), t)
     return _LLM_TAG_QUOTED.sub(lambda m: "@" + m.group(1).strip(), t)
 
 
+def dedupe_tags(t):
+    """La stessa persona si tagga una volta sola: dalla seconda volta resta solo il nome."""
+    seen = set()
+
+    def full(m):
+        if m.group(2) in seen:
+            return m.group(1)
+        seen.add(m.group(2))
+        return m.group(0)
+    t = _TAG_FULL.sub(full, str(t or ""))
+    names = {m.group(1).lower() for m in _TAG_FULL.finditer(t)}
+    plain = set()
+
+    def loose(m):
+        k = m.group(1).lower()
+        if k in names or k in plain:
+            return m.group(1)
+        plain.add(k)
+        return m.group(0)
+    return re.sub(r"(?<![\w\[])@(?!\[)([A-Za-zÀ-ÿ0-9_]{2,30})", loose, t)
+
+
+def strip_lead_tag(t, name):
+    """In una risposta l'app scrive gia' '@Nome' davanti: se l'IA ha iniziato col tag della stessa persona, va tolto."""
+    t = str(t or "")
+    if not name:
+        return t
+    pat = re.compile(r"^\s*(?:@\[" + re.escape(name) + r"\]\([^)\n]+\)|@" + re.escape(name) + r"(?![\w]))\s*[,:;.!\-–—]*\s*", re.I)
+    out = pat.sub("", t, count=1)
+    if out == t or len(out) < 3:
+        return t
+    return out[:1].upper() + out[1:]
+
+
 def _tidy(t, limit):
-    t = re.sub(r"\s+", " ", fix_llm_tags(t)).strip().strip('"').strip()
+    t = re.sub(r"\s+", " ", dedupe_tags(fix_llm_tags(t))).strip().strip('"').strip()
     if len(t) > limit:
         cut = t[:limit]
         t = cut[: max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? ")) + 1] or cut.rstrip() + "…"

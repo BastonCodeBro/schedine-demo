@@ -102,6 +102,7 @@ def main():
             "decision_blocked_until": meta("decision_blocked_until"),
             "embed_blocked_until": meta("embed_blocked_until"),
         }
+        usage.share_llm_keys()
         usage.send_run({
             "started_at": datetime.fromtimestamp(t_start, timezone.utc).isoformat(),
             "duration_s": round(time.time() - t_start, 1),

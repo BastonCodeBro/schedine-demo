@@ -225,6 +225,30 @@ def report_cooldown(model, until_ts, reason):
         return False
 
 
+# ------------------------------------------------------------------ chiavi per la chat
+def share_llm_keys():
+    """Copia la chiave gratuita di OpenRouter (segreto di GitHub) nel database privato di Supabase,
+    cosi' la chat dell'app puo' usarla. La chiave non viene mai stampata; il database la aggiorna solo se cambia."""
+    secret = (os.environ.get("SETTLE_SECRET") or "").strip()
+    if not secret:
+        return False
+    sent = False
+    for prov, env in (("openrouter", "OPENROUTER_API_KEY"),):
+        key = (os.environ.get(env) or "").strip().strip('"').strip("'")
+        if not key:
+            continue
+        body = json.dumps({"p_hash": hashlib.sha256(secret.encode()).hexdigest(), "p_provider": prov, "p_key": key}).encode()
+        req = urllib.request.Request(f"{SB_URL}/rest/v1/rpc/store_llm_key", data=body, method="POST",
+                                     headers={"apikey": SB_KEY, "Content-Type": "application/json"})
+        try:
+            with _orig_urlopen(req, timeout=10) as r:
+                r.read()
+            sent = True
+        except Exception as e:
+            print(f"[chat] chiave {prov} non condivisa ({type(e).__name__})")
+    return sent
+
+
 # ------------------------------------------------------------------ invio a fine giro
 def send_run(extra):
     """Manda il riepilogo del giro a Supabase. Serve SETTLE_SECRET (gia' usato per refertare le schedine)."""

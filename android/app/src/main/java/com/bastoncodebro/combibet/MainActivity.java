@@ -233,8 +233,10 @@ public class MainActivity extends Activity {
         String url = authReturnUrl(intent);
         if (url == null) url = openInAppUrl(intent);
         if (url == null && intent != null && intent.getStringExtra(PushService.EXTRA_URL) != null) {
+            String nid = intent.getStringExtra(PushService.EXTRA_URL);
             intent.removeExtra(PushService.EXTRA_URL);
-            url = HOME_URL + "?notif=1";
+            // con il numero della notifica si apre direttamente il post o il commento
+            url = HOME_URL + "?notif=" + (nid != null && nid.matches("[0-9]{1,18}") ? nid : "1");
         }
         return url;
     }

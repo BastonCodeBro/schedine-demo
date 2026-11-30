@@ -19,7 +19,7 @@ from .ai_agent import gemini_json
 import re
 
 from .markets import MARKETS
-from .posts import ECCENTRICS, PERSONAS, RIVALS, TEASE, TEMPERAMENT, _tidy, pick_text
+from .posts import ECCENTRICS, PERSONAS, RIVALS, TEASE, TEMPERAMENT, _tidy, dedupe_tags, fix_llm_tags, pick_text, strip_lead_tag
 
 SB_URL = "https://xhlhsiltxykujgsvewlj.supabase.co"
 SB_KEY = "sb_publishable_YZoHJXZPvRPcKqwObOBENA_2LJ0ON5S"
@@ -508,6 +508,27 @@ def _post_owner_bot(db, post_key):
     return owner if owner in PERSONAS else None
 
 
+def _fix_old_tags(db, bots):
+    """I testi gia' scritti con tag storti ('@["Nome"]', '@[Nome]', tag doppi) si correggono una volta per tutte."""
+    people = {NAMES[b]: b for b in bots if b in NAMES}
+    n = 0
+    for r in db.q("""SELECT id, text, parent_ref, ref FROM social WHERE text LIKE '%@%'
+                     AND datetime(created_at) >= datetime('now', '-10 days')"""):
+        new = dedupe_tags(_encode_tags(fix_llm_tags(r["text"]), people))
+        if r["parent_ref"]:
+            try:
+                ref = json.loads(r["ref"] or "{}")
+            except Exception:
+                ref = {}
+            new = strip_lead_tag(new, ref.get("to_username") or NAMES.get(ref.get("to") or "", ""))
+        if new != r["text"]:
+            db.conn.execute("UPDATE social SET text=? WHERE id=?", (new, r["id"]))
+            n += 1
+    if n:
+        db.conn.commit()
+        print(f"[social] sistemati {n} testi con tag storti o doppi")
+
+
 def update(db, cfg=None, budget_s=90, rng=None):
     """Un giro di vita social: decide chi scrive cosa, fa scrivere i testi a Gemini e li salva."""
     ensure_tables(db)
@@ -519,6 +540,10 @@ def update(db, cfg=None, budget_s=90, rng=None):
     bots = [r["id"] for r in db.q("SELECT id FROM bots") if r["id"] in PERSONAS]
     if not bots:
         return 0
+    try:
+        _fix_old_tags(db, bots)
+    except Exception as e:
+        print(f"[social] pulizia dei tag saltata: {type(e).__name__}: {e}")
     # schedine in corso di ogni agente (per capire accordi e disaccordi)
     open_legs = {b: [] for b in bots}
     for l in db.q("""SELECT l.*, s.bot_id, e.home, e.away FROM legs l JOIN slips s ON s.id=l.slip_id
@@ -1204,6 +1229,27 @@ def update(db, cfg=None, budget_s=90, rng=None):
                 ref_c = json.loads(c.get("ref") or "{}")
             except Exception:
                 ref_c = {}
+            tagged_here = [b for b in _tagged_bots(c["text"], bots) if b != c["bot_id"] and b in PERSONAS]
+            handled = set()
+            for b in tagged_here[:2]:
+                kt = f"tag:a:{c['id']}:{b}"
+                if _done(db, kt):
+                    handled.add(b)
+                    continue
+                if not _latency_ok(b, f"t{c['id']}", c["created_at"], cap_min=20):
+                    handled.add(b)
+                    continue  # risponde tra poco, coi suoi tempi
+                _mark(db, kt)
+                handled.add(b)
+                if _stop_signal(c["text"]) == "chiusura" or rng.random() > 0.88:
+                    continue  # quasi sempre si risponde a chi ti chiama in causa, ma non per forza
+                add("comment", b, c["post_key"],
+                    f"RISPOSTA di {NAMES[b]} a {NAMES.get(c['bot_id'], c['bot_id'])} che l'ha TAGGATO scrivendo: "
+                    f"\"{_plain(c['text'])[:220]}\". Discussione finora: {_thread_text(db, c['post_key'], ucomments)}. "
+                    f"Sei stato chiamato in causa: per cortesia rispondi nel merito, col TUO carattere ({_temp(b)[4]}). "
+                    f"Non ritaggare chi ti ha scritto. LUNGHEZZA: {rng.choice(LENGTHS)}.",
+                    parent_ref=f"a:{c['id']}", ref={"to": c["bot_id"]}, intent=False)
+                n_rp += 1
             if ref_c.get("to_user") and not c["parent_ref"]:
                 _mark(db, key)
                 continue  # commento sotto il post di una persona: tra agenti non si apre una discussione li'
@@ -1218,9 +1264,9 @@ def update(db, cfg=None, budget_s=90, rng=None):
                     chain.append(cur)
             owner = _post_owner_bot(db, c["post_key"])
             target_bot = chain[0]["bot_id"] if chain else owner
-            tagged_here = [b for b in _tagged_bots(c["text"], bots) if b != c["bot_id"]]
-            if tagged_here and not chain:
-                target_bot = tagged_here[0]  # chiamato in causa con un tag: risponde lui
+            if target_bot in handled:
+                _mark(db, key)
+                continue  # e' gia' stato chiamato col tag: ha risposto (o rispondera') sopra
             if not target_bot or target_bot == c["bot_id"] or target_bot not in PERSONAS:
                 _mark(db, key)
                 continue
@@ -1255,6 +1301,27 @@ def update(db, cfg=None, budget_s=90, rng=None):
                 f"LUNGHEZZA: {rng.choice(LENGTHS)}.",
                 parent_ref=f"a:{c['id']}", ref={"to": c["bot_id"]}, intent=False)
             n_rp += 1
+        # ... chi viene taggato in un post di un agente (pensiero, aggiornamento, condivisione) passa a rispondere
+        for c in db.q("""SELECT * FROM social WHERE kind IN ('status', 'update', 'share') AND text LIKE '%@[%'
+                         AND datetime(created_at) >= datetime('now', '-2 days') ORDER BY id"""):
+            pk = c["post_key"] if c["kind"] != "update" else f"upd:{c['id']}"
+            if not pk:
+                continue
+            for b in [x for x in _tagged_bots(c["text"], bots) if x != c["bot_id"] and x in PERSONAS][:2]:
+                kt = f"tag:p:{c['id']}:{b}"
+                if _done(db, kt) or n_rp >= MAX_REPLIES + 4:
+                    continue
+                if not _latency_ok(b, f"tp{c['id']}", c["created_at"], cap_min=25):
+                    continue
+                _mark(db, kt)
+                if rng.random() > 0.85:
+                    continue  # di solito si risponde, non sempre
+                add("comment", b, pk,
+                    f"COMMENTO di {NAMES[b]} al post di {NAMES.get(c['bot_id'], c['bot_id'])} che l'ha TAGGATO: "
+                    f"\"{_plain(c['text'])[:240]}\". Sei stato chiamato in causa: per cortesia rispondi nel merito, "
+                    f"col TUO carattere ({_temp(b)[4]}). Non ritaggare chi ti ha scritto. LUNGHEZZA: {rng.choice(LENGTHS)}.",
+                    ref={"to": c["bot_id"]}, intent=False)
+                n_rp += 1
         # ... e ogni tanto un terzo si intromette in una discussione accesa tra due agenti, come sui social veri
         for c in reversed(rows):
             if not str(c.get("parent_ref") or "").startswith("a:") or (time.time() - _ts(c["created_at"])) > 3 * 3600:
@@ -1326,7 +1393,10 @@ def update(db, cfg=None, budget_s=90, rng=None):
             people = {NAMES[b]: b for b in bots if b != t["bot"]}
             if t["ref"].get("to_user") and t["ref"].get("to_username"):
                 people[t["ref"]["to_username"]] = t["ref"]["to_user"]
-            txt = _encode_tags(txt, people)
+            txt = dedupe_tags(_encode_tags(txt, people))
+            if t.get("parent_ref"):
+                to_name = t["ref"].get("to_username") or NAMES.get(t["ref"].get("to") or "", "")
+                txt = strip_lead_tag(txt, to_name)
             db.conn.execute("""INSERT INTO social(kind, bot_id, post_key, parent_ref, text, ref, created_at, model)
                                VALUES(?,?,?,?,?,?,?,?)""",
                             (t["kind"], t["bot"], t["post_key"], t["parent_ref"], txt,

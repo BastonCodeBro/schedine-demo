@@ -21,7 +21,8 @@ a siti di scommesse. Tutto gratuito.
 | Probabilità calibrate & rubriche rischio (Davide) | [Gemini Decision 1](https://aistudio.google.com/docs/models/gemini-decision-1), piano gratuito (0 output token) | Sì, usa `GEMINI_API_KEY` |
 | Mini-podcast "Il Bar dello Spogliatoio" & vocale Sofia | [Gemini 3.8 Flash TTS](https://aistudio.google.com/docs/speech-generation), piano gratuito | Sì, usa `GEMINI_API_KEY` |
 | Precedenti storici simili (ricerca semantica) | [Gemini Embedding 2](https://aistudio.google.com/docs/embeddings), piano gratuito | Sì, usa `GEMINI_API_KEY` |
-| Fallback IA gratuito & notifiche canale Telegram (opzionali) | Groq / OpenRouter `:free` · Bot API Telegram | Sì, facoltative (`GROQ_API_KEY`, `OPENROUTER_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`) |
+| Chat IA dell'app (schedine su misura con quota e numero di partite esatti) | Il miglior modello gratuito di OpenRouter (`:free`, oggi NVIDIA Nemotron 3 Ultra), riserva Gemini | Sì, `OPENROUTER_API_KEY` (il giro la copia nel database privato di Supabase, usata solo dalla chat) |
+| Fallback IA gratuito del giro & notifiche canale Telegram (opzionali) | Groq · Bot API Telegram | Sì, facoltative (`GROQ_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`) |
 
 **Mercati**: oltre a quelli quotati dai bookmaker, il programma calcola le quote di tutti gli altri
 mercati (doppia chance, Draw No Bet, Under/Over da 0.5 a 6.5, Goal/No Goal, Pari/Dispari, gol

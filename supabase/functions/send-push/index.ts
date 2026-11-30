@@ -111,7 +111,7 @@ Deno.serve(async (req: Request) => {
 
   const { title, body: text } = message(n);
   const tag = n.kind === "goal" ? String(n.post_key || `n${n.id}`) : `n${n.id}`;
-  const payload = JSON.stringify({ title, body: text, tag, url: `${SITE}?notif=1`, kind: n.kind });
+  const payload = JSON.stringify({ title, body: text, tag, url: `${SITE}?notif=${n.id}`, nid: String(n.id), kind: n.kind });
 
   let sent = 0, gone = 0;
   const ttl = n.kind === "goal" ? 900 : 86400;
@@ -120,7 +120,7 @@ Deno.serve(async (req: Request) => {
     if (String(s.endpoint).startsWith("fcm:")) {
       if (!fcmSa) return;
       try {
-        const res = await sendFcm(fcmSa, String(s.endpoint).slice(4), { title, body: text, tag, kind: String(n.kind || "") }, ttl);
+        const res = await sendFcm(fcmSa, String(s.endpoint).slice(4), { title, body: text, tag, nid: String(n.id), kind: String(n.kind || "") }, ttl);
         if (res === "gone") { await admin.from("push_subscriptions").delete().eq("id", s.id); gone++; } else sent++;
       } catch (e: any) {
         console.error("fcm non riuscita:", String(e?.message || e).slice(0, 200));

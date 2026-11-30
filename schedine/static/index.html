@@ -1049,6 +1049,12 @@ a.set-row { text-decoration: none; }
 .set-stake { display: flex; gap: 6px; flex-wrap: wrap; padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--card); align-items: center; font-size: 14px; font-weight: 700; }
 .set-stake span { flex: 1 1 100%; }
 .notif-modal { width: min(500px, 100%); max-height: 86vh; grid-template-rows: auto auto auto 1fr; }
+.post-modal { width: min(620px, 100%); max-height: 92vh; padding: 14px 12px 12px; background: var(--bg); gap: 8px; }
+.post-modal .close { z-index: 2; }
+.post-modal h3 { font-size: 16px; padding: 4px 48px 0 6px; }
+.post-modal .post { margin: 0; }
+.cmt.cmt-hl .cmt-bubble { background: var(--won-bg); box-shadow: 0 0 0 2px var(--won); animation: cmtHl 1.2s ease-in-out 3; }
+@keyframes cmtHl { 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--won) 30%, transparent); } }
 .notif-hd { display: flex; align-items: center; gap: 10px; padding-right: 48px; flex-wrap: wrap; row-gap: 6px; }
 .notif-hd h3 { padding-right: 0; }
 .notif-perm { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 9px 12px; border-radius: var(--r-md); background: var(--bg); border: 1px solid var(--line); font-size: 12.5px; color: var(--ink2); }
@@ -1105,6 +1111,7 @@ a.set-row { text-decoration: none; }
 .chat-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
 .chat-head-id { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .chat-head-id img { width: 42px; height: 42px; border-radius: 50%; background: var(--chip); flex: none; }
+.chat-head-id img.chat-ai-logo { padding: 7px; object-fit: contain; box-sizing: border-box; }
 .chat-head h1 { margin: 0; font-size: 19px; line-height: 1.2; }
 .sofia-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .sofia-log { display: grid; gap: 10px; overflow-y: auto; overscroll-behavior: contain; padding: 6px 2px; align-content: start; min-height: 0; }
@@ -1402,15 +1409,15 @@ a.set-row { text-decoration: none; }
     </div>
   </div>
 
-  <!-- CHAT IA (SOFIA) -->
+  <!-- CHAT IA -->
   <div class="view" id="view-chat" hidden>
     <section class="card chat-card" aria-labelledby="sofiaPageTitle">
       <div class="chat-head">
         <div class="chat-head-id">
-          <img src="avatars/sofia.svg" alt="Sofia">
+          <img src="logo.svg" alt="" class="chat-ai-logo">
           <div>
-            <h1 id="sofiaPageTitle">Chat IA · Sofia</h1>
-            <div class="help" style="margin:2px 0 0">Analista IA · schedine su misura, marcatori, assenze e controllo bozza</div>
+            <h1 id="sofiaPageTitle">Chat IA</h1>
+            <div class="help" style="margin:2px 0 0">Assistente IA · schedine su misura (quota, partite, marcatori), assenze e controllo bozza</div>
           </div>
         </div>
         <button type="button" class="btn sm ghost" id="sofiaReset" title="Ricomincia la conversazione">Nuova chat</button>
@@ -1419,7 +1426,7 @@ a.set-row { text-decoration: none; }
       <div class="sofia-log" id="sofiaLog"></div>
       <form class="sofia-form" id="sofiaForm">
         <button type="button" class="icon-btn" id="sofiaMic" title="Parla con il microfono" aria-label="Microfono">🎤</button>
-        <input class="inp" id="sofiaInput" maxlength="400" placeholder="Es. 3 partite di Serie A con un marcatore, quota ~5…">
+        <input class="inp" id="sofiaInput" maxlength="500" placeholder="Es. schedina quota 100, oppure 3 partite di Serie A con un marcatore…">
         <button type="submit" class="btn primary sm" id="sofiaSend">Invia</button>
       </form>
     </section>
@@ -1490,6 +1497,14 @@ a.set-row { text-decoration: none; }
 </aside>
 
 <!-- MODALE DETTAGLIO PARTITA (DOSSIER + LIVE + CLASSIFICA) -->
+<div class="modal-bg" id="postModal" hidden>
+  <div class="modal post-modal" role="dialog" aria-modal="true" aria-labelledby="postModalTitle">
+    <button class="close" id="postClose" aria-label="Chiudi"><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    <h3 id="postModalTitle">Post</h3>
+    <div id="postBody"></div>
+  </div>
+</div>
+
 <div class="modal-bg" id="matchModal" hidden>
   <div class="match-modal" role="dialog" aria-modal="true" aria-label="Dettaglio partita">
     <button class="close" id="mmClose" aria-label="Chiudi"><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>

@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from schedine import ai_agent as a  # noqa: E402
 
 ok = 0
-for pname, env, base in a.FREE_PROVIDERS:
+for pname, env, base in a.FREE_PROVIDERS + a.CHAT_ONLY_PROVIDERS:
     key = os.environ.get(env, "")
     if not key:
         print(f"{pname}: chiave {env} non impostata")

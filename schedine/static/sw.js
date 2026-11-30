@@ -1,4 +1,4 @@
-const CACHE_NAME = "combibet-shell-v35";
+const CACHE_NAME = "combibet-shell-v36";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -93,7 +93,7 @@ self.addEventListener("push", (event) => {
     body: payload.body || "",
     icon: "./icons/icon-192.png",
     badge: "./icons/icon-192.png",
-    data: { url: payload.url || "./?notif=1" },
+    data: { url: payload.url || "./?notif=1", nid: payload.nid || "" },
   };
   // stesso tag = stessa notifica (es. il gol visto dall'app aperta e quello del server non si doppiano)
   if (payload.tag) { opts.tag = payload.tag; opts.renotify = true; }
@@ -107,12 +107,16 @@ self.addEventListener("push", (event) => {
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const targetUrl = (event.notification.data && event.notification.data.url) || "./?notif=1";
+  const data = event.notification.data || {};
+  const targetUrl = data.url || "./?notif=1";
+  // il numero della notifica: l'app apre proprio quel post o commento
+  let nid = data.nid || "";
+  if (!nid) { try { nid = new URL(targetUrl, self.location.href).searchParams.get("notif") || ""; } catch (e) {} }
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
       for (const c of clients) {
         if ("focus" in c) {
-          c.postMessage({ type: "open-notifs" });
+          c.postMessage({ type: "open-notifs", nid: /^\d+$/.test(nid) && nid !== "1" ? nid : "" });
           return c.focus();
         }
       }

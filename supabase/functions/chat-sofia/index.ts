@@ -6,6 +6,7 @@ const __SRC = "chat-sofia";
 let __logClient: any = null;
 const __svc = (u: string) =>
   u.includes("generativelanguage.googleapis.com") ? "gemini"
+  : u.includes("openrouter.ai/api/v1/chat") ? "openrouter"
   : u.includes("espn.com") ? "espn"
   : u.includes("github.io") ? "github-pages"
   : u.includes("pwnedpasswords.com") ? "hibp" : "";
@@ -17,8 +18,8 @@ globalThis.fetch = async (input: any, init?: any) => {
   let model: string | null = null;
   const m = /\/models\/([\w.\-]+?):/.exec(url);
   if (m) model = m[1];
-  else if (svc === "gemini" && typeof init?.body === "string") {
-    const mm = /"model"\s*:\s*"([\w.\-]+)"/.exec(init.body);
+  else if ((svc === "gemini" || svc === "openrouter") && typeof init?.body === "string") {
+    const mm = /"model"\s*:\s*"([\w.\-/:]+)"/.exec(init.body);
     if (mm) model = mm[1];
   }
   const log = (status: number, ok: boolean) => {
@@ -188,72 +189,6 @@ function validatePicks(rawPicks: any, ctx: CtxData) {
   return out;
 }
 
-function localFallbackReply(message: string, ctx: CtxData, cart: any[]): { reply: string; picks: any[] } {
-  const q = message.toLowerCase();
-  if (cart.length && (q.includes("bozza") || q.includes("pensi") || q.includes("analiz") || q.includes("mia schedina"))) {
-    const notes: string[] = [];
-    for (const c of cart.slice(0, 6)) {
-      const dos = ctx.dossiers[c.event_id];
-      const it = dos?.intel || ctx.intel.find((x) => x.event_id === c.event_id);
-      const warns: string[] = [];
-      if (dos?.decision?.checks?.trap_prob >= 0.58) warns.push("possibile partita trappola");
-      if ((it?.assenze_casa?.length || 0) + (it?.assenze_ospite?.length || 0) >= 2) warns.push("diverse assenze");
-      if (dos?.weather?.adverse) warns.push(`meteo avverso (${dos.weather.label})`);
-      notes.push(`• ${c.home} – ${c.away} (${pickLabel(c.market, c.selection)} @${c.odds}): ${warns.length ? "attenzione a " + warns.join(", ") : "scelta coerente con il dossier"}.`);
-    }
-    return {
-      reply: `Ho controllato la tua bozza (${cart.length} selezioni):\n${notes.join("\n")}\n\nRicorda: qui si gioca solo con euro virtuali!`,
-      picks: [],
-    };
-  }
-
-  const evMap = playableEventsMap(ctx);
-  const w = readWish(message);
-  const asked = askedEvents(ctx, w);
-  const intelIds = new Set(ctx.intel.map((r) => r.event_id));
-  const dayOk = (ev: CatalogEvent) => w.day === null || romeDayOffset(ev.kickoff) === w.day;
-  const realOdds = (ev: CatalogEvent) => Object.values(ev.odds?.["1X2"] || {}).some((v) => v && !v.e);
-  // senza richieste precise: prima le partite con notizie analizzate, poi quelle con quote vere, poi le altre
-  const ordered = asked.length ? asked : [...evMap.values()].filter(dayOk).sort((a, b) =>
-    Number(intelIds.has(b.id)) - Number(intelIds.has(a.id)) || Number(realOdds(b)) - Number(realOdds(a)) ||
-    Date.parse(a.kickoff) - Date.parse(b.kickoff));
-  const picks: any[] = [];
-  const lines: string[] = [];
-  let tot = 1;
-  for (const ev of ordered.slice(0, 3)) {
-    let pk: { market: string; selection: string; odds: number } | null = null;
-    for (const m of w.markets) {
-      const sels = Object.entries(ev.odds?.[m] || {}).filter(([s, v]) => v && v.o >= 1.3 && v.o <= (m === "CS" ? 12 : 6) && s !== "Altro")
-        .sort((a, b) => a[1].o - b[1].o);
-      if (sels.length) { pk = { market: m, selection: sels[0][0], odds: sels[0][1].o }; break; }
-    }
-    pk = pk || firstOdd(ev);
-    if (!pk) continue;
-    const r = ctx.intel.find((x) => x.event_id === ev.id) || {};
-    const lbl = pickLabel(pk.market, pk.selection);
-    const o = Math.round(pk.odds * 100) / 100;
-    const info = ev.odds[pk.market][pk.selection];
-    tot *= o;
-    picks.push({
-      event_id: ev.id, home: ev.home, away: ev.away, league: ev.league, kickoff: ev.kickoff,
-      market: pk.market, market_label: ctx.labels[pk.market] || pk.market, selection: pk.selection,
-      pick_label: lbl, odds: o, bookmaker: info.b, estimated: Boolean(info.e),
-      reason: String(r.sintesi || "scelta coerente con i numeri della partita").slice(0, 120),
-    });
-    lines.push(`• **${ev.home} – ${ev.away}** → Giocata **${lbl}** (@${o.toFixed(2)}${info.e ? ", quota stimata" : ""}): ${r.sintesi || "buon equilibrio nei numeri."}`);
-    if (!asked.length && picks.length >= 2) break;
-  }
-  if (!picks.length) {
-    return { reply: "Al momento non ho abbastanza quote aperte in palinsesto per comporre una schedina: riprova dopo il prossimo aggiornamento orario!", picks: [] };
-  }
-  return {
-    reply: `${!asked.length && (w.tokens.length || w.leagues.length || w.day !== null)
-      ? "Non trovo in palinsesto partite che corrispondono alla tua richiesta: ecco l'alternativa più vicina."
-      : "Ecco una proposta a formato schedina:"}\n${lines.join("\n")}\nQuota totale: **${tot.toFixed(2)}** (solo euro virtuali).`,
-    picks,
-  };
-}
-
 function extractInteractionText(resp: any): string {
   const chunks: string[] = [];
   for (const step of resp?.steps || []) {
@@ -347,7 +282,7 @@ async function askInteractions(
     });
     if (!r.ok) {
       const errTxt = (await r.text()).slice(0, 400);
-      console.error("chat-sofia gemini error (interactions):", model, r.status, errTxt.slice(0, 220));
+      console.error("chat gemini error (interactions):", model, r.status, errTxt.slice(0, 220));
       pauseFor(model, r.status, errTxt);
       return { text: null, skipFallback: r.status === 503 || r.status === 429 || r.status === 500 };
     }
@@ -355,7 +290,7 @@ async function askInteractions(
     const txt = extractInteractionText(d);
     return { text: txt || null, skipFallback: false };
   } catch (e) {
-    console.error("chat-sofia gemini exception (interactions):", model, String(e).slice(0, 200));
+    console.error("chat gemini exception (interactions):", model, String(e).slice(0, 200));
     if (/timeout|timed out|abort/i.test(String(e))) pauseModel(model, 10 * 60_000, "troppo lento");
     return { text: null, skipFallback: true };
   }
@@ -403,7 +338,7 @@ async function askGemini(apiKey: string, prompt: string): Promise<{ text: string
       );
       if (!r.ok) {
         const errTxt = (await r.text()).slice(0, 400);
-        console.error("chat-sofia gemini error:", model, r.status, errTxt.slice(0, 220));
+        console.error("chat gemini error:", model, r.status, errTxt.slice(0, 220));
         pauseFor(model, r.status, errTxt);
         continue;
       }
@@ -412,70 +347,9 @@ async function askGemini(apiKey: string, prompt: string): Promise<{ text: string
       const txt = parts.filter((p: any) => !p.thought).map((p: any) => p.text || "").join("").trim();
       if (txt) return { text: txt, model };
     } catch (e) {
-      console.error("chat-sofia gemini exception:", model, String(e).slice(0, 200));
+      console.error("chat gemini exception:", model, String(e).slice(0, 200));
       if (/timeout|timed out|abort/i.test(String(e))) pauseModel(model, 10 * 60_000, "troppo lento");
       continue;
-    }
-  }
-  return null;
-}
-
-const TTS_MODELS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"];
-
-function cleanTtsText(raw: string): string {
-  return String(raw || "")
-    .replace(/\*\*/g, "")
-    .replace(/[#`_*~]/g, " ")
-    .replace(/@(\d+(?:[.,]\d+)?)/g, "a quota $1")
-    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 650);
-}
-
-async function synthesizeSofiaSpeech(apiKey: string, text: string): Promise<{ audio_b64: string; mime: string } | null> {
-  const clean = cleanTtsText(text);
-  if (!clean) return null;
-  for (const model of TTS_MODELS) {
-    try {
-      const r = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
-        method: "POST",
-        signal: AbortSignal.timeout(25_000),
-        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-        body: JSON.stringify({
-          model,
-          input: [{
-            type: "user_input",
-            content: [{
-              type: "text",
-              text: clean,
-              annotations: [{ type: "speech_metadata", style: "warm, enthusiastic and natural Italian" }],
-            }],
-          }],
-          response_format: { type: "audio" },
-          generation_config: { speech_config: [{ voice: "Kore" }] },
-        }),
-      });
-      if (!r.ok) {
-        const errTxt = (await r.text()).slice(0, 220);
-        console.error("chat-sofia tts error:", model, r.status, errTxt);
-        continue;
-      }
-      const d = await r.json();
-      for (const step of d?.steps || []) {
-        if (step?.type === "model_output") {
-          for (const blk of step?.content || []) {
-            if (blk?.type === "audio" && blk?.data) {
-              return { audio_b64: String(blk.data), mime: String(blk.mime_type || "audio/wav") };
-            }
-          }
-        }
-      }
-      if (d?.output_audio?.data) {
-        return { audio_b64: String(d.output_audio.data), mime: String(d.output_audio.mime_type || "audio/wav") };
-      }
-    } catch (e) {
-      console.error("chat-sofia tts exception:", model, String(e).slice(0, 200));
     }
   }
   return null;
@@ -491,7 +365,8 @@ const STOP = new Set(("che per una uno con del della delle dei degli nel nella s
   "voglio fammi dammi puoi potresti migliore migliori sicura sicure marcatore marcatori segna segnano segnera gol goal " +
   "over under primo tempo risultato esatto handicap multigol campionato lega coppa squadra squadre vince vincente " +
   "vittoria pareggio sono tutte tutti anche solo piu meno alta bassa bassi alti mia mio tua tuo chi contro casa " +
-  "trasferta ospite partenza secondo").split(" "));
+  "trasferta ospite partenza secondo sopra oltre almeno minimo minima totale circa intorno selezioni selezione eventi " +
+  "pronostici pronostico giocate esiti league premier liga serie").split(" "));
 
 // nomi italiani o abbreviati -> come li scrive ESPN
 const ALIAS: Record<string, string> = {
@@ -530,7 +405,63 @@ const MARKET_HINTS: Array<[RegExp, string[]]> = [
 ];
 const BASE_MKTS = ["1X2", "DC", "OU2.5", "GGNG", "MG", "COMBO"];
 
-type Wish = { tokens: string[]; leagues: string[]; markets: string[]; day: number | null };
+type Wish = {
+  tokens: string[]; leagues: string[]; markets: string[]; day: number | null;
+  target: number | null;   // quota totale chiesta ("quota 100")
+  count: number | null;    // numero di selezioni chiesto ("5 partite", "singola", "tripla")
+  minLeg: number | null;   // quota minima di ogni selezione ("quote sopra 1.5")
+  strict: boolean;         // "solo marcatori", "solo over": niente altri mercati
+  wantsSlip: boolean;      // chiede davvero una schedina
+};
+
+const NUM_WORDS: Record<string, number> = {
+  una: 1, uno: 1, un: 1, due: 2, tre: 3, quattro: 4, cinque: 5, sei: 6, sette: 7, otto: 8, nove: 9, dieci: 10,
+  undici: 11, dodici: 12,
+};
+const numOf = (t: string) => (NUM_WORDS[t] ?? Number(t));
+
+function readTarget(message: string): number | null {
+  const s = String(message || "").toLowerCase().replace(/(\d),(\d)/g, "$1.$2");
+  const pats = [
+    /\bquot(?:a|ata|ona)\b\s*(?:totale|complessiva|finale)?\s*(?:di|da|a|del|sui|sul|sugli|attorno a|intorno a|intorno al|vicin[ao] a|circa|sopra|oltre|almeno|minim[ao]|tipo|pari a|~|≈|=|:|x)?\s*(?:~|circa\s*)?(\d+(?:\.\d+)?)/,
+    /(\d+(?:\.\d+)?)\s*(?:di\s+)?quota\b/,
+    /\bquote\s+total[ei]\s*(?:di|da|a)?\s*(\d+(?:\.\d+)?)/,
+    /(?:^|\s)@\s?(\d+(?:\.\d+)?)\b/,
+    /\b(?:vincere|moltiplicare|far diventare)\s+(?:x|per)\s?(\d+(?:\.\d+)?)/,
+  ];
+  for (const re of pats) {
+    const m = s.match(re);
+    if (m) {
+      const v = Number(m[1]);
+      if (Number.isFinite(v) && v >= 1.2 && v <= 100000) return v;
+    }
+  }
+  return null;
+}
+
+const COUNT_WORD = "(\\d{1,2}|una|uno|un|due|tre|quattro|cinque|sei|sette|otto|nove|dieci|undici|dodici)";
+const COUNT_RE_1 = new RegExp(`\\b${COUNT_WORD}\\s+(?:partit[ae]|selezion[ei]|event[oi]|match|gar[ae]|pronostic[oi]|giocat[ae]|esit[oi]|marcator[ei]|squadr[ae]|leg)\\b`);
+const COUNT_RE_2 = new RegExp(`\\b(?:multipla|schedina|bolletta|combinata)\\s+(?:da|di|con)\\s+${COUNT_WORD}\\b(?!\\s*(?:€|euro|eur\\b|di quota))`);
+
+function readCount(message: string): number | null {
+  const t = String(message || "").toLowerCase();
+  if (/\bsingol[ae]\b/.test(t)) return 1;
+  const m = t.match(COUNT_RE_1) || t.match(COUNT_RE_2);
+  if (m) {
+    const n = numOf(m[1]);
+    if (Number.isFinite(n) && n >= 1 && n <= 12) return n;
+  }
+  if (/\bdoppia\b(?!\s*chance)/.test(t)) return 2;
+  if (/\btripla\b/.test(t)) return 3;
+  return null;
+}
+
+function readMinLeg(message: string): number | null {
+  const s = String(message || "").toLowerCase().replace(/(\d),(\d)/g, "$1.$2");
+  const m = s.match(/\bquote\s+(?:singole\s+)?(?:sopra|oltre|almeno|minim[ae]|da|superiori a|maggiori di)\s*(?:a\s*|di\s*)?(\d+(?:\.\d+)?)/);
+  const v = m ? Number(m[1]) : NaN;
+  return Number.isFinite(v) && v >= 1.01 && v <= 20 ? v : null;
+}
 
 function readWish(message: string): Wish {
   const raw = norm(message);
@@ -545,7 +476,13 @@ function readWish(message: string): Wish {
   for (const [w, ls] of Object.entries(LEAGUE_WORDS)) if (new RegExp(`\\b${w}\\b`).test(raw)) leagues.push(...ls);
   const tokens = raw.split(" ").filter((w) => w.length >= 3 && !STOP.has(w) && !/^\d/.test(w)).map((w) => ALIAS[w] || w);
   const day = /dopodomani/.test(raw) ? 2 : /\boggi\b|stasera|stanotte/.test(raw) ? 0 : /\bdomani\b/.test(raw) ? 1 : null;
-  return { tokens, leagues, markets, day };
+  const target = readTarget(message);
+  const count = readCount(message);
+  const minLeg = readMinLeg(message);
+  const strict = /\bsolo\b|\bsoltanto\b|\bunicamente\b/.test(raw) && markets.length > 0;
+  const wantsSlip = target !== null || count !== null ||
+    /schedin|multipl|bollett|consigli|propon|cosa gioc|da giocare|pronostic|singol|tripla|\bdoppia\b(?! chance)|combinat|marcator/.test(raw);
+  return { tokens, leagues, markets, day, target, count, minLeg, strict, wantsSlip };
 }
 
 function romeDayOffset(iso: string): number {
@@ -590,23 +527,23 @@ function optionsFor(ev: CatalogEvent, markets: string[], max: number, wantPlayer
   return opts.slice(0, max);
 }
 
-function askedEvents(ctx: CtxData, w: Wish): CatalogEvent[] {
+function askedEvents(ctx: CtxData, w: Wish, limit = 12): CatalogEvent[] {
   const evMap = playableEventsMap(ctx);
   const scored = [...evMap.values()].map((ev) => ({ ev, s: wishScore(ev, w) })).filter((x) => x.s > 0);
   if (!scored.length) return [];
   const best = Math.max(...scored.map((x) => x.s));
   // una squadra o un giocatore nominati valgono piu' di un campionato: si tengono le partite piu' vicine al meglio
   return scored.filter((x) => x.s >= Math.max(1, best * 0.6))
-    .sort((a, b) => b.s - a.s || Date.parse(a.ev.kickoff) - Date.parse(b.ev.kickoff)).slice(0, 12).map((x) => x.ev);
+    .sort((a, b) => b.s - a.s || Date.parse(a.ev.kickoff) - Date.parse(b.ev.kickoff)).slice(0, limit).map((x) => x.ev);
 }
 
-function buildMatchMenu(ctx: CtxData, w: Wish, cart: any[], activeId: string): { text: string; asked: number } {
+function buildMatchMenu(ctx: CtxData, w: Wish, cart: any[], activeId: string, extraIds: string[] = []): { text: string; asked: number } {
   const evMap = playableEventsMap(ctx);
   const intelByEv = new Map<string, any>();
   for (const r of ctx.intel) if (r?.event_id) intelByEv.set(r.event_id, r);
   const asked = askedEvents(ctx, w);
   const askedIds = new Set(asked.map((e) => e.id));
-  const pinned = [...new Set([...cart.map((c: any) => String(c.event_id || "")), activeId])]
+  const pinned = [...new Set([...cart.map((c: any) => String(c.event_id || "")), activeId, ...extraIds])]
     .filter((id) => id && evMap.has(id) && !askedIds.has(id)).map((id) => evMap.get(id)!);
   const pinnedIds = new Set(pinned.map((e) => e.id));
   const dayOk = (ev: CatalogEvent) => w.day === null || romeDayOffset(ev.kickoff) === w.day;
@@ -634,8 +571,272 @@ function buildMatchMenu(ctx: CtxData, w: Wish, cart: any[], activeId: string): {
   return { text: lines.join("\n"), asked: asked.length };
 }
 
-function parseSofiaJson(raw: string): { reply: string; picks: any[] } {
-  const clean = String(raw || "").trim();
+// --- Costruire una schedina che rispetta QUOTA TOTALE e NUMERO di selezioni chiesti ---------------
+// Il modello IA a volte "dimentica" di moltiplicare le quote: qui si calcola (e si corregge) in modo esatto.
+const SOLVER_MKTS = ["1X2", "DC", "OU1.5", "OU2.5", "OU3.5", "GGNG", "DNB", "MG", "COMBO", "HT1X2", "HTOU0.5", "HTOU1.5",
+  "HOU0.5", "AOU0.5", "HOU1.5", "AOU1.5"];
+type Opt = { market: string; selection: string; odds: number; est: boolean };
+type Leg = { ev: CatalogEvent; opt: Opt };
+
+function eventOptions(ev: CatalogEvent, markets: string[], minO: number, maxO: number): Opt[] {
+  const out: Opt[] = [];
+  for (const m of markets) {
+    for (const [sel, v] of Object.entries(ev.odds?.[m] || {})) {
+      if (!v || !Number.isFinite(v.o) || v.o < minO || v.o > maxO || sel === "Altro") continue;
+      out.push({ market: m, selection: sel, odds: v.o, est: Boolean(v.e) });
+    }
+  }
+  return out;
+}
+
+function defaultCount(target: number): number {
+  if (target <= 1.9) return 1;
+  return Math.max(1, Math.min(10, Math.round(Math.log(target) / Math.log(1.9))));
+}
+
+const withinTarget = (tot: number, target: number) => Math.abs(Math.log(tot / target)) <= Math.log(target >= 20 ? 1.12 : 1.08);
+
+function solveSlip(pool: CatalogEvent[], must: Set<string>, target: number, n: number, markets: string[],
+  preferMk: string[], minLeg: number | null, fixed: Map<string, Opt> = new Map()): Leg[] {
+  const g = Math.pow(target, 1 / n);
+  const lnT = Math.log(target), lnG = Math.log(g);
+  const minO = Math.max(1.08, minLeg || 0);
+  const maxO = Math.max(3.2, Math.min(60, g * 3.5));
+  const prefer = new Set(preferMk);
+  const CORE = new Set(["1X2", "DC", "OU1.5", "OU2.5", "OU3.5", "GGNG", "DNB", "SCORER"]);
+  const pen = (o: Opt) => (o.est ? 0.06 : 0) + (prefer.size && !prefer.has(o.market) ? 0.25 : 0) +
+    (!prefer.has(o.market) && !CORE.has(o.market) ? 0.1 : 0);
+  type Cand = { ev: CatalogEvent; opts: Opt[]; score: number; must: boolean };
+  const cands: Cand[] = [];
+  pool.forEach((ev, rank) => {
+    const opts = fixed.has(ev.id) ? [fixed.get(ev.id)!] : eventOptions(ev, markets, minO, maxO);
+    if (!opts.length) return;
+    const near = Math.min(...opts.map((o) => Math.abs(Math.log(o.odds) - lnG) + pen(o)));
+    cands.push({ ev, opts, score: near + rank * 0.015, must: must.has(ev.id) });
+  });
+  const chosen = [...cands.filter((c) => c.must), ...cands.filter((c) => !c.must).sort((a, b) => a.score - b.score)].slice(0, n);
+  if (!chosen.length) return [];
+  const pick = chosen.map((c) => c.opts.reduce((best, o) =>
+    Math.abs(Math.log(o.odds) - lnG) + pen(o) < Math.abs(Math.log(best.odds) - lnG) + pen(best) ? o : best));
+  const lnTot = () => pick.reduce((a, o) => a + Math.log(o.odds), 0);
+  for (let pass = 0; pass < 6; pass++) {
+    let changed = false;
+    for (let i = 0; i < chosen.length; i++) {
+      const rest = lnTot() - Math.log(pick[i].odds);
+      let best = pick[i], bestCost = Infinity;
+      for (const o of chosen[i].opts) {
+        const cost = Math.abs(rest + Math.log(o.odds) - lnT) + 0.1 * Math.abs(Math.log(o.odds) - lnG) + pen(o) * 0.5;
+        if (cost < bestCost - 1e-9) { bestCost = cost; best = o; }
+      }
+      if (best !== pick[i]) { pick[i] = best; changed = true; }
+    }
+    if (!changed) break;
+  }
+  return chosen.map((c, i) => ({ ev: c.ev, opt: pick[i] }));
+}
+
+function legsToPicks(legs: Leg[], ctx: CtxData, reasons: Map<string, string>) {
+  const intelByEv = new Map<string, any>();
+  for (const r of ctx.intel) if (r?.event_id) intelByEv.set(r.event_id, r);
+  return legs.map(({ ev, opt }) => {
+    const info = ev.odds[opt.market][opt.selection];
+    const it = intelByEv.get(ev.id) || ctx.dossiers[ev.id]?.intel;
+    return {
+      event_id: ev.id, home: ev.home, away: ev.away, league: ev.league, kickoff: ev.kickoff,
+      market: opt.market, market_label: ctx.labels[opt.market] || opt.market, selection: opt.selection,
+      pick_label: pickLabel(opt.market, opt.selection), odds: Math.round(info.o * 100) / 100,
+      bookmaker: info.b, estimated: Boolean(info.e),
+      reason: String(reasons.get(ev.id) || it?.sintesi || "quota in linea con i numeri della partita").slice(0, 120),
+    };
+  });
+}
+
+const totalOf = (picks: any[]) => picks.reduce((a, p) => a * (Number(p.odds) || 1), 1);
+
+function slipText(intro: string, picks: any[]): string {
+  const lines = picks.map((p) =>
+    `• **${p.home} – ${p.away}** → **${p.pick_label}** @${Number(p.odds).toFixed(2)}${p.estimated ? " (quota stimata)" : ""}: ${p.reason}`);
+  return `${intro}\n${lines.join("\n")}\nQuota totale: **${totalOf(picks).toFixed(2)}** (solo euro virtuali).`;
+}
+
+/** Partite candidate per la richiesta, nell'ordine in cui conviene usarle. */
+function candidatePool(ctx: CtxData, w: Wish, anchorIds: string[]): { pool: CatalogEvent[]; must: Set<string>; matched: boolean } {
+  const evMap = playableEventsMap(ctx);
+  const intelIds = new Set(ctx.intel.map((r) => r.event_id));
+  const dayOk = (ev: CatalogEvent) => w.day === null || romeDayOffset(ev.kickoff) === w.day;
+  const realOdds = (ev: CatalogEvent) => Object.values(ev.odds?.["1X2"] || {}).some((v) => v && !v.e);
+  const named = w.tokens.length > 0 || w.leagues.length > 0;
+  const asked = named ? askedEvents(ctx, w, 40) : [];
+  const anchors = anchorIds.map((id) => evMap.get(id)).filter(Boolean) as CatalogEvent[];
+  const seen = new Set<string>();
+  const pool: CatalogEvent[] = [];
+  const push = (ev: CatalogEvent) => { if (!seen.has(ev.id)) { seen.add(ev.id); pool.push(ev); } };
+  anchors.forEach(push);
+  asked.forEach(push);
+  const soon = Date.now() + 72 * 3600_000;
+  [...evMap.values()].filter(dayOk).sort((a, b) =>
+    Number(Date.parse(b.kickoff) < soon) - Number(Date.parse(a.kickoff) < soon) ||
+    Number(intelIds.has(b.id)) - Number(intelIds.has(a.id)) || Number(realOdds(b)) - Number(realOdds(a)) ||
+    Date.parse(a.kickoff) - Date.parse(b.kickoff)).forEach(push);
+  // le squadre nominate entrano per forza; un campionato nominato restringe il campo ma non obbliga ogni partita
+  const noLg = { ...w, leagues: [] };
+  const teamAsked = w.tokens.length ? askedEvents(ctx, noLg, 12).filter((ev) => wishScore(ev, noLg) >= 3) : [];
+  const must = new Set<string>([...anchors.map((e) => e.id), ...teamAsked.map((e) => e.id)]);
+  if (w.leagues.length && !teamAsked.length) {
+    const inLeague = pool.filter((ev) => w.leagues.some((l) => norm(`${ev.league} ${ev.country}`).includes(l)));
+    if (inLeague.length) return { pool: inLeague, must, matched: true };
+  }
+  return { pool, must, matched: !named || asked.length > 0 };
+}
+
+function buildTargetSlip(ctx: CtxData, w: Wish, anchorIds: string[], reasons: Map<string, string>, fixed = new Map<string, Opt>()) {
+  const target = w.target || 3;
+  const n = w.count || defaultCount(target);
+  const { pool, must, matched } = candidatePool(ctx, w, anchorIds);
+  // prima solo con i mercati chiesti (es. "2 marcatori"); se non bastano le partite, si allarga agli altri
+  let legs = w.markets.length ? solveSlip(pool, must, target, n, w.markets, w.markets, w.minLeg, fixed) : [];
+  if (legs.length < n && !w.strict) {
+    legs = solveSlip(pool, must, target, n, [...new Set([...w.markets, ...SOLVER_MKTS])], w.markets, w.minLeg, fixed);
+  }
+  return { picks: legsToPicks(legs, ctx, reasons), matched, n };
+}
+
+function localFallbackReply(message: string, ctx: CtxData, cart: any[], w: Wish): { reply: string; picks: any[] } {
+  const q = message.toLowerCase();
+  if (cart.length && /bozza|pensi|analiz|mia schedina|valuta/.test(q)) {
+    const notes: string[] = [];
+    for (const c of cart.slice(0, 6)) {
+      const dos = ctx.dossiers[c.event_id];
+      const it = dos?.intel || ctx.intel.find((x) => x.event_id === c.event_id);
+      const warns: string[] = [];
+      if (dos?.decision?.checks?.trap_prob >= 0.58) warns.push("possibile partita trappola");
+      if ((it?.assenze_casa?.length || 0) + (it?.assenze_ospite?.length || 0) >= 2) warns.push("diverse assenze");
+      if (dos?.weather?.adverse) warns.push(`meteo avverso (${dos.weather.label})`);
+      notes.push(`• ${c.home} – ${c.away} (${pickLabel(c.market, c.selection)} @${c.odds}): ${warns.length ? "attenzione a " + warns.join(", ") : "scelta coerente con il dossier"}.`);
+    }
+    return { reply: `Ho controllato la tua bozza (${cart.length} selezioni):\n${notes.join("\n")}\n\nRicorda: qui si gioca solo con euro virtuali!`, picks: [] };
+  }
+  const wish = { ...w, target: w.target || (w.count ? Math.pow(1.8, w.count) : 3.2) };
+  const res = buildTargetSlip(ctx, wish, [], new Map());
+  if (!res.picks.length) {
+    return { reply: "Al momento non ci sono abbastanza quote aperte in palinsesto per comporre una schedina: riprova dopo il prossimo aggiornamento!", picks: [] };
+  }
+  const intro = !res.matched
+    ? "Non trovo in palinsesto partite che corrispondono alla tua richiesta: ecco l'alternativa più vicina."
+    : w.target ? `Ecco una schedina a quota ~${w.target} con ${res.picks.length} ${res.picks.length === 1 ? "selezione" : "selezioni"}:` : "Ecco una proposta:";
+  return { reply: slipText(intro, res.picks), picks: res.picks };
+}
+
+// --- OpenRouter: il miglior modello gratuito del momento, solo per la chat --------------------------
+const OR_PREFERRED = ["nemotron-3-ultra", "deepseek-v4", "deepseek-r2", "deepseek-r1", "deepseek-v3", "kimi-k2", "qwen3.5", "qwen3-235b",
+  "gpt-oss-120b", "ernie-5.5", "glm-5", "glm-4", "llama-4-maverick", "nemotron-3.5-super", "gemma-4-31b", "mistral-medium",
+  "llama-3.3-70b", "gemma-4-26b"];
+const OR_SKIP = ["coder", "particle", "flint", "lfm", "nano", "lightning", "tiny", "mini", "1.7b", "3b", "guard", "vl:free-only"];
+const OR_FALLBACK = ["nvidia/nemotron-3-ultra-550b-a55b:free", "baidu/ernie-5.5-flash-preview:free", "google/gemma-4-31b-it:free"];
+let orModelsCache: { at: number; list: string[] } | null = null;
+
+async function openRouterModels(): Promise<string[]> {
+  if (orModelsCache && Date.now() - orModelsCache.at < 6 * 3600_000) return orModelsCache.list;
+  let list: string[] = [];
+  try {
+    const r = await fetch("https://openrouter.ai/api/v1/models", { signal: AbortSignal.timeout(6000) });
+    if (r.ok) {
+      const rows = ((await r.json())?.data || []) as any[];
+      const ranked: Array<[number, number, string]> = [];
+      for (const m of rows) {
+        const id = String(m?.id || "");
+        const low = id.toLowerCase();
+        if (!low.endsWith(":free") || OR_SKIP.some((k) => low.includes(k))) continue;
+        if (!((m?.architecture?.output_modalities || ["text"]) as string[]).includes("text")) continue;
+        const pref = OR_PREFERRED.findIndex((k) => low.includes(k));
+        if (pref < 0) continue; // modelli sconosciuti: meglio restare su quelli affidabili
+        ranked.push([pref, -Number(m?.created || 0), id]);
+      }
+      list = ranked.sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]).slice(0, 4);
+    }
+  } catch (_e) { /* elenco non raggiungibile: si usano i nomi noti */ }
+  if (!list.length) list = OR_FALLBACK;
+  orModelsCache = { at: Date.now(), list };
+  return list;
+}
+
+let orKeyCache: { at: number; key: string } | null = null;
+async function openRouterKey(): Promise<string> {
+  const env = (Deno.env.get("OPENROUTER_API_KEY") || "").trim().replace(/^["']|["']$/g, "");
+  if (env) return env;
+  if (orKeyCache && Date.now() - orKeyCache.at < 10 * 60_000) return orKeyCache.key;
+  let key = "";
+  try {
+    const { data } = await coolClient().rpc("get_llm_key", { p_provider: "openrouter" });
+    key = typeof data === "string" ? data.trim() : "";
+  } catch (_e) { /* niente chiave: si passa a Gemini */ }
+  orKeyCache = { at: Date.now(), key };
+  return key;
+}
+
+function msToUtcMidnight(): number {
+  const now = new Date();
+  const next = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 2);
+  return Math.max(10 * 60_000, next - now.getTime());
+}
+
+type ChatMsg = { role: "system" | "user" | "assistant"; content: string };
+
+async function askOpenRouter(messages: ChatMsg[], budgetMs: number): Promise<{ text: string; model: string } | null> {
+  const key = await openRouterKey();
+  if (!key) return null;
+  const cool = await loadCooldowns();
+  if ((cool.get("openrouter") || 0) > Date.now()) return null; // quota gratuita del giorno finita
+  const started = Date.now();
+  const models = await openRouterModels();
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    const tag = `or:${model}`.slice(0, 80);
+    if ((cool.get(tag) || 0) > Date.now()) continue;
+    const left = budgetMs - (Date.now() - started);
+    if (left < 5000) break;
+    try {
+      const r = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        signal: AbortSignal.timeout(Math.min(left, i === 0 ? 32_000 : 18_000)),
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${key}`,
+          "HTTP-Referer": "https://bastoncodebro.github.io/schedine-demo/",
+          "X-Title": "CombiBet",
+        },
+        body: JSON.stringify({
+          model, messages, max_tokens: 2000, temperature: 0.3,
+          reasoning: { effort: "low", exclude: true },
+        }),
+      });
+      if (!r.ok) {
+        const errTxt = (await r.text()).slice(0, 400);
+        console.error("chat openrouter error:", model, r.status, errTxt.slice(0, 220));
+        if (r.status === 429 && /per-day|per day|daily|free-models-per-day/i.test(errTxt)) {
+          pauseModel("openrouter", msToUtcMidnight(), "quota gratuita del giorno");
+          return null;
+        }
+        if (r.status === 429) pauseModel(tag, 2 * 60_000, "troppe richieste al minuto");
+        else if (r.status >= 500) pauseModel(tag, 10 * 60_000, "sovraccarico");
+        else if (r.status === 404 || r.status === 400) pauseModel(tag, 6 * 3600_000, "non disponibile");
+        else if (r.status === 401 || r.status === 402) { orKeyCache = null; return null; }
+        continue;
+      }
+      const d = await r.json();
+      const txt = d?.choices?.[0]?.message?.content;
+      const text = typeof txt === "string" ? txt.trim() : Array.isArray(txt) ? txt.map((p: any) => p?.text || "").join("").trim() : "";
+      if (text) return { text, model: `openrouter:${model}` };
+    } catch (e) {
+      console.error("chat openrouter exception:", model, String(e).slice(0, 200));
+      if (/timeout|timed out|abort/i.test(String(e))) pauseModel(tag, 10 * 60_000, "troppo lento");
+    }
+  }
+  return null;
+}
+
+function parseChatJson(raw: string): { reply: string; picks: any[]; ok: boolean } {
+  const clean = String(raw || "").replace(/<think>[\s\S]*?<\/think>/g, "").trim();
   const unfenced = clean.replace(/^```(?:json)?\s*|\s*```$/g, "").trim();
   const lo = unfenced.indexOf("{");
   const hi = unfenced.lastIndexOf("}") + 1;
@@ -643,13 +844,31 @@ function parseSofiaJson(raw: string): { reply: string; picks: any[] } {
     try {
       const parsed = JSON.parse(unfenced.slice(lo, hi));
       if (parsed && typeof parsed.reply === "string" && parsed.reply.trim()) {
-        return { reply: parsed.reply.trim(), picks: Array.isArray(parsed.picks) ? parsed.picks : [] };
+        return { reply: parsed.reply.trim(), picks: Array.isArray(parsed.picks) ? parsed.picks : [], ok: true };
       }
     } catch {
-      // fallback below
+      // sotto
     }
   }
-  return { reply: clean, picks: [] };
+  return { reply: clean, picks: [], ok: false };
+}
+
+/** Toglie dal testo dell'IA le quote totali (spesso sbagliate) e scrive quella vera. */
+function fixTotals(reply: string, picks: any[]): string {
+  const kept = reply.split("\n").filter((l) => !/quota\s+(?:totale|complessiva|finale)/i.test(l)).join("\n").trim();
+  if (!picks.length) return kept;
+  return `${kept}\nQuota totale: **${totalOf(picks).toFixed(2)}** (solo euro virtuali).`;
+}
+
+function sanitizeHistory(raw: any): Array<{ role: "user" | "bot"; text: string; picks: any[] }> {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(-8).map((m: any) => ({
+    role: m?.role === "user" ? "user" as const : "bot" as const,
+    text: String(m?.text || "").slice(0, 600),
+    picks: Array.isArray(m?.picks) ? m.picks.slice(0, 12).map((p: any) => ({
+      event_id: String(p?.event_id || "").slice(0, 80), market: String(p?.market || "").slice(0, 20), selection: String(p?.selection || "").slice(0, 60),
+    })) : [],
+  })).filter((m) => m.text);
 }
 
 Deno.serve(async (req: Request) => {
@@ -661,61 +880,72 @@ Deno.serve(async (req: Request) => {
       Deno.env.get("SUPABASE_URL") ?? "",
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "",
     );
-    // La chat (e la voce di Sofia) e' solo per gli iscritti: serve il token di una sessione valida
+    // La chat e' solo per gli iscritti: serve il token di una sessione valida
     const userTok = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
     const who = userTok && !userTok.startsWith("sb_") ? (await admin.auth.getUser(userTok)).data?.user : null;
-    if (!who) return json(req, { error: "Registrati o accedi per chattare con Sofia." }, 401);
+    if (!who) return json(req, { error: "Registrati o accedi per usare la chat IA." }, 401);
     const ip = (req.headers.get("x-forwarded-for") || "anon").split(",")[0].trim().slice(0, 48);
     const body = await req.json().catch(() => ({}));
     const gemKey = (Deno.env.get("GEMINI_API_KEY") || "").trim().replace(/^["']|["']$/g, "");
 
-    if (body.action === "tts") {
-      const { data: allowedTts } = await admin.rpc("check_rate_limit", {
-        p_bucket: `chat-tts:${ip}`,
-        p_limit: 30,
-        p_window_sec: 3600,
-      });
-      if (allowedTts === false) {
-        return json(req, { error: "Hai chiesto troppi vocali in un'ora, riprova tra poco." }, 429);
-      }
-      if (!gemKey) return json(req, { error: "Voce di Sofia non configurata." }, 503);
-      const speech = await synthesizeSofiaSpeech(gemKey, String(body.text || ""));
-      if (!speech) {
-        return json(req, { error: "Voce di Sofia temporaneamente occupata, riprova tra poco." }, 503);
-      }
-      return json(req, speech);
-    }
-
     const { data: allowed } = await admin.rpc("check_rate_limit", {
-      p_bucket: `chat:${ip}`,
-      p_limit: 25,
+      p_bucket: `chat:${who.id || ip}`,
+      p_limit: 30,
       p_window_sec: 3600,
     });
     if (allowed === false) {
       return json(req, { error: "Troppe domande in un'ora, riprova tra poco." }, 429);
     }
 
-    const message = String(body.message || "").trim().slice(0, 400);
+    const message = String(body.message || "").trim().slice(0, 500);
     const cart = Array.isArray(body.cart) ? body.cart.slice(0, 12) : [];
     const activeEventId = String(body.active_event_id || "");
-    if (!message) return json(req, { error: "Scrivi una domanda per Sofia." }, 400);
+    const history = sanitizeHistory(body.history);
+    if (!message) return json(req, { error: "Scrivi una domanda." }, 400);
 
     const ctx = await loadContext();
-    if (!gemKey) {
-      console.error("chat-sofia missing GEMINI_API_KEY secret");
-      return json(req, { ...localFallbackReply(message, ctx, cart), model: "dossier-local" });
-    }
-
+    const evMap = playableEventsMap(ctx);
+    // Richiesta capita anche dal contesto: "alzala a quota 50" vale per la schedina appena proposta
+    const lastBotPicks = [...history].reverse().find((m) => m.role === "bot" && m.picks.length)?.picks || [];
     const wish = readWish(message);
-    const menu = buildMatchMenu(ctx, wish, cart, activeEventId);
-    const topIntel = menu.text || ctx.intel.slice(0, 12).map((r) =>
-      `${r.home} - ${r.away} (${r.league}): ${r.sintesi || ""} | assenze: ${[...(r.assenze_casa || []), ...(r.assenze_ospite || [])].join(", ")}`
-    ).join("\n");
+    const followUp = lastBotPicks.length > 0 && !wish.tokens.length && !wish.leagues.length &&
+      /\b(?:alza|abbassa|cambia|sostituisc|togli|leva|aggiung|rifai|modific|stessa|quella|questa|invece)\w*/i.test(message);
+    if (followUp && !/\b(?:aggiung|togli|leva)/i.test(message)) {
+      // "cambia la terza partita" dopo "quota 100 con 6 partite": quota e numero restano quelli chiesti prima
+      const prev = [...history].reverse().find((m) => m.role === "user" && (readTarget(m.text) !== null || readCount(m.text) !== null));
+      if (prev) {
+        if (wish.target === null) wish.target = readTarget(prev.text);
+        if (wish.count === null && wish.target === readTarget(prev.text)) wish.count = readCount(prev.text) ?? (lastBotPicks.length || null);
+        wish.wantsSlip = true;
+      }
+    }
+    const anchorIds = followUp ? lastBotPicks.map((p) => p.event_id).filter((id) => evMap.has(id)) : [];
+
+    const histIds = history.flatMap((m) => m.picks.map((p) => p.event_id));
+    const menu = buildMatchMenu(ctx, wish, cart, activeEventId, histIds);
     const askedNote = menu.asked
       ? `Le righe che iniziano con RICHIESTA sono le partite che corrispondono a cio' che chiede l'utente${wish.markets.length ? ` (mercati richiesti: ${wish.markets.join(", ")})` : ""}.`
       : (wish.tokens.length || wish.leagues.length
         ? "Nel palinsesto non c'e' nessuna partita che corrisponde a squadre, campionati o giocatori nominati: dillo chiaramente e proponi l'alternativa piu' vicina."
         : "");
+
+    // Con una quota o un numero di selezioni precisi si prepara gia' una schedina che li rispetta
+    const reasons = new Map<string, string>();
+    const needsExact = wish.target !== null || (wish.count !== null && wish.wantsSlip);
+    const base = needsExact
+      ? buildTargetSlip(ctx, { ...wish, target: wish.target || Math.pow(1.85, wish.count || 2) }, anchorIds, reasons)
+      : null;
+    const baseTxt = base?.picks.length
+      ? base.picks.map((p) => `id=${p.event_id} | ${p.home} - ${p.away} | ${p.market}:${p.selection} @${p.odds}`).join("\n")
+      : "";
+    const reqLines: string[] = [];
+    if (wish.target !== null) reqLines.push(`QUOTA TOTALE richiesta: ${wish.target} (il prodotto delle quote deve stare entro ±10% di ${wish.target}).`);
+    if (wish.count !== null) reqLines.push(`NUMERO DI SELEZIONI richiesto: esattamente ${wish.count}.`);
+    else if (wish.target !== null && base) reqLines.push(`Numero di selezioni consigliato per arrivare a quella quota: ${base.n}.`);
+    if (wish.minLeg !== null) reqLines.push(`Ogni selezione deve avere quota almeno ${wish.minLeg}.`);
+    if (wish.day !== null) reqLines.push(`Solo partite di ${["oggi", "domani", "dopodomani"][wish.day]}.`);
+    if (wish.strict) reqLines.push(`Solo questi mercati: ${wish.markets.join(", ")}.`);
+
     const cartTxt = cart.length
       ? cart.map((c: any) => `${c.home}-${c.away}: ${pickLabel(c.market, c.selection)} @${c.odds}`).join("; ")
       : "vuota";
@@ -729,40 +959,85 @@ Deno.serve(async (req: Request) => {
         })
       : "";
 
-    const prompt = `Sei Sofia, l'analista calcistica di CombiBet (gioco DEMO con soli euro virtuali).
-Rispondi in italiano semplice, chiaro e pratico (max 160 parole, massimo 2 emoji), senza gergo tecnico inutile.
+    const system = `Sei l'assistente IA di CombiBet, un gioco DEMO di schedine calcistiche con soli euro virtuali.
+Rispondi in italiano semplice e pratico (max 170 parole, al massimo 2 emoji). Non dare un nome a te stesso.
 
-REGOLA N.1 - SEGUI ESATTAMENTE LA RICHIESTA (altrimenti l'utente perde fiducia):
-- Se l'utente nomina squadre, partite, campionati, giocatori, un giorno, un mercato (marcatore, risultato esatto, primo tempo, handicap, multigol, over/under...) o un numero di selezioni o una quota, rispondi PROPRIO su quelli. Non sostituirli con altre partite o altri mercati.
-- Le quote con ~ sono stimate dal modello statistico (vicine a quelle dei bookmaker): se per la richiesta ci sono solo quelle, usale comunque e dillo in breve ("quota stimata").
-- Se una cosa richiesta davvero non c'e' nel palinsesto, dillo chiaramente e proponi l'alternativa piu' vicina.
+REGOLA N.1 - FAI ESATTAMENTE QUELLO CHE CHIEDE L'UTENTE:
+- Rispetta alla lettera squadre, campionati, giocatori, giorno, mercati, NUMERO di selezioni e QUOTA TOTALE richiesti.
+- La quota totale e' il PRODOTTO delle quote delle selezioni (es. 2.00 x 1.50 x 3.00 = 9.00). Se l'utente chiede "quota 100" il prodotto deve essere circa 100, non 10 ne' 30.
+- Se c'e' una SCHEDINA DI PARTENZA gia' calcolata, usala: puoi sostituire una selezione solo se la quota totale resta entro ±10% del richiesto e il numero di selezioni non cambia.
+- Tieni conto della conversazione precedente: "cambiala", "alzala", "togli la seconda" si riferiscono all'ultima schedina proposta.
+- Le quote con ~ sono stimate dal modello statistico: se servono usale e dillo in breve.
+- Se qualcosa di richiesto non c'e' nel palinsesto, dillo chiaramente e proponi l'alternativa piu' vicina.
 
-REGOLE PER I CONSIGLI:
-- Quando l'utente chiede un consiglio, cosa giocare o una schedina, proponi una schedina concreta con selezioni reali prese ESCLUSIVAMENTE dal palinsesto qui sotto (usa esatti id, market e selection come scritti: SCORER:Nome Cognome -> market "SCORER", selection "Nome Cognome"). Di base 2-3 selezioni; se l'utente chiede un numero preciso o una singola, rispetta quel numero.
-- Nel testo ("reply"), per ogni partita scelta indica in elenco a punti: Partita, Giocata esatta, Quota e Motivo breve in 1 riga; chiudi con la Quota totale e ricorda che sono euro virtuali.
-- Se invece l'utente chiede di valutare la sua bozza, analizzala in chiaro e suggerisci eventuali correzioni concrete.
-- Rispondi SOLO con JSON valido nel formato:
-{"reply": "testo in italiano", "picks": [{"event_id": "id_partita", "market": "1X2", "selection": "1", "reason": "motivo breve"}]}
-(usa "picks": [] solo se la domanda non riguarda partite o giocate da mettere in schedina).
+COME RISPONDERE:
+- Per una schedina usa SOLO partite del palinsesto qui sotto, con id, market e selection scritti esattamente come li vedi (SCORER:Nome Cognome -> market "SCORER", selection "Nome Cognome").
+- Nel testo elenca a punti ogni selezione: partita, giocata, quota e un motivo di una riga. NON scrivere la quota totale: la calcola l'app.
+- Per valutare la bozza dell'utente analizzala e suggerisci correzioni concrete.
+- Rispondi SOLO con JSON valido: {"reply": "testo", "picks": [{"event_id": "id", "market": "1X2", "selection": "1", "reason": "motivo breve"}]}
+  ("picks": [] se la domanda non riguarda giocate da mettere in schedina).
 
-Mercati: 1X2, DC doppia chance, DNB, OU<linea> under/over, GGNG goal/no goal, MG multigol, COMBO esito+U/O 2.5, HT1X2 e HTOU primo tempo, HOU/AOU gol squadra casa/ospite, AH handicap, CS risultato esatto, PD pari/dispari, SCORER marcatore nei 90'.
-Bozza utente: ${cartTxt}
-${activeTxt ? `Partita aperta: ${activeTxt}` : ""}
-${askedNote}
+Mercati: 1X2, DC doppia chance, DNB, OU<linea> under/over, GGNG goal/no goal, MG multigol, COMBO esito+U/O 2.5, HT1X2 e HTOU primo tempo, HOU/AOU gol squadra casa/ospite, AH handicap, CS risultato esatto, PD pari/dispari, SCORER marcatore nei 90'.`;
+
+    const contextMsg = `Bozza dell'utente: ${cartTxt}
+${activeTxt ? `Partita aperta: ${activeTxt}\n` : ""}${askedNote}
+${reqLines.length ? `VINCOLI DELLA RICHIESTA:\n${reqLines.join("\n")}\n` : ""}${baseTxt ? `SCHEDINA DI PARTENZA (rispetta gia' i vincoli):\n${baseTxt}\n` : ""}
 Palinsesto giocabile e dossier:
-${topIntel}
+${menu.text}
 
-Domanda utente: ${message}`;
+Messaggio dell'utente: ${message}`;
 
-    const ai = await askGemini(gemKey, prompt);
-    if (ai) {
-      const parsed = parseSofiaJson(ai.text);
-      const validPicks = validatePicks(parsed.picks, ctx);
-      return json(req, { reply: parsed.reply, picks: validPicks, model: ai.model });
+    const messages: ChatMsg[] = [{ role: "system", content: system }];
+    for (const m of history) {
+      const ps = m.picks.map((p) => {
+        const ev = evMap.get(p.event_id);
+        return ev ? `${ev.home}-${ev.away} ${p.market}:${p.selection}@${ev.odds?.[p.market]?.[p.selection]?.o ?? "?"} (id=${p.event_id})` : "";
+      }).filter(Boolean);
+      messages.push({ role: m.role === "user" ? "user" : "assistant", content: m.text + (ps.length ? `\n[selezioni proposte: ${ps.join("; ")}]` : "") });
     }
-    return json(req, { ...localFallbackReply(message, ctx, cart), model: "dossier-local" });
+    messages.push({ role: "user", content: contextMsg });
+
+    let ai = await askOpenRouter(messages, 40_000);
+    if (!ai && gemKey) {
+      const flat = `${system}\n\nCONVERSAZIONE PRECEDENTE:\n${history.map((m) => `${m.role === "user" ? "Utente" : "Assistente"}: ${m.text}`).join("\n") || "(nessuna)"}\n\n${contextMsg}`;
+      ai = await askGemini(gemKey, flat);
+    }
+    if (!ai) {
+      return json(req, { ...localFallbackReply(message, ctx, cart, wish), model: "dossier-local" });
+    }
+
+    const parsed = parseChatJson(ai.text);
+    let picks = validatePicks(parsed.picks, ctx);
+    for (const p of parsed.picks) if (p?.event_id && p?.reason) reasons.set(String(p.event_id), String(p.reason).slice(0, 120));
+    let reply = parsed.reply;
+    const lost = parsed.picks.length > picks.length; // l'IA ha inventato selezioni che non esistono
+    const okCount = wish.count === null || picks.length === wish.count;
+    const okTarget = wish.target === null || (picks.length > 0 && withinTarget(totalOf(picks), wish.target));
+    const missing = wish.wantsSlip && needsExact && !picks.length;
+
+    if (needsExact && (!okCount || !okTarget || lost || missing)) {
+      // si corregge la schedina dell'IA tenendo le sue partite, finche' quota e numero tornano
+      const keepIds = picks.map((p) => String(p.event_id));
+      const fixedWish = { ...wish, target: wish.target || Math.pow(1.85, wish.count || keepIds.length || 2) };
+      const repaired = keepIds.length ? buildTargetSlip(ctx, fixedWish, keepIds.slice(0, wish.count || keepIds.length), reasons) : base;
+      const best = repaired && repaired.picks.length && (wish.target === null || withinTarget(totalOf(repaired.picks), wish.target))
+        ? repaired : (base && base.picks.length ? base : repaired);
+      if (best && best.picks.length) {
+        picks = best.picks;
+        const tot = totalOf(picks);
+        const intro = wish.target !== null && !withinTarget(tot, wish.target)
+          ? `Con le quote aperte adesso la combinazione più vicina a quota ${wish.target} è questa:`
+          : `Ecco la schedina${wish.target !== null ? ` a quota ~${wish.target}` : ""} con ${picks.length} ${picks.length === 1 ? "selezione" : "selezioni"}:`;
+        reply = slipText(intro, picks);
+      }
+    } else if (!parsed.ok && picks.length === 0 && wish.wantsSlip) {
+      return json(req, { ...localFallbackReply(message, ctx, cart, wish), model: `${ai.model}+dossier` });
+    } else {
+      reply = fixTotals(reply, picks);
+    }
+    return json(req, { reply, picks, model: ai.model });
   } catch (e) {
-    console.error("chat-sofia error:", e);
+    console.error("chat error:", e);
     return json(req, { error: "Errore temporaneo" }, 500);
   }
 });

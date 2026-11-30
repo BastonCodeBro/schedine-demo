@@ -301,6 +301,9 @@ def _call_gemini_model(key, model, prompt, use_search=False, use_url_context=Fal
 # offrono in quel momento e prova per primi i piu' forti (i modelli cambiano spesso, i nomi fissi invecchiano).
 FREE_PROVIDERS = (
     ("groq", "GROQ_API_KEY", "https://api.groq.com/openai/v1"),
+)
+# OpenRouter e' riservato alla chat IA dell'app (quota gratuita giornaliera piccola): il giro non lo consuma.
+CHAT_ONLY_PROVIDERS = (
     ("openrouter", "OPENROUTER_API_KEY", "https://openrouter.ai/api/v1"),
 )
 # famiglie note piu' capaci, in ordine (prima vince); i modelli nuovi non in elenco si ordinano per grandezza

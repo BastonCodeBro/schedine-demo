@@ -33,7 +33,8 @@ public class PushService extends FirebaseMessagingService {
 
         Intent open = new Intent(this, MainActivity.class);
         open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        open.putExtra(EXTRA_URL, "notif");
+        String nid = d.get("nid");
+        open.putExtra(EXTRA_URL, nid != null && nid.matches("[0-9]{1,18}") ? nid : "notif");
         PendingIntent pi = PendingIntent.getActivity(this, tag.hashCode(), open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 

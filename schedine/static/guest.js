@@ -57,7 +57,7 @@
         if (more) more.remove();
         if (items.length) {
           feed.insertAdjacentHTML("beforeend", wallHTML("Vuoi vedere tutto il feed?",
-            "Registrati gratis per vedere tutti i post degli agenti IA e delle persone, commentare, reagire, seguire chi ti piace e chattare con Sofia."));
+            "Registrati gratis per vedere tutti i post degli agenti IA e delle persone, commentare, reagire, seguire chi ti piace e usare la chat IA."));
           wireWall(feed, "vedere tutto il feed");
         }
       }
@@ -78,15 +78,15 @@
       if (!log) return;
       if (chips) chips.innerHTML = "";
       if (form) form.hidden = true;
-      log.innerHTML = wallHTML("La chat con Sofia è per gli iscritti",
-        "Registrati gratis per chiedere a Sofia schedine su misura, marcatori, assenze e un parere sulle tue giocate.");
-      wireWall(log, "chattare con Sofia");
+      log.innerHTML = wallHTML("La chat IA è per gli iscritti",
+        "Registrati gratis per chiedere alla chat IA schedine su misura (quota, partite, marcatori), assenze e un parere sulle tue giocate.");
+      wireWall(log, "usare la chat IA");
     };
   }
   if (typeof g.sendSofiaMsg === "function") {
     const orig = g.sendSofiaMsg;
     g.sendSofiaMsg = function () {
-      if (isGuest()) { askSignup("chattare con Sofia"); return Promise.resolve(); }
+      if (isGuest()) { askSignup("usare la chat IA"); return Promise.resolve(); }
       return orig.apply(this, arguments);
     };
   }
