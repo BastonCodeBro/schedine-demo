@@ -66,7 +66,6 @@ class TeamHistoryIndex:
         last5 = hist[:5]
         last10 = hist[:10]
         res5 = [_match_outcome(g[4], g[5]) for g in last5]
-        res10 = [_match_outcome(g[4], g[5]) for g in last10]
 
         def _agg(games):
             n = len(games)

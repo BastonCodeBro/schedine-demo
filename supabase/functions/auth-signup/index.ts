@@ -1,69 +1,9 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { corsHeaders, installApiLog, jsonFor } from "../_shared/http.ts";
 
-// --- Registro chiamate API per la dashboard admin (conteggi per servizio e modello Gemini)
-const __origFetch = globalThis.fetch;
-const __SRC = "auth-signup";
-let __logClient: any = null;
-const __svc = (u: string) =>
-  u.includes("generativelanguage.googleapis.com") ? "gemini"
-  : u.includes("espn.com") ? "espn"
-  : u.includes("github.io") ? "github-pages"
-  : u.includes("pwnedpasswords.com") ? "hibp" : "";
-globalThis.fetch = async (input: any, init?: any) => {
-  const url = typeof input === "string" ? input : (input?.url ?? String(input));
-  const svc = __svc(url);
-  if (!svc) return __origFetch(input, init);
-  const t0 = Date.now();
-  let model: string | null = null;
-  const m = /\/models\/([\w.\-]+?):/.exec(url);
-  if (m) model = m[1];
-  else if (svc === "gemini" && typeof init?.body === "string") {
-    const mm = /"model"\s*:\s*"([\w.\-]+)"/.exec(init.body);
-    if (mm) model = mm[1];
-  }
-  const log = (status: number, ok: boolean) => {
-    try {
-      if (!__logClient) {
-        __logClient = createClient(Deno.env.get("SUPABASE_URL") ?? "", Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "");
-      }
-      const p = __logClient.rpc("log_api_event", {
-        p_source: __SRC, p_service: svc, p_model: model, p_status: status, p_ok: ok, p_ms: Date.now() - t0, p_user: null,
-      }).then(() => {}, () => {});
-      (globalThis as any).EdgeRuntime?.waitUntil?.(p);
-    } catch (_e) { /* il registro non deve mai bloccare la funzione */ }
-  };
-  try {
-    const r = await __origFetch(input, init);
-    log(r.status, r.ok);
-    return r;
-  } catch (e) {
-    log(0, false);
-    throw e;
-  }
-};
+installApiLog("auth-signup");
 
-const ALLOWED_ORIGINS = new Set([
-  "https://bastoncodebro.github.io",
-  "http://127.0.0.1:8000",
-  "http://localhost:8000",
-]);
-
-function corsHeaders(req: Request): Record<string, string> {
-  const origin = req.headers.get("origin") || "";
-  const allow = ALLOWED_ORIGINS.has(origin) ? origin : "https://bastoncodebro.github.io";
-  return {
-    "Access-Control-Allow-Origin": allow,
-    "Vary": "Origin",
-    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-    "Access-Control-Allow-Methods": "POST, OPTIONS",
-  };
-}
-
-const json = (req: Request, body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { ...corsHeaders(req), "Content-Type": "application/json" },
-  });
+const json = jsonFor();
 
 // Protezione password trapelate (equivalente gratuito della funzione Pro di Supabase):
 // k-anonymity su HaveIBeenPwned, inviamo solo i primi 5 caratteri dello SHA-1.
@@ -141,6 +81,15 @@ Deno.serve(async (req: Request) => {
       return json(req, {
         error: "Questa password compare in archivi di password rubate: scegline una diversa (o usa Accedi con Google)",
       }, 400);
+    }
+
+    // Biglietto monouso: il database accetta registrazioni email solo se passano da qui (trigger guard_email_signup).
+    // email_confirm resta true perche' il progetto non ha un servizio email gratuito per i link di conferma; il furto
+    // dell'account con un'email altrui e' bloccato dal trigger secure_identity_link (vedi 20261130_security_hardening.sql).
+    const { error: ticketErr } = await admin.rpc("issue_signup_ticket", { p_email: email });
+    if (ticketErr) {
+      console.error("auth-signup ticket error:", ticketErr.message);
+      return json(req, { error: "Registrazione momentaneamente non disponibile, riprova tra poco" }, 503);
     }
 
     const { data: created, error: authErr } = await admin.auth.admin.createUser({

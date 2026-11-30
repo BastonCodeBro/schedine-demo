@@ -253,6 +253,6 @@ def batch_weather(db, events, limit=40, horizon_h=72):
                 w = fut.result()
                 if w:
                     out[eid] = w
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"[meteo] previsione non riuscita: {type(e).__name__}: {e}")
     return out

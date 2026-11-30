@@ -1,14 +1,10 @@
 // Manda una notifica push (Web Push, gratis) a tutti i dispositivi di chi riceve la notifica.
 // La chiama il database appena nasce una riga in user_notifications (trigger push_on_notification).
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { sha256Hex } from "../_shared/http.ts";
 import webpush from "npm:web-push@3.6.7";
 
 const SITE = "https://bastoncodebro.github.io/schedine-demo/";
-
-async function sha256Hex(text: string): Promise<string> {
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
-}
 
 // App Android: avvisi nativi con Firebase Cloud Messaging (HTTP v1). Il secret FCM_SERVICE_ACCOUNT_B64 (JSON in base64) contiene
 // {project_id, client_email, private_key, private_key_id}; il token OAuth dura un'ora e si riusa fra le chiamate.
@@ -103,7 +99,7 @@ Deno.serve(async (req: Request) => {
   if (!n) return Response.json({ ok: true, sent: 0 });
   // Impostazioni → Avvisi: i tipi spenti restano nell'elenco notifiche ma non suonano sul telefono
   const GROUP: Record<string, string> = { goal: "goal", won: "result", lost: "result", comment: "comment", reply: "comment",
-    reaction: "reaction", share: "reaction", follow: "follow", system: "system" };
+    mention: "comment", reaction: "reaction", share: "reaction", follow: "follow", system: "system" };
   const { data: prof } = await admin.from("profiles").select("notif_prefs").eq("id", n.user_id).maybeSingle();
   if (prof?.notif_prefs?.[GROUP[n.kind] || ""] === false) return Response.json({ ok: true, sent: 0, muted: true });
   const { data: subs } = await admin.from("push_subscriptions").select("id, endpoint, p256dh, auth").eq("user_id", n.user_id);

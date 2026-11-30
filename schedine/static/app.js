@@ -841,7 +841,7 @@ async function loadMyPendingSlips() {
 }
 async function loadLeaderboard() {
   try {
-    const r = await fetch(`${SB_URL}/rest/v1/leaderboard_users?select=*&order=equity.desc`,
+    const r = await fetch(`${SB_URL}/rest/v1/leaderboard_users?select=*&order=equity.desc&limit=1000`,
                           { headers: sbHeaders(), cache: "no-store" });
     if (r.ok) { USERS = await r.json(); for (const u of USERS) USER_AV.set(u.id, u.avatar || ""); CREDITS_AT = Date.now(); if (S) renderChart(H); }
   } catch (e) {}
@@ -1350,7 +1350,11 @@ async function api(path, body) {
   if (STATIC) {
     let name = path.split("?")[0].replace("api/", "");
     if (name === "bot") name = "bot_" + new URLSearchParams(path.split("?")[1]).get("id");
-    const r = await fetch(`data/${name}.json?t=${Date.now()}`, { cache: "no-store" });
+    // state.json (14 KB) dice quando e' finito l'ultimo giro: si scarica sempre fresco. Gli altri file (alcuni MB)
+    // cambiano solo a ogni giro: l'indirizzo porta il giro, cosi' il browser li riusa finche' non ne arriva uno nuovo.
+    const fresh = name === "state" || !LAST_GEN;
+    const r = await fetch(`data/${name}.json?${fresh ? `t=${Date.now()}` : `g=${encodeURIComponent(LAST_GEN)}`}`,
+      { cache: fresh ? "no-store" : "default" });
     return r.json();
   }
   const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
@@ -2090,7 +2094,7 @@ async function refreshCredits() {
   creditsBusy = true;
   try {
     const [r] = await Promise.all([
-      fetch(`${SB_URL}/rest/v1/leaderboard_users?select=*&order=equity.desc`, { headers: sbHeaders(), cache: "no-store" }),
+      fetch(`${SB_URL}/rest/v1/leaderboard_users?select=*&order=equity.desc&limit=1000`, { headers: sbHeaders(), cache: "no-store" }),
       lbPeriod !== "all" && activeView === "rank" ? loadPeriodLeaderboard(Number(lbPeriod)) : null,
     ]);
     if (r.ok) {
@@ -6184,30 +6188,72 @@ $("reset").onclick = async () => {
 let n = 0;
 refresh(true).then(() => {
   handleDeepLink();
-  setInterval(() => refresh(STATIC ? "auto" : ++n % 4 === 0), STATIC ? 60000 : 2000);
+  // con l'app in secondo piano non si scarica nulla (batteria e dati); al ritorno si aggiorna subito
+  setInterval(() => { if (document.visibilityState === "visible") refresh(STATIC ? "auto" : ++n % 4 === 0); }, STATIC ? 60000 : 2000);
   setInterval(refreshCredits, 20000);
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refreshCredits(); });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") { refreshCredits(); if (STATIC) refresh("auto"); }
+  });
   setInterval(() => { if (document.visibilityState === "visible") { fetchLiveScoreboard(false); if (ME) loadNotifications(); } }, 30000);
 });
 
 /* ------------------------------------------------------------------ statistiche per la dashboard admin
    Una sessione per apertura dell'app (nuova dopo 30 minuti di pausa): dispositivo, sistema, browser,
    provenienza (referrer/utm al primo arrivo), paese e citta' (dal Worker Cloudflare), schermate viste.
-   Si salva con la funzione Supabase track_session. */
+   Si salva con la funzione Supabase track_session.
+   SOLO CON IL CONSENSO (cb_consent = "yes"): senza, non si salva nessun identificativo del visitatore e non si chiede
+   la posizione; per chi ha fatto l'accesso parte solo il controllo minimo (sessione e account sospeso), senza dispositivo,
+   provenienza o citta'. La scelta si cambia da "Statistiche d'uso" (piede della pagina e Impostazioni). */
 (function adminStats() {
   const GEO_URL = "https://combibet-sveglia.andreaviola1111.workers.dev/geo";
   const ls = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } };
   const ss = (k, v) => { try { if (v === undefined) return sessionStorage.getItem(k); sessionStorage.setItem(k, v); } catch (e) { return null; } };
   const rid = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
-  let vid = ls("cb_vid"); if (!vid) { vid = rid(); ls("cb_vid", vid); }
+  const allowed = () => ls("cb_consent") === "yes";
   const now = Date.now();
   let sid = ss("cb_sid");
   if (!sid || now - Number(ss("cb_sid_t") || 0) > 30 * 60000) { sid = rid(); ss("cb_sid", sid); }
   ss("cb_sid_t", String(now));
+  let vid = allowed() ? (ls("cb_vid") || (() => { const v = rid(); ls("cb_vid", v); return v; })()) : sid;
+
+  function consentBox() {
+    if (document.getElementById("consentBox")) return;
+    const box = document.createElement("div");
+    box.id = "consentBox";
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", "Statistiche d'uso");
+    box.style.cssText = "position:fixed;left:12px;right:12px;bottom:12px;z-index:10000;max-width:560px;margin:0 auto;padding:14px 16px;"
+      + "border-radius:16px;background:var(--card,#fff);color:var(--ink,#111);border:1px solid var(--line,rgba(0,0,0,.12));"
+      + "box-shadow:0 12px 32px rgba(0,0,0,.22);font-size:14px;line-height:1.45";
+    box.innerHTML = `<div><b>Statistiche d'uso</b><br>Possiamo contare le visite (tipo di dispositivo, città approssimativa,
+      provenienza e schermate viste) per migliorare CombiBet? Niente pubblicità, niente cessione a terzi.
+      <a href="privacy.html" style="font-weight:700">Privacy</a></div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px">
+        <button type="button" class="btn" data-consent="no">No, grazie</button>
+        <button type="button" class="btn primary" data-consent="yes">Va bene</button></div>`;
+    box.addEventListener("click", e => {
+      const v = e.target?.closest?.("[data-consent]")?.dataset.consent;
+      if (!v) return;
+      ls("cb_consent", v);
+      box.remove();
+      if (v === "yes") {
+        if (!ls("cb_vid")) ls("cb_vid", rid());
+        vid = ls("cb_vid") || sid; base.vid = vid;
+        startGeo(); send(typeof activeView !== "undefined" ? activeView : "");
+      } else {
+        try { ["cb_vid", "cb_ft"].forEach(k => localStorage.removeItem(k)); sessionStorage.removeItem("cb_geo"); } catch (e) {}
+        vid = sid; base.vid = sid; geo = null;
+      }
+    });
+    document.body.appendChild(box);
+  }
+  window.cbConsent = consentBox;
+  ["footerConsentBtn", "setConsentBtn"].forEach(id => document.getElementById(id)?.addEventListener("click", consentBox));
+  if (!ls("cb_consent")) setTimeout(consentBox, 2500);
 
   const qs = new URLSearchParams(location.search);
   const refHost = (() => { try { const h = new URL(document.referrer).hostname; return h && h !== location.hostname ? h : ""; } catch (e) { return ""; } })();
-  if (!ls("cb_ft")) {
+  if (allowed() && !ls("cb_ft")) {
     ls("cb_ft", JSON.stringify({
       referrer: refHost ? document.referrer.slice(0, 300) : "", ref_host: refHost,
       utm_source: qs.get("utm_source") || qs.get("ref") || "", utm_medium: qs.get("utm_medium") || "",
@@ -6251,16 +6297,24 @@ refresh(true).then(() => {
         if (os === "Windows" && v.platformVersion) base.os_ver = parseInt(v.platformVersion, 10) >= 13 ? "11" : "10";
       }).catch(() => {})
     : Promise.resolve();
-  let geo = null; try { geo = JSON.parse(ss("cb_geo") || "null"); } catch (e) {}
-  const geoP = geo ? Promise.resolve() : fetch(GEO_URL, { cache: "no-store" }).then(r => r.ok ? r.json() : null)
-    .then(g => { if (g) { geo = g; ss("cb_geo", JSON.stringify(g)); } }).catch(() => {});
-  const ready = Promise.all([hi, geoP]);
+  let geo = null; try { geo = allowed() ? JSON.parse(ss("cb_geo") || "null") : null; } catch (e) {}
+  let geoP = Promise.resolve();
+  function startGeo() {
+    if (geo || !allowed()) return geoP;
+    geoP = fetch(GEO_URL, { cache: "no-store" }).then(r => r.ok ? r.json() : null)
+      .then(g => { if (g) { geo = g; ss("cb_geo", JSON.stringify(g)); } }).catch(() => {});
+    return geoP;
+  }
+  startGeo();
 
   let last = 0;
   async function send(tab) {
-    await ready;
-    const body = { ...base, tab: tab || "", first_touch: firstTouch,
-      country: geo?.country || "", region: geo?.region || "", city: geo?.city || "", isp: geo?.isp || "" };
+    if (!allowed() && !AUTH?.access_token) return;  // niente consenso e nessun accesso: non si registra nulla
+    await Promise.all([hi, geoP]);
+    const body = allowed()
+      ? { ...base, tab: tab || "", first_touch: firstTouch,
+          country: geo?.country || "", region: geo?.region || "", city: geo?.city || "", isp: geo?.isp || "" }
+      : { sid, vid: sid, tab: tab || "" };  // solo sessione e controllo dell'account sospeso
     const post = token => fetch(`${SB_URL}/rest/v1/rpc/track_session`, {
       method: "POST", keepalive: true,
       headers: { ...sbHeaders(token), "Content-Type": "application/json" },

@@ -17,3 +17,5 @@ desktop/out/
 sveglia-cloudflare/node_modules/
 sveglia-cloudflare/.wrangler/
 sveglia-cloudflare/.dev.vars
+supabase/.temp/
+.ruff_cache/

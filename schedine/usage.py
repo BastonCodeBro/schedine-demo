@@ -15,8 +15,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-SB_URL = "https://xhlhsiltxykujgsvewlj.supabase.co"
-SB_KEY = "sb_publishable_YZoHJXZPvRPcKqwObOBENA_2LJ0ON5S"  # chiave pubblica, la stessa dell'app
+from .supabase_cfg import SB_KEY, SB_URL  # chiave pubblica, la stessa dell'app
 
 _lock = threading.Lock()
 _stats = {}      # servizio -> contatori
@@ -144,6 +143,12 @@ def snapshot():
         return json.loads(json.dumps({"services": _stats, "gemini": _gemini, "quotas": _quotas}))
 
 
+def _cloud_secret():
+    """Segreto del giro nel cloud (secret GitHub CLOUD_SECRET): autentica dashboard, pause dei modelli e chiavi IA.
+    E' separato da SETTLE_SECRET, che serve solo a refertare le schedine delle persone."""
+    return (os.environ.get("CLOUD_SECRET") or "").strip()
+
+
 # ------------------------------------------------------------------ impostazioni dalla dashboard
 _settings_cache = None
 _settings_at = 0.0
@@ -202,7 +207,7 @@ def gemini_cooldowns(refresh=False):
 
 def report_cooldown(model, until_ts, reason):
     """Segnala a tutti (cloud e chat) che un modello va saltato fino a until_ts (o che e' tornato: until_ts passato)."""
-    secret = (os.environ.get("SETTLE_SECRET") or "").strip()
+    secret = _cloud_secret()
     if _cool_cache is not None:
         if until_ts > time.time():
             _cool_cache[model] = (until_ts, reason)
@@ -229,7 +234,7 @@ def report_cooldown(model, until_ts, reason):
 def share_llm_keys():
     """Copia la chiave gratuita di OpenRouter (segreto di GitHub) nel database privato di Supabase,
     cosi' la chat dell'app puo' usarla. La chiave non viene mai stampata; il database la aggiorna solo se cambia."""
-    secret = (os.environ.get("SETTLE_SECRET") or "").strip()
+    secret = _cloud_secret()
     if not secret:
         return False
     sent = False
@@ -251,10 +256,10 @@ def share_llm_keys():
 
 # ------------------------------------------------------------------ invio a fine giro
 def send_run(extra):
-    """Manda il riepilogo del giro a Supabase. Serve SETTLE_SECRET (gia' usato per refertare le schedine)."""
-    secret = (os.environ.get("SETTLE_SECRET") or "").strip()
+    """Manda il riepilogo del giro a Supabase. Serve CLOUD_SECRET (segreto del giro nel cloud)."""
+    secret = _cloud_secret()
     if not secret:
-        print("[uso API] SETTLE_SECRET mancante: riepilogo non inviato")
+        print("[uso API] CLOUD_SECRET mancante: riepilogo non inviato")
         return False
     payload = dict(snapshot())
     payload.update(extra or {})

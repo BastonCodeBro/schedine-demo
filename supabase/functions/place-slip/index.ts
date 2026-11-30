@@ -1,28 +1,8 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { corsHeaders, jsonFor } from "../_shared/http.ts";
 
 const EVENTS_URL = "https://bastoncodebro.github.io/schedine-demo/data/events.json";
-const ALLOWED_ORIGINS = new Set([
-  "https://bastoncodebro.github.io",
-  "http://127.0.0.1:8000",
-  "http://localhost:8000",
-]);
-
-function corsHeaders(req: Request): Record<string, string> {
-  const origin = req.headers.get("origin") || "";
-  const allow = ALLOWED_ORIGINS.has(origin) ? origin : "https://bastoncodebro.github.io";
-  return {
-    "Access-Control-Allow-Origin": allow,
-    "Vary": "Origin",
-    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-    "Access-Control-Allow-Methods": "POST, OPTIONS",
-  };
-}
-
-const json = (req: Request, body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { ...corsHeaders(req), "Content-Type": "application/json" },
-  });
+const json = jsonFor();
 
 type Catalog = {
   labels: Record<string, string>;
@@ -210,7 +190,11 @@ Deno.serve(async (req: Request) => {
     });
 
     if (rpcErr) {
-      return json(req, { error: rpcErr.message || "Impossibile registrare la schedina" }, 400);
+      // i messaggi scritti da noi nel database (RAISE EXCEPTION, codice P0001 o simili) sono gia' per l'utente;
+      // gli altri errori di Postgres no
+      const ours = /^(P0001|42501|55000|22023|54000)$/.test(String(rpcErr.code || ""));
+      if (!ours) console.error("place-slip rpc error:", rpcErr.code, rpcErr.message);
+      return json(req, { error: ours ? rpcErr.message : "Impossibile registrare la schedina, riprova" }, 400);
     }
     return json(req, { ok: true, ...res, system: systemJson });
   } catch (e) {

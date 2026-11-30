@@ -1,9 +1,10 @@
 """Un giro completo nel cloud (GitHub Actions, ogni 15 minuti con la sveglia Cloudflare):
-scarica partite e quote reali, i 6 portafogli giocano, referta i risultati,
+scarica partite e quote reali, i 25 agenti giocano, referta i risultati,
 esporta i dati per la dashboard pubblicata su GitHub Pages.
 
     python cloud_run.py --db state/schedine.db --site site
-Chiavi facoltative (variabili d'ambiente): GEMINI_API_KEY, ODDS_API_KEY.
+Chiavi facoltative (variabili d'ambiente): GEMINI_API_KEY, ODDS_API_KEY, API_FOOTBALL_KEY, GROQ_API_KEY,
+OPENROUTER_API_KEY, TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID; CLOUD_SECRET per dashboard admin e stato condiviso.
 """
 import argparse
 import os
@@ -72,7 +73,11 @@ def main():
             phase(name, lambda n=name: run_module(n))
     with engine.db.lock:
         engine.db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        engine.db.conn.execute("VACUUM")
+        # VACUUM una volta al giorno basta: lo spazio liberato in un giro da 15 minuti e' trascurabile
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        if engine.db.get_meta("vacuum_day") != today:
+            engine.db.set_meta("vacuum_day", today)
+            engine.db.conn.execute("VACUUM")
     api.export_static(engine, os.path.join(args.site, "data"))
     static_dir = os.path.join(ROOT, "schedine", "static")
     for asset in ("index.html", "privacy.html", "app.js", "guest.js", "theme.js", "sw.js", "manifest.webmanifest", "logo.svg", "logo-full.svg", "og-card.png",

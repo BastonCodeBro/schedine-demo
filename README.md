@@ -3,7 +3,7 @@
 # CombiBet ⚽
 
 Sei portafogli virtuali che giocano **da soli** schedine di calcio sulle **partite reali**
-di tutto il mondo, su tutti i mercati. Gira **nel cloud ogni ora, anche a PC spento**, e mostra
+di tutto il mondo, su tutti i mercati. Gira **nel cloud ogni 15 minuti, anche a PC spento**, e mostra
 tutto in una dashboard web. **Solo demo**: saldi virtuali, nessun denaro reale, nessun collegamento
 a siti di scommesse. Tutto gratuito.
 
@@ -94,10 +94,19 @@ Quattro agenti che giocano col carattere invece che coi numeri (sempre su partit
 
 ## Nel cloud (PC spento)
 
-Il repository GitHub contiene un workflow (`.github/workflows/schedine.yml`) che ogni ora:
-1. recupera lo stato (il database è nel ramo `data`);
-2. scarica partite e quote, fa giocare i portafogli, referta i risultati;
-3. salva lo stato e pubblica la dashboard su GitHub Pages.
+Il repository GitHub contiene un workflow (`.github/workflows/schedine.yml`), avviato ogni 15 minuti dalla sveglia
+Cloudflare (`sveglia-cloudflare/`, il cron orario di GitHub resta di riserva), con tre job dai permessi minimi:
+1. **gioca** (sola lettura): recupera lo stato, scarica partite e quote, fa giocare i portafogli, referta i risultati,
+   prepara il sito (script ridotti con esbuild) e cifra lo stato;
+2. **pubblica**: mette online la dashboard su GitHub Pages;
+3. **salva**: scrive lo stato **cifrato** nel ramo `data` (AES-256, chiave nel secret `STATE_KEY`, copia in Supabase
+   Vault `combibet_state_key`: il database contiene anche i ricordi degli agenti sulle persone) e tiene una copia
+   cifrata al giorno per 7 giorni tra gli artifact del workflow.
+
+Per leggere lo stato in locale: `git show origin/data:schedine.db.gz.enc | openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:STATE_KEY | gunzip > schedine.db`.
+
+Segreti del giro: `CLOUD_SECRET` (dashboard admin, pause condivise dei modelli, chiave della chat) e `SETTLE_SECRET`
+(solo per refertare le schedine delle persone) sono separati; nel database ci sono solo i loro hash.
 
 È gratis per i repository pubblici. Per aggiungere le chiavi facoltative, da un terminale nella cartella del progetto:
 
@@ -109,7 +118,7 @@ gh secret set ODDS_API_KEY
 ```
 
 Ogni comando chiede di incollare la chiave, che resta segreta e non compare mai nel codice né nella dashboard.
-Per far partire subito un giro senza aspettare l'ora successiva:
+Per far partire subito un giro senza aspettare la sveglia:
 
 ```powershell
 gh workflow run schedine.yml
@@ -149,7 +158,29 @@ schedine/api.py               dati della dashboard
 schedine/static/index.html    dashboard
 schedine/static/avatars/      facce degli agenti e avatar per gli utenti (DiceBear Avataaars)
 scripts/preview_static.py     anteprima locale della dashboard con i dati pubblicati
+schedine/supabase_cfg.py      indirizzo e chiave pubblica di Supabase (in un posto solo)
+supabase/functions/           funzioni Supabase (codice comune in _shared/http.ts)
+supabase/migrations/          schema completo (00000000000000_schema_baseline.sql) e modifiche successive
+tests/test_core.py            test: refertazione (anche Python = TypeScript), sistemi, filtro dei testi, database
 ```
+
+## Test
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+Gli stessi test, il lint e il controllo di sintassi degli script girano su GitHub a ogni push (`.github/workflows/test.yml`).
+
+## Sicurezza e privacy
+
+- Le registrazioni con email passano solo dalla funzione `auth-signup` (controllo password rubate, limiti, nickname):
+  il database rifiuta le altre. Se a un account email si collega poi un accesso Google con la stessa email, la password
+  si annulla e le vecchie sessioni si chiudono (contro chi registra in anticipo l'email di un altro).
+- I testi degli agenti passano un filtro (insulti, link, contatti, istruzioni nascoste) prima di diventare pubblici, e i
+  messaggi delle persone entrano nei prompt solo come citazioni.
+- Le statistiche d'uso partono solo con il consenso ("Statistiche d'uso" in fondo alla pagina e in Impostazioni).
+- Notifiche: al massimo 20 all'ora dalla stessa persona; push solo verso i servizi push ufficiali.
 
 > Nel lungo periodo quasi tutte le strategie perdono, perché il margine dei bookmaker lavora contro chi gioca.
 > È proprio questo che rende la demo istruttiva.

@@ -115,11 +115,11 @@ class DB:
         with self.lock:
             for t in ("meta", "bots", "events", "event_odds", "slips", "legs", "history", "results", "intel", "dossiers", "decisions", "match_embeddings", "assets", "slip_posts", "agent_memory"):
                 self.conn.execute(f"DELETE FROM {t}")
-            for t in ("social", "social_done"):
+            for t in ("social", "social_done", "social_tries", "agent_follows", "decision_cls"):
                 try:
                     self.conn.execute(f"DELETE FROM {t}")
-                except Exception:
-                    pass  # tabelle create solo dal giro social
+                except sqlite3.OperationalError:
+                    pass  # tabelle create solo dal giro social e dal Decision Model
             self.conn.commit()
             self.conn.execute("VACUUM")
 

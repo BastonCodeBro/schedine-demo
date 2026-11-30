@@ -2,36 +2,9 @@
 // 1) gol in diretta nelle partite delle schedine delle persone -> notifica "gol"
 // 2) refertazione delle partite finite (inclusi Marcatori SCORER) -> vincite accreditate subito sul saldo
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { corsHeaders, jsonFor, sha256Hex } from "../_shared/http.ts";
 
-const ALLOWED_ORIGINS = new Set([
-  "https://bastoncodebro.github.io",
-  "http://127.0.0.1:8000",
-  "http://localhost:8000",
-]);
-
-function corsHeaders(req: Request): Record<string, string> {
-  const origin = req.headers.get("origin") || "";
-  const allow = ALLOWED_ORIGINS.has(origin) ? origin : "https://bastoncodebro.github.io";
-  return {
-    "Access-Control-Allow-Origin": allow,
-    "Vary": "Origin",
-    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-cron-secret",
-    "Access-Control-Allow-Methods": "POST, OPTIONS",
-  };
-}
-
-const json = (req: Request, body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { ...corsHeaders(req), "Content-Type": "application/json" },
-  });
-
-async function sha256Hex(text: string): Promise<string> {
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return Array.from(new Uint8Array(buf))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
+const json = jsonFor("x-cron-secret");
 
 const FINAL = new Set(["STATUS_FULL_TIME", "STATUS_FINAL"]);
 const EXTRA = new Set(["STATUS_FINAL_AET", "STATUS_FINAL_PEN", "STATUS_END_OF_EXTRATIME"]);
@@ -44,7 +17,7 @@ type Score = { h: number; a: number; hth: number | null; hta: number | null; sco
 function normPlayer(name: string): string {
   return String(name || "")
     .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
+    .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
@@ -246,7 +219,7 @@ async function liveGoals(admin: any): Promise<number> {
 }
 
 Deno.serve(async (req: Request) => {
-  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders(req) });
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders(req, "x-cron-secret") });
   if (req.method !== "POST") return json(req, { error: "Metodo non consentito" }, 405);
 
   const admin = createClient(
@@ -275,7 +248,7 @@ Deno.serve(async (req: Request) => {
     .select("id, event_id, kickoff, market, selection")
     .eq("status", "pending")
     .lt("kickoff", cutoff)
-    .limit(300);
+    .limit(1000);
 
   if (qErr) {
     console.error("settle-slips query error:", qErr.message);
@@ -293,8 +266,11 @@ Deno.serve(async (req: Request) => {
   let eventsChecked = 0;
   let legsSettled = 0;
   const staleCutoff = Date.now() - 4 * 86_400_000;
+  // nei giorni pieni si referta il piu' possibile entro ~45 secondi (il resto al controllo del minuto dopo)
+  const deadline = Date.now() + 45_000;
 
-  for (const [eventId, legs] of Array.from(byEvent.entries()).slice(0, 30)) {
+  for (const [eventId, legs] of Array.from(byEvent.entries()).slice(0, 150)) {
+    if (Date.now() > deadline) break;
     eventsChecked += 1;
     const kickMs = Date.parse(legs[0].kickoff);
     if (Number.isFinite(kickMs) && kickMs < staleCutoff) {

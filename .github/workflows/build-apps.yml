@@ -14,16 +14,20 @@ permissions: {}
 jobs:
   build-android:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           gradle-version: "8.10.2"
 
@@ -31,18 +35,13 @@ jobs:
         env:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
         run: |
-          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
-            echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
-            echo "KEYSTORE_PATH=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
-          else
-            keytool -genkeypair -v -keystore "$RUNNER_TEMP/temp.p12" -storetype PKCS12 \
-              -storepass temp1234 -alias combibet -keypass temp1234 -keyalg RSA -keysize 2048 \
-              -validity 365 -dname "CN=CombiBet, O=CombiBet, C=IT"
-            echo "KEYSTORE_PATH=$RUNNER_TEMP/temp.p12" >> "$GITHUB_ENV"
-            echo "KEYSTORE_PASSWORD=temp1234" >> "$GITHUB_ENV"
-            echo "KEY_ALIAS=combibet" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=temp1234" >> "$GITHUB_ENV"
+          # Mai firmare con una chiave di ripiego: un APK firmato diversamente non si installa sopra quello vecchio
+          if [ -z "$ANDROID_KEYSTORE_B64" ]; then
+            echo "::error::Manca il secret ANDROID_KEYSTORE_B64: l'APK non si pubblica senza la chiave di firma ufficiale"
+            exit 1
           fi
+          echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
 
       - name: Build release APK
         env:
@@ -59,7 +58,7 @@ jobs:
           mkdir -p out
           cp android/app/build/outputs/apk/release/app-release.apk out/CombiBet.apk
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: android-apk
           path: out/CombiBet.apk
@@ -67,9 +66,13 @@ jobs:
 
   build-windows:
     runs-on: windows-latest
+    permissions:
+      contents: read
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Build Windows app
         shell: pwsh
@@ -86,7 +89,7 @@ jobs:
           & $iscc desktop/installer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-installer
           path: desktop/out/CombiBet-Windows-Setup.exe
@@ -98,7 +101,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
           merge-multiple: true

@@ -192,7 +192,7 @@ def update(db, cfg=None):
 
     pending_by_bot = {}
     need_bots = {}
-    for bot_id, bcfg in BOT_VOICES.items():
+    for bot_id in BOT_VOICES:
         row = db.one(
             """SELECT s.id, s.stake, s.total_odds, s.note, p.post
                FROM slips s LEFT JOIN slip_posts p ON p.slip_id=s.id

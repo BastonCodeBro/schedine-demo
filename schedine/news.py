@@ -234,8 +234,8 @@ def espn_summary(espn_id, home="", away=""):
                 "gd": gd,
                 "overall": st.get("overall", ""),
             }
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[notizie] classifica non letta: {type(e).__name__}: {e}")
 
     # Scontri diretti ESPN (seasonseries)
     for ss in d.get("seasonseries") or []:

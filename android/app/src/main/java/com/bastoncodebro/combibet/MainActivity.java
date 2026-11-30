@@ -50,6 +50,8 @@ public class MainActivity extends Activity {
     private WebView webView;
     private SwipeRefreshLayout swipeRefresh;
     private volatile boolean pullRefreshAllowed = true;
+    /** Pagina principale aperta nella WebView: il ponte CombiBetNative risponde solo alle pagine del sito CombiBet. */
+    private volatile String currentUrl = HOME_URL;
     private static final int REQ_NOTIF = 4107;
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -86,7 +88,18 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                currentUrl = url != null ? url : "";
+            }
+
+            @Override
+            public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+                currentUrl = url != null ? url : "";
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
+                currentUrl = url != null ? url : currentUrl;
                 swipeRefresh.setRefreshing(false);
             }
 
@@ -125,6 +138,7 @@ public class MainActivity extends Activity {
         webView.addJavascriptInterface(new Object() {
             @JavascriptInterface
             public void setPullRefresh(boolean allowed) {
+                if (!isTrustedPage()) return;
                 pullRefreshAllowed = allowed;
                 runOnUiThread(() -> swipeRefresh.setEnabled(allowed));
             }
@@ -133,6 +147,7 @@ public class MainActivity extends Activity {
              *  che le WebView non supportano. Solo pagine del sito CombiBet. */
             @JavascriptInterface
             public void openExternal(String url) {
+                if (!isTrustedPage()) return;
                 if (url == null || url.length() > 2048) return;
                 Uri uri = Uri.parse(url);
                 String path = uri.getPath() != null ? uri.getPath() : "";
@@ -143,6 +158,7 @@ public class MainActivity extends Activity {
             /** Condivide la card PNG della schedina con il menu nativo di Android (WhatsApp, Instagram, Telegram...). */
             @JavascriptInterface
             public void shareImage(String dataUrl, String fileName) {
+                if (!isTrustedPage()) return;
                 if (dataUrl == null || !dataUrl.startsWith("data:image/png;base64,") || dataUrl.length() > 12_000_000) return;
                 String safeName = (fileName == null ? "combibet-schedina.png" : fileName).replaceAll("[^A-Za-z0-9._-]", "_");
                 if (!safeName.endsWith(".png")) safeName += ".png";
@@ -153,12 +169,14 @@ public class MainActivity extends Activity {
             /** Avvisi nativi: "granted" se l'app puo' mostrare notifiche, altrimenti "denied" o "default" (mai chiesto). */
             @JavascriptInterface
             public String pushStatus() {
+                if (!isTrustedPage()) return "denied";
                 return notifPermission();
             }
 
             /** Chiede il permesso (Android 13+) e poi restituisce il token FCM al sito con window.__cbNativePush({...}). */
             @JavascriptInterface
             public void enablePush() {
+                if (!isTrustedPage()) return;
                 runOnUiThread(() -> {
                     if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                         getSharedPreferences("combibet", MODE_PRIVATE).edit().putBoolean("notif_asked", true).apply();
@@ -172,12 +190,14 @@ public class MainActivity extends Activity {
             /** Token attuale senza chiedere nulla (per ricollegarlo all'account a ogni apertura). */
             @JavascriptInterface
             public void refreshPushToken() {
+                if (!isTrustedPage()) return;
                 runOnUiThread(() -> sendPushToken(true));
             }
 
             /** Apre le impostazioni di notifica di CombiBet (quando l'utente le ha bloccate). */
             @JavascriptInterface
             public void openNotifSettings() {
+                if (!isTrustedPage()) return;
                 runOnUiThread(() -> {
                     try {
                         Intent i = new Intent("android.settings.APP_NOTIFICATION_SETTINGS");
@@ -360,6 +380,13 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "Nessun browser disponibile: installa Google Chrome", Toast.LENGTH_LONG).show();
             }
         }
+    }
+
+    /** Vero solo se nella WebView c'e' una pagina del sito CombiBet (https, host e percorso giusti). */
+    private boolean isTrustedPage() {
+        Uri u = Uri.parse(currentUrl == null ? "" : currentUrl);
+        String path = u.getPath() != null ? u.getPath() : "";
+        return "https".equals(u.getScheme()) && HOME_HOST.equals(u.getHost()) && path.startsWith(HOME_PREFIX);
     }
 
     private boolean handleUri(Uri uri) {

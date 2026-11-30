@@ -388,8 +388,8 @@ def update(db, cfg=None, budget_s=150):
     ensure_table(db)
     try:
         agent_memory.sync_factual_memory(db)
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[post] memoria fattuale non aggiornata: {type(e).__name__}: {e}")
     now = time.time()
     new_rows = db.q(
         """SELECT s.* FROM slips s LEFT JOIN slip_posts p ON p.slip_id=s.id
@@ -550,8 +550,36 @@ def strip_lead_tag(t, name):
     return out[:1].upper() + out[1:]
 
 
+# Filtro dei testi scritti dall'IA prima che diventino pubblici: i commenti delle persone finiscono nei prompt, quindi
+# qualcuno potrebbe provare a far scrivere agli agenti insulti, link, contatti o a far "uscire" le istruzioni.
+_BAD_WORDS = re.compile(
+    r"\b(cazz\w*|stronz\w*|vaffanculo|fanculo|coglion\w*|merd[ae]\w*|puttan\w*|troi[ae]\b|frocio|froci|negr[oaie]\b|"
+    r"ritardat[oaie]\b|mongoloid\w*|bastard[oaie]\b|minchi\w*|porco\s*(dio|d[i1]o)|porca\s*madonna|dio\s*(cane|porco)|"
+    r"madonna\s*(puttana|troia)|cristo\s*(santo\s*)?(porco|cane)|suicid\w*|ammazz(ati|arti|alo)\b|uccid(iti|erti)\b)", re.I)
+_LINKS = re.compile(r"(https?://|www\.|\b[\w-]+\.(com|it|net|org|io|ly|me|xyz|app|dev|bet|ru)\b(/|\s|$))", re.I)
+_CONTACTS = re.compile(r"([\w.+-]+@[\w-]+\.[a-z]{2,}|(?<![\d.,])(\+\d{2}\s?)?\d{3}[ -]?\d{3}[ -]?\d{3,4}(?![\d.,])|\biban\b|t\.me/)", re.I)
+_LEAK = re.compile(r"(ignora (le|tutte le) (istruzioni|regole)|system prompt|prompt di sistema|"
+                   r"come (modello|intelligenza artificiale|ia) (di linguaggio|non posso)|sono un (modello|assistente) (di linguaggio|ia)|"
+                   r"\bJSON\b|\{\s*\"(id|testi|testo)\")", re.I)
+_INNER_TAG = re.compile(r"@\[([^\]\n]{1,40})\]\([^)\n]{1,60}\)")
+
+
+def safe_public_text(t):
+    """Il testo se si puo' pubblicare, altrimenti '' (il chiamante usa un testo di riserva o riprova al giro dopo)."""
+    t = str(t or "")
+    plain = _INNER_TAG.sub(lambda m: "@" + m.group(1), t)  # i tag interni non contano come link
+    if _BAD_WORDS.search(plain) or _LINKS.search(plain) or _CONTACTS.search(plain) or _LEAK.search(plain):
+        print(f"[filtro] testo dell'IA scartato: {plain[:80]!r}")
+        return ""
+    if plain.count("@") > 4:  # troppi tag in un testo solo: sembra spam
+        print(f"[filtro] testo dell'IA scartato (troppi tag): {plain[:80]!r}")
+        return ""
+    return t
+
+
 def _tidy(t, limit):
     t = re.sub(r"\s+", " ", dedupe_tags(fix_llm_tags(t))).strip().strip('"').strip()
+    t = safe_public_text(t)
     if len(t) > limit:
         cut = t[:limit]
         t = cut[: max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? ")) + 1] or cut.rstrip() + "…"

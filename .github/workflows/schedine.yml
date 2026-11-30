@@ -1,6 +1,10 @@
-# Ogni ora, nel cloud di GitHub (gratis, anche a PC spento):
-# scarica partite e quote reali, i 6 portafogli giocano, referta i risultati,
-# pubblica la dashboard su GitHub Pages. Lo stato (database) vive nel ramo "data".
+# Ogni 15 minuti (sveglia Cloudflare "combibet-sveglia"; il cron di GitHub qui sotto resta di riserva), gratis e a PC spento:
+# scarica partite e quote reali, i 25 agenti giocano, si refertano i risultati e si pubblica la dashboard su GitHub Pages.
+# Lo stato (database) vive nel ramo "data", CIFRATO (AES-256, chiave nel secret STATE_KEY, copia in Supabase Vault
+# "combibet_state_key"): il repository e' pubblico e il database contiene anche i ricordi degli agenti sulle persone.
+#
+# Tre job con i permessi minimi: "gioca" legge contenuti esterni (notizie, IA, commenti) e quindi non puo' scrivere nulla
+# su GitHub; "pubblica" mette online il sito; "salva" scrive lo stato cifrato e tiene vivo il programma.
 name: CombiBet
 
 on:
@@ -28,31 +32,34 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
-      contents: write
-      pages: write
-      id-token: write
-      actions: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Recupera lo stato
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
         run: |
           mkdir -p state
           if git ls-remote --exit-code --heads origin data > /dev/null 2>&1; then
-            git fetch --depth=1 origin data
-            git show origin/data:schedine.db > state/schedine.db
+            git fetch -q --depth=1 origin data
+            if git cat-file -e origin/data:schedine.db.gz.enc 2>/dev/null; then
+              git show origin/data:schedine.db.gz.enc \
+                | openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:STATE_KEY \
+                | gunzip > state/schedine.db
+            else
+              # vecchio formato in chiaro: si legge un'ultima volta, da qui in poi si salva cifrato
+              git show origin/data:schedine.db > state/schedine.db
+            fi
             echo "Stato recuperato: $(du -h state/schedine.db | cut -f1)"
           else
             echo "Primo avvio: si parte da zero"
           fi
 
-      - name: Installa ffmpeg per audio podcast MP3
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg
+      - name: ffmpeg per l'audio del podcast (solo se manca)
+        run: command -v ffmpeg > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
 
       - name: Gioca le schedine
         env:
@@ -63,38 +70,104 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          SETTLE_SECRET: ${{ secrets.SETTLE_SECRET }}
+          CLOUD_SECRET: ${{ secrets.CLOUD_SECRET }}
           AI_FORCE: ${{ inputs.forza_ia }}
           RESET_BETS: ${{ inputs.azzera_schedine }}
         run: python3 cloud_run.py --db state/schedine.db --site site
 
-      - name: Salva lo stato
+      - name: Riduci gli script del sito
         run: |
-          cd state
+          for f in app.js admin.js guest.js theme.js; do
+            [ -f "site/$f" ] && npx --yes esbuild@0.24.0 "site/$f" --minify --log-level=warning --outfile="site/$f" --allow-overwrite
+          done
+          ls -l site/*.js
+
+      - name: Cifra lo stato
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+        run: |
+          test -n "$STATE_KEY" || { echo "::error::Manca il secret STATE_KEY"; exit 1; }
+          gzip -9 -c state/schedine.db \
+            | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:STATE_KEY > schedine.db.gz.enc
+          ls -l schedine.db.gz.enc
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: stato
+          path: schedine.db.gz.enc
+          retention-days: 1
+          if-no-files-found: error
+
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
+        with:
+          path: site
+
+  pubblica:
+    needs: gioca
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
+
+  salva:
+    needs: gioca
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.gioca.result == 'success'
+        with:
+          name: stato
+
+      - name: Salva lo stato cifrato
+        if: needs.gioca.result == 'success'
+        run: |
+          mkdir data && mv schedine.db.gz.enc data/ && cd data
           git init -q -b data
           git config user.name "combibet-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add schedine.db
+          git add schedine.db.gz.enc
           git commit -q -m "stato $(date -u +%FT%TZ)"
           git push -q --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" data
 
-      - uses: actions/configure-pages@v6
-      - uses: actions/upload-pages-artifact@v5
-        with:
-          path: site
-      - run: sleep 3
-      - id: deploy
-        uses: actions/deploy-pages@v5
+      # Una copia al giorno (cifrata) tenuta 7 giorni: il ramo data si riscrive a ogni giro e non ha storia
+      - name: Serve il backup di oggi?
+        id: backup
+        if: needs.gioca.result == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name="backup-$(date -u +%F)"
+          n=$(gh api "repos/${{ github.repository }}/actions/artifacts?name=$name" --jq .total_count || echo 1)
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "needed=$([ "$n" = "0" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
-      # GitHub sospende i workflow programmati dopo 60 giorni senza attività: lo riattiviamo a ogni giro
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.backup.outputs.needed == 'true'
+        with:
+          name: ${{ steps.backup.outputs.name }}
+          path: data/schedine.db.gz.enc
+          retention-days: 7
+
+      # GitHub sospende i workflow programmati dopo 60 giorni senza attivita': lo riattiviamo a ogni giro
       - name: Tieni attivo il programma orario
-        if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/schedine.yml/enable" || true
 
       - name: Referta schedine utenti
-        if: always()
         env:
           SETTLE_SECRET: ${{ secrets.SETTLE_SECRET }}
         run: |

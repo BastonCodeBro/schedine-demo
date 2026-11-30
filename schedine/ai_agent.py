@@ -572,8 +572,8 @@ def _track_record(db, bot_id="ia"):
         mem = agent_memory.format_memory_for_prompt(db, bot_id)
         if mem:
             return f"{base}\nMemoria personale recente: {mem}"
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[sofia] memoria non letta: {type(e).__name__}: {e}")
     return base
 
 

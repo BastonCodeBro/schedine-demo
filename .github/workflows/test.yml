@@ -1,0 +1,45 @@
+# Controlli automatici a ogni push e pull request: lint del Python, test (refertazione, sistemi, filtro dei testi,
+# parita' tra refertazione Python e TypeScript), sintassi degli script del sito e delle funzioni Supabase.
+name: Test
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Lint (ruff)
+        run: pipx run ruff==0.15.0 check --select F,E9,B --ignore B905 schedine cloud_run.py run.py scripts tests
+
+      - name: Test
+        run: python -m unittest discover -s tests -v
+
+      - name: Sintassi degli script del sito
+        run: for f in schedine/static/*.js; do node --check "$f"; done
+
+      - name: Sintassi delle funzioni Supabase
+        run: |
+          for f in supabase/functions/_shared/*.ts supabase/functions/*/index.ts; do
+            npx --yes esbuild@0.24.0 "$f" --format=esm --log-level=error > /dev/null && echo "ok $f"
+          done
