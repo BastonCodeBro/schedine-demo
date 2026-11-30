@@ -339,7 +339,12 @@ function avatarHTML(id, name, color, { cls = "", av = null, tag = "span", attrs 
 const formBoxes = f => f ?`<span class="form-row">${String(f).slice(0, 5).split("").map(c => `<span class="fb ${c === "W" || c === "D" || c === "L" ? c : ""}" title="${c === "W" ? "Vittoria" : c === "D" ? "Pareggio" : c === "L" ? "Sconfitta" : ""}">${esc({ W: "V", D: "N", L: "P" }[c] || c)}</span>`).join("")}</span>` : "";
 
 let S = null, H = {}, INTEL = [], CATALOG = { labels: {}, events: [] }, DOSSIERS = {}, USERS = [], STATIC = null, ALLSLIPS = [];
-let PODCAST = {}, REACTIONS = {}, MY_REACTIONS = new Set(), CONSENSUS = {}, PERIOD_LB = null;
+let PODCAST = {}, REACTIONS = {}, MY_REACT = new Map(), CONSENSUS = {}, PERIOD_LB = null;
+/* Reazioni come sui social: una per persona su ogni schedina, post, condivisione o commento */
+const REACTS = [["like", "👍", "Mi piace"], ["love", "❤️", "Adoro"], ["haha", "😂", "Ahah"], ["wow", "😮", "Wow"], ["sad", "😢", "Triste"], ["angry", "😡", "Grr"]];
+const REACT_IC = { like: "👍", love: "❤️", haha: "😂", wow: "😮", sad: "😢", angry: "😡", fire: "🔥", clap: "👏", clown: "🤡" };
+const REACT_LBL = { like: "Mi piace", love: "Adoro", haha: "Ahah", wow: "Wow", sad: "Triste", angry: "Grr", fire: "Fuoco", clap: "Applausi", clown: "Pagliaccio" };
+const REACT_CLR = { like: "#2563eb", love: "#e11d48", haha: "#d97706", wow: "#d97706", sad: "#d97706", angry: "#ea580c" };
 let activeView = "dash", feedTab = "all", chartFocus = null, lbFilter = "", lbPeriod = "all", lbSearch = "";
 let peopleQuery = "", peopleFilter = "", peopleRemote = [], peopleTimer = 0, peopleSeq = 0;
 let FOLLOW = new Set();
@@ -467,6 +472,12 @@ let liveDayOffset = 0, liveFilter = "all", liveSearch = "";
 let LIVE_MATCHES = [], LIVE_BY_ID = {}, PREV_SCORES = {}, GOAL_FLASH = new Map(), COLLAPSED_LEAGUES = new Set();
 let FAV_MATCHES = new Set();
 try { FAV_MATCHES = new Set(JSON.parse(localStorage.getItem("schedine_favs") || "[]") || []); } catch (e) {}
+/* Preferiti come su Diretta.it: squadre (chiave = nome normalizzato, valore = nome da mostrare e stemma)
+   e campionati (chiave = paese|campionato, in cima alla lista); ordine per campionato o per orario */
+let FAV_TEAMS = {}, FAV_LEAGUES = {}, liveSort = "league";
+try { FAV_TEAMS = JSON.parse(localStorage.getItem("cb_fav_teams") || "{}") || {}; } catch (e) {}
+try { FAV_LEAGUES = JSON.parse(localStorage.getItem("cb_fav_leagues") || "{}") || {}; } catch (e) {}
+try { liveSort = localStorage.getItem("cb_live_sort") === "time" ? "time" : "league"; } catch (e) {}
 const SUMMARY_CACHE = new Map();
 let mmState = null; // {eventId, espnId, tab, meta, summary}
 
@@ -483,9 +494,18 @@ function syncTopH() {
   if (t) document.documentElement.style.setProperty("--top-h", `${Math.round(t.getBoundingClientRect().bottom) || 65}px`);
 }
 window.addEventListener("resize", () => { if (activeView === "chat") syncTopH(); });
-function switchView(v, { scroll = true } = {}) {
+/* Ogni sezione e' una voce della cronologia: "indietro" (anche il tasto del telefono) torna alla sezione di prima
+   e allo stesso punto della pagina, invece di uscire o ripartire dal feed. */
+const VIEW_SCROLL = {};
+const VIEW_NAMES = new Set(["dash", "live", "play", "rank", "chat", "intel"]);
+function switchView(v, { scroll = true, fromPop = false } = {}) {
   if (!$(`view-${v}`)) v = "dash";
   if (activeView === "chat" && v !== "chat") stopSofiaChatAudio();
+  const prev = activeView;
+  if (prev !== v) VIEW_SCROLL[prev] = window.scrollY;
+  if (!fromPop && prev !== v) {
+    try { history.pushState({ cbv: v }, "", (v === "dash" ? location.pathname + location.search : "#" + v)); } catch (e) {}
+  }
   activeView = v;
   document.body.dataset.view = v;
   syncTopH();
@@ -496,11 +516,18 @@ function switchView(v, { scroll = true } = {}) {
     if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   });
   if (v === "live") { fetchLiveScoreboard(true); }
-  if (v === "dash") { loadFeed(); }
+  const loading = v === "dash" ? loadFeed() : null;
   if (v === "chat") { renderSofiaChat(); }
   renderCartBar();
-  if (scroll) window.scrollTo({ top: 0, behavior: "smooth" });
+  if (fromPop) {
+    // si torna dove si era: subito, e di nuovo quando il feed ha finito di ridisegnarsi
+    const y = VIEW_SCROLL[v] || 0;
+    window.scrollTo(0, y);
+    Promise.resolve(loading).then(() => requestAnimationFrame(() => window.scrollTo(0, y))).catch(() => {});
+  } else if (scroll && prev !== v) window.scrollTo({ top: 0, behavior: "smooth" });
+  else if (scroll) window.scrollTo({ top: 0, behavior: "smooth" });
 }
+try { history.replaceState({ ...(history.state || {}), cbv: history.state?.cbv || "dash" }, ""); } catch (e) {}
 document.querySelectorAll("[data-view]").forEach(b => b.onclick = () => switchView(b.dataset.view));
 document.querySelectorAll("[data-goto]").forEach(b => b.onclick = () => switchView(b.dataset.goto));
 
@@ -547,6 +574,7 @@ async function loadFollows() {
   for (const r of AGENT_FOLLOWS) m[r.target] = (m[r.target] || 0) + 1;
   FOLLOW_COUNTS = m;
   await syncFollows();
+  if (activeView === "rank") renderLeaderboard();
 }
 // Chi ha un account: i "Segui" stanno sul suo profilo (li vedono gli agenti, valgono su ogni dispositivo)
 async function syncFollows() {

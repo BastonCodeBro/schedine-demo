@@ -539,6 +539,108 @@ def _fix_old_tags(db, bots):
         print(f"[social] sistemati {n} testi con tag storti o doppi")
 
 
+MAX_REACTS, MAX_REACTS_BOT = 14, 3
+# reazioni preferite per carattere (scelte quando non c'e' un motivo preciso)
+REACT_TASTE = {"loco": ("love", "haha", "wow"), "influ": ("love", "wow", "like"), "nonna": ("love", "like"),
+               "conte": ("like", "haha"), "contrario": ("haha", "wow", "angry"), "ultra": ("love", "angry", "wow"),
+               "bar": ("haha", "like", "love"), "caos": ("wow", "haha"), "ansioso": ("wow", "sad", "like"),
+               "favoriti": ("like", "love"), "value": ("like",), "decision": ("like", "wow"), "ia": ("like", "love", "wow")}
+
+
+def _react_pick(rng, bot, why, owner):
+    """L'emoji di un agente: dipende dal motivo (vinta, persa, accordo, disaccordo) e dal rapporto con l'autore."""
+    rival = owner in (RIVALS.get(bot) or ())
+    if why == "won":
+        return rng.choice(("haha", "angry", "wow")) if rival and rng.random() < 0.6 else rng.choice(("love", "wow", "like"))
+    if why == "lost":
+        return rng.choice(("haha", "haha", "sad")) if rival or bot in ("loco", "contrario", "conte") else rng.choice(("sad", "sad", "wow"))
+    if why == "accordo":
+        return rng.choice(("like", "love", "like"))
+    if why == "disaccordo":
+        return rng.choice(("haha", "angry", "wow")) if rival else rng.choice(("wow", "haha", "like"))
+    if why in ("to_me", "tag"):  # qualcuno gli ha risposto o lo ha tirato in mezzo
+        return rng.choice(("like", "love", "haha"))
+    return rng.choice(REACT_TASTE.get(bot) or ("like", "like", "love", "haha", "wow"))
+
+
+def _parent_bot(db, parent_ref):
+    pr = parent_ref or ""
+    if pr.startswith("a:") and pr[2:].isdigit():
+        p = db.one("SELECT bot_id FROM social WHERE id=?", (int(pr[2:]),))
+        return p["bot_id"] if p else None
+    return None
+
+
+def react_round(db, bots, rng, open_legs=None):
+    """Gli agenti mettono reazioni (Mi piace, Adoro, Ahah, Wow, Triste, Grr) a schedine, post e commenti di
+    agenti e persone, come utenti veri. Niente IA: decide il carattere, con un po' di caso. Una sola per elemento."""
+    now = time.time()
+    cands = []  # (chiave, autore, motivo, agente chiamato in causa, legs, eta' in secondi)
+    for s in db.q("""SELECT id, bot_id, status, created_at, settled_at FROM slips
+                     WHERE datetime(created_at) >= datetime('now', '-36 hours') ORDER BY id DESC LIMIT 120"""):
+        why = s["status"] if s["status"] in ("won", "lost") else None
+        cands.append((f"{s['bot_id']}:{s['id']}", s["bot_id"], why, None, _legs(db, s["id"]),
+                      now - _ts(s.get("settled_at") or s["created_at"])))
+    for r in db.q("""SELECT id, kind, bot_id, post_key, parent_ref, created_at FROM social
+                     WHERE kind IN ('status','update','comment') AND datetime(created_at) >= datetime('now', '-36 hours')
+                     ORDER BY id DESC LIMIT 200"""):
+        age = now - _ts(r["created_at"])
+        if r["kind"] == "status":
+            cands.append((r["post_key"], r["bot_id"], None, None, None, age))
+        elif r["kind"] == "update":
+            cands.append((f"upd:{r['id']}", r["bot_id"], None, None, None, age))
+        else:
+            to = _parent_bot(db, r.get("parent_ref"))
+            cands.append((f"cm:a:{r['id']}", r["bot_id"], "to_me" if to else None, to, None, age))
+    for us in _sb("user_slips?select=id,user_id,status,created_at,user_legs(event_id,market,selection)&order=id.desc&limit=40"):
+        why = us.get("status") if us.get("status") in ("won", "lost") else None
+        legs = [{"event_id": l.get("event_id"), "market": l.get("market"), "selection": l.get("selection"),
+                 "home": "", "away": ""} for l in us.get("user_legs") or []]
+        cands.append((f"{us['user_id']}:{us['id']}", us["user_id"], why, None, legs, now - _ts(us.get("created_at"))))
+    for up in _sb("user_posts?select=id,user_id,body,created_at&order=id.desc&limit=40"):
+        tagged = _tagged_bots(up.get("body") or "", bots)
+        cands.append((f"{up['user_id']}:p{up['id']}", up["user_id"], "tag" if tagged else None,
+                      rng.choice(tagged) if tagged else None, None, now - _ts(up.get("created_at"))))
+    for uc in _sb("social_comments?select=id,user_id,post_key,parent_ref,body,created_at&order=id.desc&limit=80"):
+        to = (_parent_bot(db, uc.get("parent_ref")) or _mentioned_bot(uc.get("body") or "", bots)
+              or _post_owner_bot(db, uc.get("post_key") or ""))
+        cands.append((f"cm:u:{uc['id']}", uc["user_id"], "to_me" if to else None, to, None, now - _ts(uc.get("created_at"))))
+    rng.shuffle(cands)
+    per_bot, saved = {}, 0
+    with db.lock:
+        for key, owner, why, target, legs, age in cands:
+            if saved >= MAX_REACTS:
+                break
+            if age > 36 * 3600:
+                continue
+            pool = [target] if target in bots else [b for b in bots if b != owner]
+            rng.shuffle(pool)
+            for b in pool[:3]:
+                if b == owner or per_bot.get(b, 0) >= MAX_REACTS_BOT or _done(db, f"react:{b}:{key}"):
+                    continue
+                if owner and len(str(owner)) == 36 and _muted(db, b, owner):
+                    continue
+                rel = None
+                if legs and open_legs is not None:
+                    rel, _m = _relation(open_legs.get(b) or [], legs)
+                talk = (TEMPERAMENT.get(b) or (0.5,))[0]
+                p = 0.85 if target == b else (0.35 if rel or why in ("won", "lost") else 0.12) * (0.6 + talk * 0.6)
+                if age > 6 * 3600:
+                    p *= 0.4
+                _mark(db, f"react:{b}:{key}")  # deciso una volta sola, anche se lascia perdere
+                if rng.random() > p:
+                    continue
+                emo = _react_pick(rng, b, why if target == b else (rel or why), owner)
+                db.conn.execute("""INSERT INTO social(kind, bot_id, post_key, parent_ref, text, ref, created_at, model)
+                                   VALUES('react',?,?,NULL,?,?,?,NULL)""",
+                                (b, key, emo, json.dumps({"why": rel or why or ""}), _now_iso()))
+                per_bot[b] = per_bot.get(b, 0) + 1
+                saved += 1
+                break
+        db.conn.commit()
+    return saved
+
+
 def update(db, cfg=None, budget_s=90, rng=None):
     """Un giro di vita social: decide chi scrive cosa, fa scrivere i testi a Gemini e li salva."""
     ensure_tables(db)
@@ -561,6 +663,12 @@ def update(db, cfg=None, budget_s=90, rng=None):
                      WHERE datetime(s.created_at) >= datetime('now', '-3 days')"""):
         if l["bot_id"] in open_legs:
             open_legs[l["bot_id"]].append(l)
+    try:
+        nr = react_round(db, bots, rng, open_legs)
+        if nr:
+            print(f"[social] {nr} reazioni degli agenti")
+    except Exception as e:
+        print(f"[social] reazioni saltate: {type(e).__name__}: {e}")
 
     tasks = []
 
@@ -634,7 +742,7 @@ def update(db, cfg=None, budget_s=90, rng=None):
             if not target_bot:
                 # post di una persona o senza padrone: risponde chi sta gia' parlando li', altrimenti (se e' una
                 # domanda) un agente qualsiasi che ha voglia di dire la sua
-                for r in db.q("SELECT bot_id FROM social WHERE post_key=? ORDER BY id DESC", (pk,)):
+                for r in db.q("SELECT bot_id FROM social WHERE post_key=? AND kind!='react' ORDER BY id DESC", (pk,)):
                     if r["bot_id"] in PERSONAS and not _muted(db, r["bot_id"], uid):
                         target_bot = r["bot_id"]
                         break
@@ -1367,7 +1475,7 @@ def update(db, cfg=None, budget_s=90, rng=None):
     personas = "\n".join(p_lines)
     mine = []
     for b in involved:  # gli ultimi testi di ognuno: per non ripetersi
-        rows = db.q("SELECT text FROM social WHERE bot_id=? ORDER BY id DESC LIMIT 4", (b,))
+        rows = db.q("SELECT text FROM social WHERE bot_id=? AND kind!='react' ORDER BY id DESC LIMIT 4", (b,))
         if rows:
             mine.append(f"- {NAMES[b]}: " + " | ".join(r["text"][:90] for r in rows))
     if mine:

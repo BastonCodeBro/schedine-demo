@@ -93,7 +93,7 @@ function profileActivity(d, isBot) {
   const id = d.bot.id, out = [];
   if (isBot) {
     for (const it of SOCIAL) {
-      if (it.bot_id !== id) continue;
+      if (it.bot_id !== id || it.kind === "react") continue;
       out.push({ kind: it.kind === "comment" ? (it.parent_ref ? "reply" : "comment") : it.kind, text: it.text, key: it.post_key, t: it.created_at, ref: it.ref });
     }
   }

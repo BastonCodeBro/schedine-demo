@@ -166,7 +166,7 @@ function storyItems(id) {
 function storySummary(id) {
   const items = storyItems(id);
   const unseen = items.filter(it => !STORY_SEEN[it.key]);
-  const label = unseen.length > 1 ? `${unseen.length} schedine nuove` : unseen.length ? "Nuova schedina" : "";
+  const label = unseen.length > 1 ? `${unseen.length} nuove` : unseen.length ? "1 nuova" : "";
   const lastUnseen = unseen.length ? unseen[unseen.length - 1].t : 0;
   const lastAny = items.length ? items[items.length - 1].t : 0;
   return { items, unseen: unseen.length, label, cls: unseen.length ? "new" : "", lastUnseen, lastAny };
@@ -536,7 +536,7 @@ function lbRows(periodDays = null) {
       equity: 1000 + Number(u.profit || 0), profit: Number(u.profit || 0), roi: Number(u.roi || 0),
       won: u.won || 0, lost: u.lost || 0, pending: 0, n: u.n || 0, reloads: u.reloads_count || 0, avatar: USER_AV.get(u.id) || "",
     }));
-    return [...bots, ...users].filter(r => r.n > 0).sort((a, b) => (b.profit - a.profit) || (b.roi - a.roi) || (b.n - a.n));
+    return [...bots, ...users].filter(r => r.n > 0).map(r => ({ ...r, fol: followersOf(r.id) })).sort((a, b) => (b.profit - a.profit) || (b.roi - a.roi) || (b.n - a.n));
   }
   const adj = botLiveAdj();
   const bots = (S?.bots || []).map(b0 => {
@@ -552,7 +552,7 @@ function lbRows(periodDays = null) {
     equity: Number(u.bankroll || 0), atRisk: Number(u.at_risk || 0), profit: Number(u.profit || 0), roi: Number(u.roi || 0), won: u.won || 0, lost: u.lost || 0,
     pending: u.pending || 0, n: u.n || 0, reloads: u.reloads_count || 0, avatar: u.avatar || "",
   }));
-  return [...bots, ...users].sort((a, b) => (b.equity - a.equity) || (b.profit - a.profit) || (b.n - a.n));
+  return [...bots, ...users].map(r => ({ ...r, fol: followersOf(r.id) })).sort((a, b) => (b.equity - a.equity) || (b.profit - a.profit) || (b.n - a.n));
 }
 function openPlayer(kind, id) { kind === "bot" ? openDrawer(id) : openUserDrawer(id); }
 

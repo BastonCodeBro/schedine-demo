@@ -58,6 +58,12 @@ $("reset").onclick = async () => {
 let n = 0;
 refresh(true).then(() => {
   handleDeepLink();
+  // indirizzo con la sezione (#live, #rank...): si apre li', e "indietro" torna al feed
+  const startView = location.hash.slice(1);
+  if (VIEW_NAMES.has(startView) && startView !== "dash" && activeView === "dash") {
+    try { history.replaceState({ cbv: "dash" }, "", location.pathname + location.search); history.pushState({ cbv: startView }, "", "#" + startView); } catch (e) {}
+    switchView(startView, { fromPop: true });
+  }
   // con l'app in secondo piano non si scarica nulla (batteria e dati); al ritorno si aggiorna subito
   setInterval(() => { if (document.visibilityState === "visible") refresh(STATIC ? "auto" : ++n % 4 === 0); }, STATIC ? 60000 : 2000);
   setInterval(refreshCredits, 20000);

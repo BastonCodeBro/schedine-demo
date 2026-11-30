@@ -464,7 +464,7 @@ function slipHTML(s, compact, evMap) {
         ${showNews ? `<p class="news-sint">${esc(news)}</p>` : ""}
         ${nl.rows.length ? `<ul>${nl.rows.join("")}</ul>` : ""}
         ${nl.press.length ? `<div class="press-h">Dalla stampa</div><ul class="press">${nl.press.join("")}</ul>` : ""}</details>` : "";
-    return `<div class="pleg">
+    return `<div class="pleg" data-ev="${esc(l.event_id || "")}">
       <span class="dot ${dotCls}" title="${esc(ST[dotCls] || "")}"></span>
       <div class="pleg-info">
         <div class="pleg-match">${legCrest(l, "home")} ${esc(l.home)} – ${legCrest(l, "away")} ${esc(l.away)} ${sc}</div>
@@ -497,7 +497,6 @@ function slipHTML(s, compact, evMap) {
   const botVoice = vMeta && vMeta.slip_id === s.id && vMeta.audio_url
     ? `<button type="button" class="voice-btn" data-voice="${esc(vMeta.audio_url)}" data-voice-label="▶ Vocale di ${esc(s.bot_name)}">▶ Vocale di ${esc(s.bot_name)}</button>`
     : "";
-  const reactHtml = reactBarHTML(shareKey);
   // Ovunque (feed, profili, notifiche) la schedina ha la stessa intestazione di un post: foto, nome, quando, tipo
   const who = s.bot_name || authorName(s.bot_id);
   const head = `${avatarHTML(s.bot_id, who, c, { tag: "button", attrs: `type="button" data-open-bot="${esc(s.bot_id)}" data-kind="${isBot ? "bot" : "user"}" aria-label="Profilo di ${esc(who)}"` })}
@@ -512,7 +511,6 @@ function slipHTML(s, compact, evMap) {
     ${isBot && s.reaction && stKey !== "pending" ? `<div class="post-reply">${avatarHTML(s.bot_id, s.bot_name, c, { cls: "xs" })}<div><b>${esc(s.bot_name)}</b> ${richText(s.reaction)}</div></div>` : ""}
     <div class="post-ft">
       <div class="post-sum">${sum}</div>
-      ${reactHtml}
       <div class="post-actions">
         <button type="button" class="wa-btn" data-wa-slip="${esc(shareKey)}" title="Invia su WhatsApp" aria-label="Invia su WhatsApp">${WA_SVG}<span>WhatsApp</span></button>
         <button type="button" class="btn sm" data-img-slip="${esc(shareKey)}" title="Scarica o condividi la card della schedina" aria-label="Card della schedina">📸<span class="lbl-m"> Card</span></button>

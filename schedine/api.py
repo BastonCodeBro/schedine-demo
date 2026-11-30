@@ -237,7 +237,7 @@ def intel_feed(engine, limit=40):
     logos_map = _team_logos_map(db)
     marks = ",".join("?" * len(rows))
     bets_rows = db.q(
-        f"""SELECT l.event_id, s.bot_id, b.name AS bot_name, l.market, l.selection, l.odds
+        f"""SELECT l.event_id, s.bot_id, s.id AS slip_id, b.name AS bot_name, l.market, l.selection, l.odds
             FROM legs l JOIN slips s ON s.id=l.slip_id JOIN bots b ON b.id=s.bot_id
             WHERE l.event_id IN ({marks}) ORDER BY s.id DESC""",
         [r["event_id"] for r in rows])
@@ -248,7 +248,7 @@ def intel_feed(engine, limit=40):
             continue
         seen.add(k)
         by_ev.setdefault(br["event_id"], []).append({
-            "bot_id": br["bot_id"], "bot_name": br["bot_name"],
+            "bot_id": br["bot_id"], "bot_name": br["bot_name"], "slip_id": br["slip_id"],
             "market": br["market"], "selection": br["selection"], "odds": br["odds"],
         })
     out = []
@@ -388,11 +388,11 @@ def dossiers_map(engine):
     marks = ",".join("?" * len(all_ids))
     ev_rows = {r["id"]: r for r in db.q(f"SELECT id, home, away, league, country, kickoff, status, extra_json FROM events WHERE id IN ({marks})", list(all_ids))}
     bets_by_ev = {}
-    for br in db.q(f"""SELECT l.event_id, s.bot_id, b.name AS bot_name, l.market, l.selection, l.odds, l.status, s.note
+    for br in db.q(f"""SELECT l.event_id, s.bot_id, s.id AS slip_id, b.name AS bot_name, l.market, l.selection, l.odds, l.status, s.note
                         FROM legs l JOIN slips s ON s.id=l.slip_id JOIN bots b ON b.id=s.bot_id
                         WHERE l.event_id IN ({marks}) ORDER BY s.id DESC""", list(all_ids)):
         bets_by_ev.setdefault(br["event_id"], []).append({
-            "bot_id": br["bot_id"], "bot_name": br["bot_name"],
+            "bot_id": br["bot_id"], "bot_name": br["bot_name"], "slip_id": br["slip_id"],
             "market": br["market"], "selection": br["selection"],
             "odds": br["odds"], "status": br["status"], "note": br["note"] or "",
         })

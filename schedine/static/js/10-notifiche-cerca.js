@@ -1,5 +1,5 @@
 /* ---------- Notifiche (gol in schedina, commenti, risposte, reazioni, condivisioni) ---------- */
-const NOTIF_EMOJI = { fire: "🔥", clap: "👏", clown: "🤡" };
+const NOTIF_EMOJI = REACT_IC;
 function saveGoalNotifs() {
   try {
     GOAL_NOTIFS = GOAL_NOTIFS.filter(x => x && (Date.now() - Date.parse(x.created_at || 0)) < 86400_000).slice(0, 40);
@@ -88,6 +88,18 @@ function allNotifications() {
           post_key: it.post_key, preview: plainMentions(it.text || ""),
           unread: !NOTIF_SEEN_LOCAL.has(nid), created_at: it.created_at,
         });
+      } else if (it.kind === "react" && REACT_IC[it.text]) {
+        // gli agenti reagiscono ai tuoi post e ai tuoi commenti
+        const pk = String(it.post_key || ""), m = pk.match(/^cm:u:(\d+)$/);
+        const myCmt = m ? UCOMMENTS.find(c => String(c.id) === m[1] && c.user_id === ME.id) : null;
+        if (!pk.startsWith(mine) && !myCmt) continue;
+        const nid = "ai:" + it.id;
+        out.push({
+          id: nid, kind: "reaction", emoji: it.text,
+          actorId: it.bot_id, actorName: it.bot_name || authorName(it.bot_id), isBot: true,
+          post_key: myCmt ? myCmt.post_key : pk, cref: myCmt ? "u:" + myCmt.id : "", preview: myCmt ? plainMentions(myCmt.body || "") : "",
+          unread: !NOTIF_SEEN_LOCAL.has(nid), created_at: it.created_at,
+        });
       } else if (it.kind === "share" && String(it.post_key || "").startsWith(mine)) {
         const nid = "ai:" + it.id;
         out.push({
@@ -118,7 +130,7 @@ function notifCopy(n) {
   const who = `<b>${esc(n.actorName || "Qualcuno")}</b>`;
   if (n.kind === "comment") return { ic: "💬", html: `${who} ha commentato il tuo post`, sub: n.preview || "" };
   if (n.kind === "reply") return { ic: "↪️", html: `${who} ha risposto al tuo commento`, sub: n.preview || "" };
-  if (n.kind === "reaction") return { ic: NOTIF_EMOJI[n.emoji] || "🔥", html: `${who} ha reagito ${NOTIF_EMOJI[n.emoji] || "🔥"} al tuo post`, sub: "" };
+  if (n.kind === "reaction") return { ic: NOTIF_EMOJI[n.emoji] || "👍", html: `${who} ha reagito ${NOTIF_EMOJI[n.emoji] || "👍"} ${n.cref ? "al tuo commento" : "al tuo post"}`, sub: n.cref && n.preview ? `«${String(n.preview).slice(0, 90)}»` : "" };
   if (n.kind === "follow") return { ic: "👥", html: `${who} ha iniziato a seguirti`, sub: n.preview || "" };
   if (n.kind === "mention") return { ic: "📣", html: `${who} ti ha taggato`, sub: n.preview || "" };
   return { ic: "🔁", html: `${who} ha ricondiviso il tuo post`, sub: n.preview || "" };
@@ -128,7 +140,7 @@ function notifPlainText(n) {
   const who = n.actorName || "Qualcuno";
   if (n.kind === "comment") return { title: `${who} ha commentato`, body: n.preview || "Nuovo commento sul tuo post" };
   if (n.kind === "reply") return { title: `${who} ti ha risposto`, body: n.preview || "Nuova risposta al tuo commento" };
-  if (n.kind === "reaction") return { title: `${who} ha reagito ${NOTIF_EMOJI[n.emoji] || "🔥"}`, body: "Sul tuo post su CombiBet" };
+  if (n.kind === "reaction") return { title: `${who} ha reagito ${NOTIF_EMOJI[n.emoji] || "👍"}`, body: n.cref ? "Al tuo commento su CombiBet" : "Sul tuo post su CombiBet" };
   if (n.kind === "follow") return { title: `${who} ha iniziato a seguirti`, body: "Apri il suo profilo su CombiBet" };
   if (n.kind === "mention") return { title: `${who} ti ha taggato`, body: n.preview || "Apri per vedere" };
   return { title: `${who} ha ricondiviso il tuo post`, body: n.preview || "Apri per vedere" };
@@ -491,6 +503,8 @@ function renderPostModal(scroll = true) {
   box.innerHTML = h || `<div class="card empty">Questo post non è più disponibile.</div>`;
   wireDossierButtons(box);
   wireAudioPosts(box);
+  const leg = POST_MODAL_HL ? [...box.querySelectorAll(".pleg")].find(el => el.dataset.ev === POST_MODAL_HL) : null;
+  if (leg) { leg.classList.add("hl-leg"); if (scroll) setTimeout(() => leg.scrollIntoView({ block: "center", behavior: "smooth" }), 80); }
   if (!scroll) return;
   const target = POST_MODAL_REF ? [...box.querySelectorAll(".cmt")].find(el => el.dataset.ref === POST_MODAL_REF) : null;
   if (target) {
@@ -499,10 +513,11 @@ function renderPostModal(scroll = true) {
     setTimeout(() => target.classList.remove("cmt-hl"), 4500);
   }
 }
-async function openPostModal(key, ref = "") {
+let POST_MODAL_HL = "";  // partita da evidenziare nella schedina (aperta dall'analisi di una partita)
+async function openPostModal(key, ref = "", { hl = "" } = {}) {
   if (!$("postModal")) return;
   const k = String(key || "");
-  POST_MODAL_KEY = k; POST_MODAL_REF = String(ref || "");
+  POST_MODAL_KEY = k; POST_MODAL_REF = String(ref || ""); POST_MODAL_HL = String(hl || "");
   OPEN_THREADS.add(k);
   if ($("postModal").hidden) overlayOpened();
   $("postModal").hidden = false;
@@ -515,7 +530,7 @@ async function openPostModal(key, ref = "") {
 function closePostModal(fromPop = false) {
   if (!$("postModal") || $("postModal").hidden) return;
   $("postModal").hidden = true;
-  POST_MODAL_KEY = ""; POST_MODAL_REF = "";
+  POST_MODAL_KEY = ""; POST_MODAL_REF = ""; POST_MODAL_HL = "";
   if (!drawerBot && !mmState && $("authModal").hidden && $("appModal").hidden && (!$("notifModal") || $("notifModal").hidden) && (!$("peopleModal") || $("peopleModal").hidden)) {
     document.body.classList.remove("lock");
   }

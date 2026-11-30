@@ -51,7 +51,8 @@ async function sendFcm(sa: any, token: string, data: Record<string, string>, ttl
   throw new Error(`FCM ${r.status}: ${t.slice(0, 200)}`);
 }
 
-const EMOJI: Record<string, string> = { fire: "🔥", clap: "👏", clown: "🤡" };
+const EMOJI: Record<string, string> = { like: "👍", love: "❤️", haha: "😂", wow: "😮", sad: "😢", angry: "😡",
+  fire: "🔥", clap: "👏", clown: "🤡" };
 const cut = (s: unknown, n: number) => {
   const t = String(s ?? "").trim();
   return t.length > n ? t.slice(0, n - 1) + "…" : t;
@@ -65,7 +66,8 @@ function message(n: any): { title: string; body: string } {
     case "lost": return { title: n.actor_name || "Schedina persa", body: cut(n.preview, 180) };
     case "comment": return { title: `💬 ${who} ha commentato`, body: cut(n.preview, 160) || "Nuovo commento sul tuo post" };
     case "reply": return { title: `↪️ ${who} ti ha risposto`, body: cut(n.preview, 160) || "Nuova risposta al tuo commento" };
-    case "reaction": return { title: `${who} ha reagito ${EMOJI[n.emoji] || "🔥"}`, body: "Sul tuo post su CombiBet" };
+    case "reaction": return { title: `${who} ha reagito ${EMOJI[n.emoji] || "👍"}`,
+      body: n.ref ? (cut(n.preview, 120) ? `Al tuo commento: «${cut(n.preview, 120)}»` : "Al tuo commento") : "Sul tuo post su CombiBet" };
     case "share": return { title: `🔁 ${who} ha ricondiviso il tuo post`, body: cut(n.preview, 160) || "Apri per vedere" };
     case "follow": return { title: `👋 ${who} ha iniziato a seguirti`, body: "Guarda le sue schedine su CombiBet" };
     case "system": return { title: n.actor_name || "📣 CombiBet", body: cut(n.preview, 180) || "Novità per te" };

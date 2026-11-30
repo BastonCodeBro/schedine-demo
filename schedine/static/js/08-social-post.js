@@ -154,7 +154,7 @@ function renderComposer() {
   el.hidden = false;
   el.innerHTML = `<div class="card upost-composer">
       <div class="upc-row">${avatarHTML(ME.id, ME.username, safeColor(ME.color), { cls: "mini", av: ME.avatar || "" })}
-        <textarea class="inp" id="upostText" rows="2" maxlength="900" placeholder="A cosa stai pensando, ${esc(ME.username)}?"></textarea></div>
+        <textarea class="inp" id="upostText" rows="1" maxlength="900" placeholder="A cosa stai pensando, ${esc(ME.username)}?" aria-label="Scrivi un post"></textarea></div>
       <div class="upc-foot" id="upostFoot" hidden>
         <span class="upc-hint">Scrivi <b>@</b> per taggare una persona o un agente IA</span>
         <button type="button" class="btn primary sm" id="upostSend">Pubblica</button>
@@ -162,7 +162,12 @@ function renderComposer() {
       <div class="cmt-err" id="upostErr" hidden></div>
     </div>`;
   const ta = $("upostText");
-  ta.addEventListener("focus", () => { $("upostFoot").hidden = false; ta.rows = 3; });
+  const box = el.querySelector(".upost-composer");
+  ta.addEventListener("focus", () => { $("upostFoot").hidden = false; box.classList.add("open"); });
+  ta.addEventListener("blur", () => setTimeout(() => {
+    if (ta.value.trim() || document.activeElement === ta || box.contains(document.activeElement)) return;
+    box.classList.remove("open"); ta.style.height = ""; $("upostFoot").hidden = true;
+  }, 150));
   // cresce mentre si scrive, così il testo si legge tutto
   ta.addEventListener("input", () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight + 2, 260) + "px"; });
   $("upostSend").onclick = publishPost;
@@ -183,8 +188,8 @@ async function publishPost() {
     if (!r.ok) throw new Error((d && d.message) || "Post non pubblicato, riprova");
     const row = Array.isArray(d) ? d[0] : d;
     UPOSTS.unshift({ ...row, profiles: { username: ME.username, avatar: ME.avatar || "", color: ME.color } });
-    ta.value = ""; ta.rows = 1; ta._mentions = new Map();
-    $("upostFoot").hidden = true;
+    ta.value = ""; ta.style.height = ""; ta._mentions = new Map();
+    $("upostFoot").hidden = true; ta.closest(".upost-composer")?.classList.remove("open");
     await loadFeed();
   } catch (e) { err.textContent = e.message; err.hidden = false; }
   btn.disabled = false;
@@ -209,7 +214,7 @@ function upostHTML(p) {
   const pr = p.profiles || {}, name = pr.username || "Giocatore", mine = Boolean(ME && p.user_id === ME.id);
   return `<article class="post upost" style="--c:${safeColor(pr.color)}">
     <div class="post-hd">${whoHead(p.user_id, name, "Persona", `<span title="${esc(when(p.created_at))}">${esc(ago(p.created_at))}</span>${mine ? `<span>·</span><button type="button" class="link-btn" data-del-upost="${esc(p.id)}">Elimina</button>` : ""}`)}</div>
-    <p class="post-text upost-text">${richText(p.body)}</p>
+    <p class="post-text upost-text">${richText(String(p.body || "").trim())}</p>
     ${socialBlock(upostKey(p))}
   </article>`;
 }
@@ -256,8 +261,9 @@ function cmtHTML(x, key, isReply) {
       ${avatarHTML(x.id, x.name, c, { cls: "xs", tag: "button", attrs: `type="button" data-open-bot="${esc(x.id)}" data-kind="${kind}" aria-label="Profilo di ${esc(x.name)}"` })}
       <div class="cmt-b">
         <div class="cmt-bubble"><button type="button" class="name-link" data-open-bot="${esc(x.id)}" data-kind="${kind}">${esc(x.name)}</button>${x.bot ? `<span class="cmt-ia">IA</span>` : ""}
-          <div class="cmt-txt">${isReply && x.toName && x.toName !== x.name && !plainMentions(x.text).toLowerCase().includes("@" + x.toName.toLowerCase()) ? `<span class="cmt-to">@${esc(x.toName)}</span> ` : ""}${richText(x.text)}</div></div>
+          <div class="cmt-txt">${isReply && x.toName && x.toName !== x.name && !plainMentions(x.text).toLowerCase().includes("@" + x.toName.toLowerCase()) ? `<span class="cmt-to">@${esc(x.toName)}</span> ` : ""}${richText(x.text)}</div>${cmtReactSumHTML("cm:" + x.ref)}</div>
         <div class="cmt-meta"><span title="${esc(when(x.t))}">${esc(ago(x.t))}</span>
+          ${reactBtnHTML("cm:" + x.ref, "cmt-rx")}
           <button type="button" data-reply="${esc(x.ref)}" data-reply-name="${esc(x.name)}" data-post="${esc(key)}">Rispondi</button>
           ${x.mine ? `<button type="button" data-del-cmt="${esc(x.uid)}" data-post="${esc(key)}">Elimina</button>` : ""}</div>
       </div>
@@ -283,10 +289,13 @@ function socialBlock(key) {
       </form>`
     : `<div class="cmt-login"><button type="button" class="btn sm" data-login-cmt>Accedi per commentare</button></div>`;
   const shareNames = shares.slice(0, 2).map(x => esc(x.name)).join(", ") + (shares.length > 2 ? ` e altri ${shares.length - 2}` : "");
+  const sumR = reactSumHTML(key), hasR = reactInfo(key).total > 0;
   return `<div class="soc" data-soc="${esc(key)}">
+      ${hasR || nC || shares.length ? `<div class="soc-sum">${sumR}<span class="soc-cnts">${nC ? `<button type="button" class="link-btn" data-cmt-open="${esc(key)}">${nC} ${nC === 1 ? "commento" : "commenti"}</button>` : ""}${shares.length ? `<span>${shares.length} ${shares.length === 1 ? "condivisione" : "condivisioni"}</span>` : ""}</span></div>` : sumR}
       <div class="soc-bar">
-        <button type="button" class="soc-btn" data-cmt-open="${esc(key)}" aria-expanded="${open}">💬 <span>Commenta</span>${nC ? ` <b>${nC}</b>` : ""}</button>
-        <button type="button" class="soc-btn ${myShare ? "on" : ""}" data-share-post="${esc(key)}">🔁 <span>${myShare ? "Condiviso" : "Condividi"}</span>${shares.length ? ` <b>${shares.length}</b>` : ""}</button>
+        ${reactBtnHTML(key)}
+        <button type="button" class="soc-btn" data-cmt-open="${esc(key)}" aria-expanded="${open}">💬 <span>Commenta</span></button>
+        <button type="button" class="soc-btn ${myShare ? "on" : ""}" data-share-post="${esc(key)}">🔁 <span>${myShare ? "Condiviso" : "Condividi"}</span></button>
       </div>
       ${shares.length ? `<div class="soc-shares">🔁 Condiviso da ${shareNames}</div>` : ""}
       ${SHARE_BOX === key ? `<form class="share-box" data-share-form="${esc(key)}">
@@ -372,6 +381,11 @@ function updateHTML(it) {
     ${socialBlock(postKey)}
   </article>`;
 }
+/** Nella card condivisa foto e nome dell'autore originale aprono il suo profilo */
+function sharedWho(id, name, c, av, kind) {
+  const attrs = `type="button" data-open-bot="${esc(id)}" data-kind="${kind}"`;
+  return `${avatarHTML(id, name, c, { cls: "xs", av, tag: "button", attrs: `${attrs} aria-label="Profilo di ${esc(name)}"` })}<button ${attrs} class="name-link"><b>${esc(name)}</b></button>`;
+}
 function shareHTML(x) {
   const res = resolvePost(x.key);
   if (!res) return "";
@@ -379,8 +393,8 @@ function shareHTML(x) {
   if (res.kind === "audio") {
     const p = res.post, oc = col(p.bot_id), picks = p.picks || [];
     sub = `ha condiviso il post audio di <button type="button" class="name-link" data-open-bot="${esc(p.bot_id)}" data-kind="bot">${esc(res.ownerName)}</button>`;
-    card = `<div class="shared-card" style="--c:${oc}">
-      <div class="shared-hd">${avatarHTML(p.bot_id, res.ownerName, oc, { cls: "xs" })}<b>${esc(res.ownerName)}</b><span>· 🎙️ Consiglio vocale</span></div>
+    card = `<div class="shared-card" style="--c:${oc}" data-open-post="${esc(x.key)}" role="link" tabindex="0" aria-label="Apri il post condiviso">
+      <div class="shared-hd">${sharedWho(p.bot_id, res.ownerName, oc, "", "bot")}<span>· 🎙️ Consiglio vocale</span></div>
       ${p.title ? `<div class="ap-title" style="margin:6px 0 4px">${esc(p.title)}</div>` : ""}
       ${audioPlayerHTML(p.id, p.audio_url, res.ownerName)}
       ${p.transcript ? `<details class="more-news ap-tr"><summary>📝 Leggi trascrizione</summary><p>${esc(plainMentions(p.transcript))}</p></details>` : ""}
@@ -389,23 +403,23 @@ function shareHTML(x) {
   } else if (res.kind === "upost") {
     const p = res.post, oc = safeColor(p.profiles?.color);
     sub = `ha condiviso il post di <button type="button" class="name-link" data-open-bot="${esc(p.user_id)}" data-kind="user">${esc(res.ownerName)}</button>`;
-    card = `<div class="shared-card" style="--c:${oc}">
-      <div class="shared-hd">${avatarHTML(p.user_id, res.ownerName, oc, { cls: "xs", av: p.profiles?.avatar })}<b>${esc(res.ownerName)}</b><span>Post</span></div>
+    card = `<div class="shared-card" style="--c:${oc}" data-open-post="${esc(x.key)}" role="link" tabindex="0" aria-label="Apri il post condiviso">
+      <div class="shared-hd">${sharedWho(p.user_id, res.ownerName, oc, p.profiles?.avatar, "user")}<span>Post</span></div>
       <p class="shared-txt">${richText(p.body)}</p>
     </div>`;
   } else if (res.kind === "status") {
     const it = res.it, oc = col(it.bot_id);
     sub = `ha condiviso il post di <button type="button" class="name-link" data-open-bot="${esc(it.bot_id)}" data-kind="bot">${esc(res.ownerName)}</button>`;
-    card = `<div class="shared-card" style="--c:${oc}">
-      <div class="shared-hd">${avatarHTML(it.bot_id, res.ownerName, oc, { cls: "xs" })}<b>${esc(res.ownerName)}</b><span>${STATUS_LBL[it.ref?.topic] || STATUS_LBL.umore}</span></div>
+    card = `<div class="shared-card" style="--c:${oc}" data-open-post="${esc(x.key)}" role="link" tabindex="0" aria-label="Apri il post condiviso">
+      <div class="shared-hd">${sharedWho(it.bot_id, res.ownerName, oc, "", "bot")}<span>${STATUS_LBL[it.ref?.topic] || STATUS_LBL.umore}</span></div>
       <p class="shared-txt">${richText(it.text)}</p>
     </div>`;
   } else if (res.kind === "update") {
     const it = res.it, r = it.ref || {}, oc = col(it.bot_id), st = r.status === "won" ? "won" : r.status === "lost" ? "lost" : "void";
     const lbl = r.what === "leg" ? `${st === "won" ? "✅ Presa" : "❌ Sbagliata"} ${r.match || ""}` : ST[st];
     sub = `ha condiviso l'aggiornamento di <button type="button" class="name-link" data-open-bot="${esc(it.bot_id)}" data-kind="bot">${esc(res.ownerName)}</button>`;
-    card = `<div class="shared-card" style="--c:${oc}">
-      <div class="shared-hd">${avatarHTML(it.bot_id, res.ownerName, oc, { cls: "xs" })}<b>${esc(res.ownerName)}</b><span class="st ${st}">${esc(lbl)}</span></div>
+    card = `<div class="shared-card" style="--c:${oc}" data-open-post="${esc(x.key)}" role="link" tabindex="0" aria-label="Apri il post condiviso">
+      <div class="shared-hd">${sharedWho(it.bot_id, res.ownerName, oc, "", "bot")}<span class="st ${st}">${esc(lbl)}</span></div>
       <p class="shared-txt">${richText(it.text)}</p>
       ${res.slip ? miniSlipHTML(res.slip) : ""}
     </div>`;
@@ -414,8 +428,8 @@ function shareHTML(x) {
     const kind = o.system?.short ? o.system.short : `Multipla da ${(o.legs || []).length}`;
     const story = slipStory(o, res.isBot), stKey = safeStatus(o.status);
     sub = `ha condiviso la schedina di <button type="button" class="name-link" data-open-bot="${esc(o.bot_id)}" data-kind="${ok}">${esc(o.bot_name)}</button>`;
-    card = `<div class="shared-card" style="--c:${oc}">
-      <div class="shared-hd">${avatarHTML(o.bot_id, o.bot_name, oc, { cls: "xs" })}<b>${esc(o.bot_name)}</b><span>· ${esc(kind)} · quota <b>${odd(o.total_odds)}</b></span><span class="st ${stKey}">${ST[stKey]}</span></div>
+    card = `<div class="shared-card" style="--c:${oc}" data-open-post="${esc(x.key)}" role="link" tabindex="0" aria-label="Apri il post condiviso">
+      <div class="shared-hd">${sharedWho(o.bot_id, o.bot_name, oc, undefined, ok)}<span>· ${esc(kind)} · quota <b>${odd(o.total_odds)}</b></span><span class="st ${stKey}">${ST[stKey]}</span></div>
       ${story ? `<p class="shared-txt">${(t => esc(t.length > 200 ? t.slice(0, 197) + "…" : t))(plainMentions(story))}</p>` : ""}
       ${miniSlipHTML(o)}
     </div>`;
@@ -711,10 +725,6 @@ function wireDossierButtons(root) {
     e.stopPropagation();
     playVoiceUrl(btn.dataset.voice, btn);
   });
-  root.querySelectorAll("[data-react-key]").forEach(btn => btn.onclick = e => {
-    e.stopPropagation();
-    toggleReaction(btn.dataset.reactKey, btn.dataset.emoji);
-  });
   root.querySelectorAll("[data-copy-slip]").forEach(btn => btn.onclick = e => {
     e.stopPropagation();
     const s = SLIP_SHARE_MAP.get(btn.dataset.copySlip);
@@ -749,7 +759,6 @@ function audioPostHTML(p, evMap) {
     </div>`;
   }).join("");
   const shareKey = `audio:${p.id}`;
-  const reactHtml = reactBarHTML(shareKey);
   return `<article class="post post-audio" style="--c:${c}">
     <div class="post-hd">
       ${avatarHTML(p.bot_id, p.bot_name, c, { tag: "button", attrs: `type="button" data-open-bot="${esc(p.bot_id)}" data-kind="bot" aria-label="Profilo di ${esc(p.bot_name)}"` })}
@@ -764,7 +773,6 @@ function audioPostHTML(p, evMap) {
     ${p.transcript ? `<details class="more-news ap-tr"><summary>📝 Leggi trascrizione</summary><p>${esc(plainMentions(p.transcript))}</p></details>` : ""}
     ${legsHtml ? `<div class="post-legs">${legsHtml}</div>` : ""}
     <div class="post-ft">
-      ${reactHtml}
       <div class="post-actions">
         ${copyable.length ? `<button type="button" class="btn primary" data-copy-audio="${esc(p.id)}">${IC_COPY}Copia consigli (${copyable.length})</button>` : ""}
       </div>
@@ -1072,4 +1080,13 @@ function renderLeagues(rows) {
     (rows.length ? rows.map(r => `<tr><td>${esc(r.league)}<div class="help" style="margin:0">${esc(r.country)}</div></td><td class="r">${r.slips}</td><td class="r">${r.won || 0}</td><td class="r">${r.lost || 0}</td></tr>`).join("")
       : `<tr><td colspan="4" class="empty">Nessun dato</td></tr>`);
 }
-
+document.addEventListener("click", e => {
+  const card = e.target.closest?.("[data-open-post]");
+  if (!card || e.target.closest("button, a, audio, details, summary, input, textarea, .ap-player")) return;
+  e.stopPropagation();
+  openPostModal(card.dataset.openPost);
+});
+document.addEventListener("keydown", e => {
+  if (e.key !== "Enter" || !e.target.matches?.("[data-open-post]")) return;
+  openPostModal(e.target.dataset.openPost);
+});

@@ -82,7 +82,10 @@ function renderLeaderboard() {
     roi: (a, b) => (b.roi - a.roi) || (main(b) - main(a)),
     wr: (a, b) => ((b.won + b.lost >= 3) - (a.won + a.lost >= 3)) || (winRate(b) - winRate(a)) || (b.won - a.won),
     n: (a, b) => (b.n - a.n) || (main(b) - main(a)),
+    fol: (a, b) => (b.fol - a.fol) || (main(b) - main(a)),
   };
+  const byFol = lbSort === "fol";
+  const folTxt = n => `${n} ${n === 1 ? "seguace" : "seguaci"}`;
   const rows = base.filter(r => {
     if (lbFilter && r.kind !== lbFilter) return false;
     if (q && !`${r.name} ${r.nick || ""} ${r.bio || ""}`.toLowerCase().includes(q)) return false;
@@ -132,8 +135,8 @@ function renderLeaderboard() {
           ${avatarHTML(r.id, r.name, r.c, { cls: "pod-av", av: r.avatar })}
           <span class="pod-name">${esc(r.name)}</span>
           <span class="pod-badges">${typeBadge(r)}</span>
-          <span class="pod-val">${isPeriod ? (r.profit > 0 ? "+" : "") + eur(r.profit) : eur(r.equity)}</span>
-          <span class="pod-g ${sgn(g)}">${pct(g)} ${isPeriod || lbSort === "roi" ? "rendimento" : "dall'inizio"}</span>
+          <span class="pod-val">${byFol ? "👥 " + folTxt(r.fol) : isPeriod ? (r.profit > 0 ? "+" : "") + eur(r.profit) : eur(r.equity)}</span>
+          <span class="pod-g ${byFol ? "" : sgn(g)}">${byFol ? (isPeriod ? (r.profit > 0 ? "+" : "") + eur(r.profit) : eur(r.equity)) : `${pct(g)} ${isPeriod || lbSort === "roi" ? "rendimento" : "dall'inizio"}`}</span>
           ${!isPeriod && r.atRisk > 0.004 ? `<span class="lb-risk" title="Puntate delle schedine in corso, già tolte dal saldo">${eurN(r.atRisk)} in gioco</span>` : ""}
           ${tags ? `<span class="pod-tags">${tags}</span>` : ""}
         </button>`;
@@ -145,7 +148,7 @@ function renderLeaderboard() {
 
   const list = showPodium ? rows.slice(3) : rows, off = showPodium ? 3 : 0;
   const head = `<div class="lbr lbr-head" aria-hidden="true"><span>#</span><span></span><span>Giocatore</span>
-    <span class="hide-m r">Rendimento</span><span class="hide-m r">Vinte</span><span class="hide-m r">In corso</span><span class="r">${isPeriod ? "Profitto" : "Saldo"}</span></div>`;
+    <span class="hide-m r">Rendimento</span><span class="hide-m r">Vinte</span><span class="hide-m r">In corso</span><span class="hide-m r ${byFol ? "lb-col-on" : ""}">Seguaci</span><span class="r">${isPeriod ? "Profitto" : "Saldo"}</span></div>`;
   $("leaderboard").innerHTML = !rows.length
     ? `<div class="empty">${isPeriod ? "Nessuna schedina refertata in questo periodo." : q ? "Nessun giocatore trovato." : "Nessun giocatore registrato ancora."}</div>`
     : list.length ? head + list.map((r, i) => {
@@ -155,11 +158,12 @@ function renderLeaderboard() {
         <span class="lbr-rank"><b>${i + 1 + off}</b>${lbMoveHTML(r)}</span>
         ${avatarHTML(r.id, r.name, r.c, { cls: "mini", av: r.avatar })}
         <span class="lbr-who"><span class="lbr-name"><span class="nm">${esc(r.name)}</span>${typeBadge(r)}</span>
-          <span class="lbr-sub">${esc(r.nick)}<span class="show-m"> · <span class="${sgn(r.roi)}">${pct(r.roi)}</span> · ${r.won}/${done} vinte</span></span>
+          <span class="lbr-sub">${esc(r.nick)}<span class="show-m"> · <span class="${sgn(r.roi)}">${pct(r.roi)}</span> · ${r.won}/${done} vinte · 👥 ${r.fol}</span></span>
           ${tags ? `<span class="lbr-tags">${tags}</span>` : ""}</span>
         <span class="lbr-stat hide-m r ${sgn(r.roi)}">${pct(r.roi)}</span>
         <span class="lbr-stat hide-m r"><span>${r.won}/${done}</span><span class="lbr-wr" title="${wr}% vinte"><i style="width:${wr}%"></i></span></span>
         <span class="lbr-stat hide-m r"><span>${r.pending || 0}</span>${r.atRisk > 0.004 ? `<small class="lb-risk">${eurN(r.atRisk)}</small>` : ""}</span>
+        <span class="lbr-stat hide-m r ${byFol ? "lb-col-on" : ""}" title="${folTxt(r.fol)}">👥 ${r.fol}</span>
         <span class="lbr-val r">${valHTML(r)}${fl && !isPeriod ? `<span class="lbr-diff ${fl.dir}">${fl.diff > 0 ? "+" : "−"}${eurN(fl.diff)}</span>` : ""}</span>
       </button>`;
     }).join("") : "";
@@ -253,7 +257,7 @@ function liveBetsIndex() {
     for (const l of (s.legs || [])) {
       if (!l.event_id) continue;
       if (!map.has(l.event_id)) map.set(l.event_id, []);
-      map.get(l.event_id).push({ bot_id: s.bot_id, bot_name: s.bot_name, market: l.market, sel: l.selection, odds: l.odds, status: l.status, home: l.home, away: l.away });
+      map.get(l.event_id).push({ bot_id: s.bot_id, bot_name: s.bot_name, slip_id: s.id, market: l.market, sel: l.selection, odds: l.odds, status: l.status, home: l.home, away: l.away });
     }
   }
   return map;
@@ -423,6 +427,28 @@ function toggleFavMatch(id) {
   try { localStorage.setItem("schedine_favs", JSON.stringify([...FAV_MATCHES])); } catch (e) {}
   renderLive();
 }
+const isFavTeam = name => Boolean(FAV_TEAMS[normTeam(name)]);
+const matchHasFavTeam = m => isFavTeam(m.home) || isFavTeam(m.away);
+function toggleFavTeam(name, logo = "") {
+  const k = normTeam(name);
+  if (!k) return;
+  if (FAV_TEAMS[k]) delete FAV_TEAMS[k]; else FAV_TEAMS[k] = { name: String(name), logo: isLogoUrl(logo) ? logo : "" };
+  try { localStorage.setItem("cb_fav_teams", JSON.stringify(FAV_TEAMS)); } catch (e) {}
+  if (activeView === "live") renderLive();
+  if (mmState) renderMatchModal();
+}
+function toggleFavLeague(key, meta = {}) {
+  if (!key) return;
+  if (FAV_LEAGUES[key]) delete FAV_LEAGUES[key];
+  else FAV_LEAGUES[key] = { league: meta.league || "", country: meta.country || "", cc: meta.cc || "" };
+  try { localStorage.setItem("cb_fav_leagues", JSON.stringify(FAV_LEAGUES)); } catch (e) {}
+  renderLive();
+}
+function setLiveSort(v) {
+  liveSort = v === "time" ? "time" : "league";
+  try { localStorage.setItem("cb_live_sort", liveSort); } catch (e) {}
+  renderLive();
+}
 let liveLeague = "", liveOnlyFav = false, liveOnlyBets = false;
 function liveGroupKey(m) { return `${m.cc || m.country}|${m.league_key || m.league}`; }
 function renderLive() {
@@ -458,7 +484,7 @@ function renderLive() {
     if (liveFilter === "in" && m.state !== "in") return false;
     if (liveFilter === "post" && m.state !== "post") return false;
     if (liveFilter === "pre" && m.state !== "pre") return false;
-    if (liveOnlyFav && !FAV_MATCHES.has(m.id)) return false;
+    if (liveOnlyFav && !FAV_MATCHES.has(m.id) && !matchHasFavTeam(m) && !FAV_LEAGUES[liveGroupKey(m)]) return false;
     if (liveOnlyBets && !betsMap.has(m.id)) return false;
     if (q && !`${m.home} ${m.away} ${m.league} ${m.country}`.toLowerCase().includes(q)) return false;
     return true;
@@ -474,6 +500,10 @@ function renderLive() {
     if (betsMap.has(m.id)) g.betN++;
   }
   const groups = [...lgMap.values()].sort((a, b) => {
+    const fa = Boolean(FAV_LEAGUES[a.key]), fb = Boolean(FAV_LEAGUES[b.key]);
+    if (fa !== fb) return fb - fa;
+    const ta = a.items.some(matchHasFavTeam), tb = b.items.some(matchHasFavTeam);
+    if (ta !== tb) return tb - ta;
     const ia = TOP_ORDER.indexOf(a.lid), ib = TOP_ORDER.indexOf(b.lid);
     if ((ia >= 0) !== (ib >= 0)) return (ib >= 0) - (ia >= 0);
     if (ia >= 0 && ib >= 0) return ia - ib;
@@ -482,12 +512,34 @@ function renderLive() {
   });
   if (liveLeague && !lgMap.has(liveLeague)) liveLeague = "";
   const sideItems = groups.slice(0, 40);
-  $("liveSide").innerHTML = `<div class="ls-title">Campionati ${liveDayOffset === 0 ? "di oggi" : "del giorno"}</div>
+  const favLg = Object.entries(FAV_LEAGUES), favTm = Object.entries(FAV_TEAMS);
+  const favLgHTML = `<div class="ls-title">📌 I miei campionati</div>${favLg.length ? favLg.map(([k, f]) => {
+      const g = lgMap.get(k);
+      return `<div class="ls-fav-row"><button type="button" class="ls-item ${liveLeague === k ? "on" : ""} ${g ? "" : "off"}" ${g ? `data-lg-pick="${esc(k)}"` : "disabled"} title="${esc(f.country)}: ${esc(f.league)}${g ? "" : " (nessuna partita in questo giorno)"}">
+        ${flagHTML(f.cc)}<span class="ls-name">${esc(f.league)}</span>${g ? (g.liveN ? `<span class="ls-live">${g.liveN}</span>` : `<span class="ls-n">${g.items.length}</span>`) : `<span class="ls-n">0</span>`}</button>
+        <button type="button" class="ls-x" data-unpin="${esc(k)}" aria-label="Togli ${esc(f.league)} dai preferiti">×</button></div>`;
+    }).join("") : `<div class="ls-hint">Tocca 📌 accanto a un campionato per tenerlo in cima.</div>`}
+    <div class="ls-title">⭐ Le mie squadre</div>${favTm.length ? favTm.map(([k, t]) => {
+      const n = LIVE_MATCHES.filter(m => normTeam(m.home) === k || normTeam(m.away) === k).length;
+      return `<div class="ls-fav-row"><button type="button" class="ls-item ${n ? "" : "off"}" data-team-pick="${esc(t.name)}" title="${n ? "Mostra la sua partita" : "Nessuna partita in questo giorno"}">
+        ${teamCrest(t.logo, "", t.name)}<span class="ls-name">${esc(t.name)}</span><span class="ls-n">${n}</span></button>
+        <button type="button" class="ls-x" data-unteam="${esc(t.name)}" aria-label="Togli ${esc(t.name)} dai preferiti">×</button></div>`;
+    }).join("") : `<div class="ls-hint">Apri una partita e tocca ☆ accanto a una squadra.</div>`}`;
+  $("liveSide").innerHTML = `${favLgHTML}<div class="ls-title">Campionati ${liveDayOffset === 0 ? "di oggi" : "del giorno"}</div>
     <button type="button" class="ls-item ${liveLeague ? "" : "on"}" data-lg-pick=""><span class="flag globe">⚽</span><span class="ls-name">Tutti</span><span class="ls-n">${base.length}</span></button>
     ${sideItems.map(g => `<button type="button" class="ls-item ${liveLeague === g.key ? "on" : ""}" data-lg-pick="${esc(g.key)}" title="${esc(g.country)}: ${esc(g.league)}">
       ${flagHTML(g.cc)}<span class="ls-name">${esc(g.league)}</span>${g.liveN ? `<span class="ls-live">${g.liveN}</span>` : `<span class="ls-n">${g.items.length}</span>`}</button>`).join("")}`;
   $("liveLeaguesM").innerHTML = groups.length > 1 ? [`<button type="button" class="seg ${liveLeague ? "" : "on"}" data-lg-pick="">Tutti</button>`,
-    ...groups.filter(g => g.top || g.liveN || g.betN).slice(0, 14).map(g => `<button type="button" class="seg ${liveLeague === g.key ? "on" : ""}" data-lg-pick="${esc(g.key)}">${flagHTML(g.cc)}${esc(g.league)}${g.liveN ? ` <span class="ls-live">${g.liveN}</span>` : ""}</button>`)].join("") : "";
+    ...groups.filter(g => FAV_LEAGUES[g.key] || g.top || g.liveN || g.betN).slice(0, 16).map(g => `<button type="button" class="seg ${liveLeague === g.key ? "on" : ""}" data-lg-pick="${esc(g.key)}">${FAV_LEAGUES[g.key] ? "📌 " : ""}${flagHTML(g.cc)}${esc(g.league)}${g.liveN ? ` <span class="ls-live">${g.liveN}</span>` : ""}</button>`)].join("") : "";
+  $("liveSort").innerHTML = [["league", "Per campionato"], ["time", "Per orario"]]
+    .map(([v, l]) => `<button type="button" class="${liveSort === v ? "on" : ""}" data-ls="${v}" aria-pressed="${liveSort === v}">${l}</button>`).join("");
+  $("liveSort").querySelectorAll("[data-ls]").forEach(b => b.onclick = () => setLiveSort(b.dataset.ls));
+  $("liveSide").querySelectorAll("[data-unpin]").forEach(b => b.onclick = () => { if (liveLeague === b.dataset.unpin) liveLeague = ""; toggleFavLeague(b.dataset.unpin); });
+  $("liveSide").querySelectorAll("[data-unteam]").forEach(b => b.onclick = () => toggleFavTeam(b.dataset.unteam));
+  $("liveSide").querySelectorAll("[data-team-pick]").forEach(b => b.onclick = () => {
+    const k = normTeam(b.dataset.teamPick), m = LIVE_MATCHES.find(x => normTeam(x.home) === k || normTeam(x.away) === k);
+    if (m) openMatchModal(m.id, m.espn_id, m);
+  });
   document.querySelectorAll("#liveSide [data-lg-pick], #liveLeaguesM [data-lg-pick]").forEach(b => b.onclick = () => {
     liveLeague = liveLeague === b.dataset.lgPick ? "" : b.dataset.lgPick;
     renderLive();
@@ -502,6 +554,19 @@ function renderLive() {
     return;
   }
   const now = Date.now();
+  if (liveSort === "time") {
+    const all = shown.flatMap(g => g.items.map(m => ({ m, g })))
+      .sort((x, y) => (parseTS(x.m.kickoff) - parseTS(y.m.kickoff)) || x.g.league.localeCompare(y.g.league, "it") || x.m.home.localeCompare(y.m.home));
+    const blocks = [];
+    for (const it of all) {
+      const t = hm(it.m.kickoff) || "—";
+      if (!blocks.length || blocks[blocks.length - 1].t !== t) blocks.push({ t, rows: [] });
+      blocks[blocks.length - 1].rows.push(it);
+    }
+    $("liveList").innerHTML = `<section class="league-group by-time">${blocks.map(b => `
+      <div class="lt-head">🕒 ${esc(b.t)}<span>${b.rows.length} ${b.rows.length === 1 ? "partita" : "partite"}</span></div>
+      ${b.rows.map(({ m, g }) => liveRowHTML(m, betsMap, now, g)).join("")}`).join("")}</section>`;
+  } else
   $("liveList").innerHTML = shown.map(g => {
     const colps = COLLAPSED_LEAGUES.has(g.key) && !liveLeague;
     const items = g.items.sort((x, y) => (parseTS(x.kickoff) - parseTS(y.kickoff)) || x.home.localeCompare(y.home));
@@ -511,6 +576,7 @@ function renderLive() {
         <span class="lg-title"><span class="lg-country">${esc(g.country)}:</span> ${esc(g.league)}</span>
         ${g.liveN ? `<span class="lg-live-pill">${g.liveN} live</span>` : ""}
         <span class="spacer"></span>
+        <button type="button" class="lg-pin ${FAV_LEAGUES[g.key] ? "on" : ""}" data-pin="${esc(g.key)}" aria-pressed="${Boolean(FAV_LEAGUES[g.key])}" title="${FAV_LEAGUES[g.key] ? "Togli dai campionati preferiti" : "Metti tra i campionati preferiti (sempre in cima)"}">📌</button>
         <button type="button" class="lg-table" data-table="${esc(items[0].id)}" data-espn="${esc(items[0].espn_id)}">Classifica</button>
         <span class="lg-chev ${colps ? "" : "open"}" aria-hidden="true"></span>
       </div>
@@ -521,6 +587,8 @@ function renderLive() {
   $("liveList").querySelectorAll(".lg-head").forEach(hd => {
     const toggle = () => { const k = hd.dataset.lg; COLLAPSED_LEAGUES.has(k) ? COLLAPSED_LEAGUES.delete(k) : COLLAPSED_LEAGUES.add(k); renderLive(); };
     hd.onclick = e => {
+      const pin = e.target.closest("[data-pin]");
+      if (pin) { e.stopPropagation(); const g = lgMap.get(pin.dataset.pin); toggleFavLeague(pin.dataset.pin, g || {}); return; }
       const tb = e.target.closest("[data-table]");
       if (tb) { e.stopPropagation(); openMatchModal(tb.dataset.table, tb.dataset.espn, LIVE_BY_ID[tb.dataset.table] || LIVE_MATCHES.find(m => m.id === tb.dataset.table), "table"); return; }
       toggle();
@@ -534,9 +602,9 @@ function renderLive() {
     openMatchModal(row.dataset.mid, row.dataset.espn, m);
   });
 }
-function liveRowHTML(m, betsMap, now) {
+function liveRowHTML(m, betsMap, now, grp = null) {
   const flash = (GOAL_FLASH.get(m.id) || 0) > now;
-  const fav = FAV_MATCHES.has(m.id);
+  const fav = FAV_MATCHES.has(m.id), favTeam = matchHasFavTeam(m);
   const isIn = m.state === "in", isPost = m.state === "post";
   const hw = (isIn || isPost) && m.h > m.a, aw = (isIn || isPost) && m.a > m.h;
   const timeCls = m.phase === "ht" ? "ht" : isIn ? "in" : isPost ? "fin" : "";
@@ -552,12 +620,13 @@ function liveRowHTML(m, betsMap, now) {
   }).join("");
   const hasDos = Boolean(DOSSIERS[m.id]);
   const sc = v => v == null || m.state === "pre" ? "" : esc(v);
-  return `<div class="m-row ${isIn ? "is-live" : ""} ${flash ? "goal-flash" : ""}" data-mid="${esc(m.id)}" data-espn="${esc(m.espn_id)}">
+  return `<div class="m-row ${isIn ? "is-live" : ""} ${flash ? "goal-flash" : ""} ${favTeam ? "fav-team" : ""}" data-mid="${esc(m.id)}" data-espn="${esc(m.espn_id)}">
     <button type="button" class="star-btn ${fav ? "on" : ""}" data-fav="${esc(m.id)}" aria-label="${fav ? "Togli dai preferiti" : "Aggiungi ai preferiti"}" aria-pressed="${fav}">${fav ? "★" : "☆"}</button>
     <div class="m-time ${timeCls}">${timeTxt}</div>
     <div class="m-teams">
-      <div class="m-team ${hw ? "win" : ""}">${teamCrest(resolveLogo(m.homeLogo, m.id, "home", m.home), "", m.home)}<span class="tn">${esc(m.home)}</span>${m.redH ? `<span class="red-card" title="Espulsione"></span>` : ""}</div>
-      <div class="m-team ${aw ? "win" : ""}">${teamCrest(resolveLogo(m.awayLogo, m.id, "away", m.away), "", m.away)}<span class="tn">${esc(m.away)}</span>${m.redA ? `<span class="red-card" title="Espulsione"></span>` : ""}</div>
+      ${grp ? `<div class="m-lg">${flagHTML(grp.cc)}<span>${esc(grp.league)}</span>${FAV_LEAGUES[grp.key] ? " 📌" : ""}</div>` : ""}
+      <div class="m-team ${hw ? "win" : ""}">${teamCrest(resolveLogo(m.homeLogo, m.id, "home", m.home), "", m.home)}<span class="tn">${esc(m.home)}</span>${isFavTeam(m.home) ? `<span class="tm-fav" title="Squadra preferita">★</span>` : ""}${m.redH ? `<span class="red-card" title="Espulsione"></span>` : ""}</div>
+      <div class="m-team ${aw ? "win" : ""}">${teamCrest(resolveLogo(m.awayLogo, m.id, "away", m.away), "", m.away)}<span class="tn">${esc(m.away)}</span>${isFavTeam(m.away) ? `<span class="tm-fav" title="Squadra preferita">★</span>` : ""}${m.redA ? `<span class="red-card" title="Espulsione"></span>` : ""}</div>
     </div>
     <div class="m-score ${isIn ? "in" : ""}"><span class="${hw ? "w" : ""}">${sc(m.h)}</span><span class="${aw ? "w" : ""}">${sc(m.a)}</span></div>
     <div class="m-side">${faces ? `<span class="lv-faces">${faces}</span>` : ""}${hasDos ? `<span class="lv-doc" title="Analisi e notizie disponibili">${IC_DOC}</span>` : ""}</div>

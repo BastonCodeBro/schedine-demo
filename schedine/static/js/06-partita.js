@@ -91,14 +91,14 @@ function followedPlays(eventId) {
     if (!FOLLOW.has(s.bot_id)) continue;
     for (const l of (s.legs || [])) {
       if (l.event_id !== eventId) continue;
-      out.push({ kind: "bot", id: s.bot_id, name: s.bot_name || s.bot_id, c: col(s.bot_id), av: "",
+      out.push({ kind: "bot", id: s.bot_id, name: s.bot_name || s.bot_id, c: col(s.bot_id), av: "", slipKey: `${s.bot_id}:${s.id}`,
                  market: l.market, selection: l.selection, odds: l.odds, legStatus: l.status,
                  slipStatus: s.status, stake: Number(s.stake || 0), nLegs: (s.legs || []).length, totOdds: s.total_odds, sys: s.system?.short || "" });
     }
   }
   for (const l of (mmState?.followUsers || [])) {
     const sl = l.slip || {}, u = (USERS || []).find(x => x.id === sl.user_id) || {};
-    out.push({ kind: "user", id: sl.user_id, name: u.username || "Giocatore", c: safeColor(u.color), av: u.avatar || USER_AV.get(sl.user_id) || "",
+    out.push({ kind: "user", id: sl.user_id, name: u.username || "Giocatore", c: safeColor(u.color), av: u.avatar || USER_AV.get(sl.user_id) || "", slipKey: sl.id ? `${sl.user_id}:${sl.id}` : "",
                market: l.market, selection: l.selection, odds: l.odds, legStatus: l.status,
                slipStatus: sl.status, stake: Number(sl.stake || 0), nLegs: Number(sl.user_legs?.[0]?.count || 1), totOdds: sl.total_odds,
                sys: sl.system_json ? "Sistema" : "" });
@@ -132,11 +132,11 @@ function followedPlaysBox(eventId, home, away, lv) {
     return `${kind} · puntata ${eur(p.stake)}${p.nLegs > 1 && p.totOdds ? ` a quota ${odd(p.totOdds)}` : ""}${st}`;
   };
   return `<div class="dos-box fp-box"><h4><span>Cosa hanno giocato chi segui</span><span class="rpill">${plays.length}</span></h4>
-    ${plays.map(p => `<div class="mm-bet fp-row">
+    ${plays.map(p => `<div class="mm-bet fp-row ${p.slipKey ? "has-slip" : ""}" ${p.slipKey ? `data-mm-slip="${esc(p.slipKey)}" role="button" tabindex="0" title="Vedi la schedina con questa partita"` : ""}>
       ${avatarHTML(p.id, p.name, p.c, { tag: "button", cls: "mini", av: p.av, attrs: `type="button" data-fp-kind="${p.kind}" data-fp-id="${esc(p.id)}" aria-label="Profilo di ${esc(p.name)}"` })}
       <div class="fp-txt"><div><button type="button" class="name-link" data-fp-kind="${p.kind}" data-fp-id="${esc(p.id)}">${esc(p.name)}</button>
         <span class="badge-type ${p.kind}">${p.kind === "bot" ? "Agente IA" : "Persona"}</span> ha giocato <b>${esc(p.market ? pickText({ market: p.market, selection: p.selection, home, away }) : p.selection)}</b> a quota <b>${odd(p.odds)}</b></div>
-        <div class="help" style="margin:0">${slipTxt(p)}</div></div>
+        <div class="help" style="margin:0">${slipTxt(p)}${p.slipKey ? ` · <span class="fp-open">Vedi schedina ›</span>` : ""}</div></div>
       ${pill(p)}
     </div>`).join("")}
   </div>`;
@@ -176,12 +176,12 @@ function renderMatchModal() {
   $("mmHead").innerHTML = `
     <div class="mm-meta">${lv.cc ? flagHTML(lv.cc) : ""}<span>${esc(dos.country || lv.country || "")}${league ? " · " + esc(league) : ""}</span>${isIn || isPost ? `<span>· ${esc(when(kickoff))}</span>` : ""}${wBadge}</div>
     <div class="mm-scoreboard">
-      <div class="mm-team"><span class="mm-team-in">${teamCrest(homeLogo, "lg", home)}<span>${esc(home)}</span></span></div>
+      <div class="mm-team"><span class="mm-team-in">${teamCrest(homeLogo, "lg", home)}<span>${esc(home)}</span></span>${home ? `<button type="button" class="tm-star ${isFavTeam(home) ? "on" : ""}" data-fav-team="home" aria-pressed="${isFavTeam(home)}">${isFavTeam(home) ? "★ Preferita" : "☆ Segui squadra"}</button>` : ""}</div>
       <div class="mm-mid">
         <div class="big ${isIn ? "in" : ""}">${hScore != null && aScore != null && (isIn || isPost) ? `${esc(hScore)} – ${esc(aScore)}` : "–"}</div>
         <div class="sub ${isIn ? "in" : ""}">${esc(minTxt)}</div>
       </div>
-      <div class="mm-team r"><span class="mm-team-in">${teamCrest(awayLogo, "lg", away)}<span>${esc(away)}</span></span></div>
+      <div class="mm-team r"><span class="mm-team-in">${teamCrest(awayLogo, "lg", away)}<span>${esc(away)}</span></span>${away ? `<button type="button" class="tm-star ${isFavTeam(away) ? "on" : ""}" data-fav-team="away" aria-pressed="${isFavTeam(away)}">${isFavTeam(away) ? "★ Preferita" : "☆ Segui squadra"}</button>` : ""}</div>
     </div>
     <div class="mm-tabs" id="mmTabs" role="tablist">
       <button type="button" role="tab" data-mt="dossier" aria-selected="${tab === "dossier"}" class="${tab === "dossier" ? "on" : ""}">Analisi</button>
@@ -189,6 +189,9 @@ function renderMatchModal() {
       <button type="button" role="tab" data-mt="table" aria-selected="${tab === "table"}" class="${tab === "table" ? "on" : ""}">Classifica</button>
     </div>`;
   $("mmTabs").querySelectorAll("button").forEach(b => b.onclick = () => { mmState.tab = b.dataset.mt; document.querySelector(".match-modal").scrollTop = 0; renderMatchModal(); });
+  $("mmHead").querySelectorAll("[data-fav-team]").forEach(b => b.onclick = () => {
+    b.dataset.favTeam === "home" ? toggleFavTeam(home, homeLogo) : toggleFavTeam(away, awayLogo);
+  });
 
   const body = $("mmBody");
   if (tab === "dossier") {
@@ -235,9 +238,9 @@ function renderMatchModal() {
     const betsCard = bets.length ? `
       <div class="dos-box">
         <h4><span>Cosa hanno giocato gli agenti</span></h4>
-        ${bets.map(b => `<div class="mm-bet">
+        ${bets.map(b => `<div class="mm-bet ${b.slip_id ? "has-slip" : ""}" ${b.slip_id ? `data-mm-slip="${esc(b.bot_id)}:${esc(b.slip_id)}" role="button" tabindex="0" title="Vedi la schedina con questa partita"` : ""}>
           ${avatarHTML(b.bot_id, b.bot_name, col(b.bot_id), { tag: "button", cls: "mini", attrs: `type="button" data-mm-bot="${esc(b.bot_id)}" aria-label="Profilo di ${esc(b.bot_name)}"` })}
-          <div><button type="button" class="name-link" data-mm-bot="${esc(b.bot_id)}">${esc(b.bot_name)}</button> ha giocato <b>${esc(b.market ? pickText({ ...b, selection: b.selection || b.sel, home, away }) : (b.selection || b.sel))}</b> a quota <b>${odd(b.odds)}</b></div>
+          <div><button type="button" class="name-link" data-mm-bot="${esc(b.bot_id)}">${esc(b.bot_name)}</button> ha giocato <b>${esc(b.market ? pickText({ ...b, selection: b.selection || b.sel, home, away }) : (b.selection || b.sel))}</b> a quota <b>${odd(b.odds)}</b>${b.slip_id ? `<div class="help" style="margin:0"><span class="fp-open">Vedi schedina ›</span></div>` : ""}</div>
         </div>`).join("")}
       </div>` : "";
 
@@ -266,6 +269,14 @@ function renderMatchModal() {
       ${favCard}${simCard}${consCard}${betsCard}${followedPlaysBox(eventId, home, away, lv)}
     ` : `${followedPlaysBox(eventId, home, away, lv)}<div class="card empty">Per questa partita non c'è ancora un'analisi: gli agenti seguono i campionati principali. Prova le schede <b>Diretta</b> o <b>Classifica</b>.</div>`;
     wireFollowedPlays(body);
+    body.querySelectorAll("[data-mm-slip]").forEach(row => {
+      const go = e => {
+        if (e.target.closest("button, a")) return;
+        openPostModal(row.dataset.mmSlip, "", { hl: mmState?.eventId || "" });
+      };
+      row.onclick = go;
+      row.onkeydown = e => { if (e.key === "Enter") go(e); };
+    });
     body.querySelectorAll("[data-mm-bot]").forEach(b => b.onclick = () => { const id = b.dataset.mmBot; if (drawerBot) { closeMatchModal(); openDrawer(id); } else swapOverlay(closeMatchModal, () => openDrawer(id)); });
   } else if (tab === "live") {
     // la Diretta si apre con la cronaca (le giocate di chi segui restano nella scheda Analisi)
