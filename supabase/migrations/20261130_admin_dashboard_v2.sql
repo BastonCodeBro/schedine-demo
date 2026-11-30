@@ -4,7 +4,7 @@
 
 -- Chiave di un post/schedina -> autore ("value:143" -> value, "st:broker:17959" -> broker, "<uuid>:7" -> uuid)
 CREATE OR REPLACE FUNCTION private.post_owner(p_key text) RETURNS text
-LANGUAGE sql IMMUTABLE AS $$
+LANGUAGE sql IMMUTABLE SET search_path = '' AS $$
   SELECT CASE WHEN split_part(p_key, ':', 1) IN ('st', 'upd', 'sha', 'p') THEN split_part(p_key, ':', 2)
               ELSE split_part(p_key, ':', 1) END
 $$;
