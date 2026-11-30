@@ -212,7 +212,9 @@ def _salvage_json(s):
 
 
 def _parse_json_text(text):
-    clean = re.sub(r"```(?:json)?\s*|\s*```", "", text or "").strip()
+    # i modelli che ragionano (Kimi, DeepSeek, GLM su NVIDIA) possono anteporre il ragionamento tra <think>
+    text = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S)
+    clean = re.sub(r"```(?:json)?\s*|\s*```", "", text).strip()
     lo, hi = clean.find("{"), clean.rfind("}") + 1
     if lo < 0 or hi <= lo:
         raise ValueError("JSON non trovato nella risposta")
