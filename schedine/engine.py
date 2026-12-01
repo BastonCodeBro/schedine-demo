@@ -7,7 +7,7 @@ import sqlite3
 import threading
 import time
 import traceback
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from . import systems
 from .db import DB
@@ -163,11 +163,13 @@ class Engine:
             return
         wanted = {r["event_id"] for r in rows}
         now = self.provider.now()
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
         events = []
         for ev in (open_evs if open_evs is not None else self.db.open_events()):
             if ev["id"] not in wanted:
                 continue
-            k = datetime.strptime(ev["kickoff"][:16], "%Y-%m-%dT%H:%M")
+            k = datetime.strptime(ev["kickoff"][:16], "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
             if k >= now - timedelta(minutes=10):
                 events.append(ev)
         if not events:

@@ -133,7 +133,7 @@ class SimProvider:
         return [[[order[a], order[b]] for a, b in rnd] for rnd in _round_robin(n)]
 
     def now(self):
-        return datetime.strptime(self.state["date"], "%Y-%m-%d")
+        return datetime.strptime(self.state["date"], "%Y-%m-%d").replace(tzinfo=timezone.utc)
 
     def clock_label(self):
         s = self.state

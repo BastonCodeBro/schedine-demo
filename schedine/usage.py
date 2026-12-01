@@ -214,9 +214,13 @@ def gemini_cooldowns(refresh=False):
     with _lock:
         if _cool_cache is not None and not refresh:
             return dict(_cool_cache)
+    secret = _cloud_secret()
+    if not secret:
+        return {}
     out = {}
     try:
-        req = urllib.request.Request(f"{SB_URL}/rest/v1/rpc/gemini_cooldowns", data=b"{}", method="POST",
+        body = json.dumps({"p_secret": secret}).encode()
+        req = urllib.request.Request(f"{SB_URL}/rest/v1/rpc/gemini_cooldowns", data=body, method="POST",
                                      headers={"apikey": SB_KEY, "Content-Type": "application/json"})
         with _orig_urlopen(req, timeout=10) as r:
             for m, v in (json.loads(r.read().decode("utf-8")) or {}).items():

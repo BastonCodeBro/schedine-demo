@@ -231,6 +231,21 @@ class TestEngineServerAndExportE2E(unittest.TestCase):
                 srv.server_close()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_update_closing_lines_utc_aware(self):
+        from datetime import datetime, timezone
+        tmp = tempfile.mkdtemp()
+        try:
+            db_path = os.path.join(tmp, "clv.db")
+            eng = Engine({"mode": "sim", "db_path": db_path, "seed": 7, "start_bankroll": 1000})
+            eng.tick()
+            # Simula provider real con now() UTC-aware e verifica nessun TypeError naive vs aware
+            eng.provider.name = "real"
+            eng.provider.now = lambda: datetime.now(timezone.utc)
+            eng._update_closing_lines()
+            eng.db.conn.close()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()
