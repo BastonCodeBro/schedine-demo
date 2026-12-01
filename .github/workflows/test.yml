@@ -48,7 +48,7 @@ jobs:
           done
           python -m schedine.webassets "$RUNNER_TEMP/app.js" && node --check "$RUNNER_TEMP/app.js"
           for f in schedine/static/*.css; do
-            [ -f "$f" ] && npx --yes esbuild@0.24.0 "$f" --loader=css --log-level=error > /dev/null && echo "ok $f"
+            [ -f "$f" ] && npx --yes esbuild@0.24.0 "$f" --log-level=error > /dev/null && echo "ok $f"
           done
 
       - name: Sintassi delle funzioni Supabase
