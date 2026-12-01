@@ -29,17 +29,20 @@ const parseTS = k => {
   return new Date(/(Z|[+-]\d{2}:?\d{2})$/.test(k) ? k : k + "Z").getTime();
 };
 /* App Android: il "trascina giu' per aggiornare" ricarica la pagina quando la pagina sotto e' in cima.
-   Con una finestra aperta (profilo, partita, notifiche...) si scorre dentro la finestra: va bloccato. */
+   Con una finestra aperta (profilo, partita, notifiche...) si scorre dentro la finestra: va bloccato.
+   Lo stesso nella Chat IA: la pagina resta sempre in cima e si scorre dentro la conversazione,
+   quindi trascinare giu' per rileggere i messaggi di prima ricaricava la pagina invece di scorrere. */
 (function guardPullToRefresh() {
   let nudged = false;
   const apply = () => {
-    const locked = document.body && document.body.classList.contains("lock");
+    const b = document.body;
+    const locked = !!b && (b.classList.contains("lock") || b.dataset.view === "chat");
     try { if (window.CombiBetNative && window.CombiBetNative.setPullRefresh) window.CombiBetNative.setPullRefresh(!locked); } catch (e) {}
     // app gia' installate (senza il nuovo comando): la pagina sotto non deve risultare "in cima"
     if (locked && (window.scrollY || 0) < 2) { window.scrollTo(0, 2); nudged = true; }
     else if (!locked && nudged) { if ((window.scrollY || 0) <= 2) window.scrollTo(0, 0); nudged = false; }
   };
-  const start = () => { apply(); new MutationObserver(apply).observe(document.body, { attributes: true, attributeFilter: ["class"] }); };
+  const start = () => { apply(); new MutationObserver(apply).observe(document.body, { attributes: true, attributeFilter: ["class", "data-view"] }); };
   if (document.body) start(); else document.addEventListener("DOMContentLoaded", start);
 })();
 const ts0 = k => { const v = parseTS(k); return isFinite(v) ? v : 0; };
