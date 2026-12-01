@@ -501,3 +501,113 @@ def decision_calibration(db):
     _dec_cache[ck] = out
     return out
 
+
+
+# --- Torneo dei modelli (Vera, l'Ottimizzatrice) ------------------------------------------------------
+# Sulle partite gia' refertate si mettono in gara i modi di stimare le probabilita': il mercato senza
+# margine, Dixon-Coles, Gemini Decision 1 calibrato e le loro miscele. Vince chi ha sbagliato meno
+# (log loss medio su 1X2, Over/Under 2.5 e Goal/No Goal). La calibrazione del Decision Model si stima a
+# rotazione su 4/5 delle partite e si prova sul quinto restante, cosi' nessun modello si giudica sui dati
+# con cui e' stato tarato.
+
+TOURNEY_MARKETS = {"1X2": ("1", "X", "2"), "OU2.5": ("Over", "Under"), "GGNG": ("GG", "NG")}
+TOURNEY_MIN = 40   # partite refertate necessarie prima di fidarsi di un modello diverso dal mercato
+
+
+def _tourney_models():
+    """(nome, peso mercato, peso Decision Model, peso Dixon-Coles)."""
+    out = [("Mercato senza margine", 1.0, 0.0, 0.0),
+           ("Gemini Decision 1 calibrato", 0.0, 1.0, 0.0),
+           ("Dixon-Coles", 0.0, 0.0, 1.0)]
+    for wd in (0.15, 0.25, 0.35, 0.5):
+        out.append((f"Mercato + Decision {round(wd * 100)}%", 1.0 - wd, wd, 0.0))
+    for wx in (0.1, 0.2, 0.3):
+        out.append((f"Mercato + Dixon-Coles {round(wx * 100)}%", 1.0 - wx, 0.0, wx))
+    out.append(("Mercato + Decision 25% + Dixon-Coles 15%", 0.6, 0.25, 0.15))
+    out.append(("Mercato + Decision 20% + Dixon-Coles 10%", 0.7, 0.2, 0.1))
+    return out
+
+
+def mix_probs(weights, p_mkt, p_dec, p_dix):
+    """Miscela delle probabilita' di un esito; le fonti mancanti si escludono e i pesi si rinormalizzano."""
+    wm, wd, wx = weights
+    tot = acc = 0.0
+    for w, p in ((wm, p_mkt), (wd, p_dec), (wx, p_dix)):
+        if w > 0 and p is not None:
+            tot += w
+            acc += w * float(p)
+    return acc / tot if tot > 0 else None
+
+
+_tourney_cache = {}
+
+
+def model_tournament(db):
+    """Classifica dei modelli sulle partite refertate; il primo e' quello che Vera usa per le sue schedine."""
+    empty = {"samples": 0, "best": "Mercato senza margine", "weights": (1.0, 0.0, 0.0), "ranking": [],
+             "note": "Pochi risultati per una gara tra modelli: si usa il mercato senza margine."}
+    has = db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='decisions'")
+    if not has:
+        return empty
+    sig = db.one("SELECT COUNT(score_json) AS s, MAX(at) AS m FROM decisions")
+    ck = (id(db), sig["s"], sig["m"])
+    if ck in _tourney_cache:
+        return _tourney_cache[ck]
+    samples = []
+    for r in db.q("SELECT data, score_json FROM decisions WHERE score_json IS NOT NULL ORDER BY at"):
+        try:
+            d = json.loads(r["data"] or "{}")
+            sc = json.loads(r["score_json"] or "null")
+        except Exception:
+            continue
+        if sc and sc.get("h") is not None and sc.get("a") is not None and (d.get("market_snap") or {}).get("1X2"):
+            samples.append((d, _dec_outcomes(sc)))
+    if len(samples) < TOURNEY_MIN:
+        out = dict(empty, samples=len(samples))
+        _tourney_cache.clear()
+        _tourney_cache[ck] = out
+        return out
+
+    # Decision Model calibrato fuori campione (5 gruppi a rotazione)
+    from .decision_agent import calibrate_probs
+    k = 5
+    dec_oos = [None] * len(samples)
+    for f in range(k):
+        train = [(d.get("probs") or {}, o) for i, (d, o) in enumerate(samples) if i % k != f]
+        params = _fit_decision(train)
+        for i in range(f, len(samples), k):
+            dec_oos[i] = calibrate_probs(samples[i][0].get("probs") or {}, params) or {}
+
+    models = _tourney_models()
+    loss = [0.0] * len(models)
+    count = 0
+    for (d, o), p_dec_all in zip(samples, dec_oos):
+        mk_all, dx_all = d.get("market_snap") or {}, d.get("model_snap") or {}
+        for mkt, sels in TOURNEY_MARKETS.items():
+            mk = mk_all.get(mkt) or {}
+            if not all(s in mk for s in sels):
+                continue
+            if mkt == "1X2":
+                hit = o["1X2"]
+            else:
+                hit = sels[0] if o[mkt] else sels[1]
+            dec, dix = (p_dec_all or {}).get(mkt) or {}, dx_all.get(mkt) or {}
+            count += 1
+            for j, (_, wm, wd, wx) in enumerate(models):
+                ps = {s: mix_probs((wm, wd, wx), mk.get(s), dec.get(s), dix.get(s)) for s in sels}
+                tot = sum(v for v in ps.values() if v) or 1.0
+                p = (ps.get(hit) or 0.0) / tot
+                loss[j] += -math.log(max(0.01, min(0.99, p)))
+    if not count:
+        return empty
+    ranking = sorted(({"name": m[0], "weights": m[1:], "logloss": round(loss[j] / count, 4)}
+                      for j, m in enumerate(models)), key=lambda x: x["logloss"])
+    best = ranking[0]
+    mkt_ll = next(x["logloss"] for x in ranking if x["weights"] == (1.0, 0.0, 0.0))
+    out = {"samples": len(samples), "best": best["name"], "weights": tuple(best["weights"]),
+           "logloss_best": best["logloss"], "logloss_market": mkt_ll, "ranking": ranking[:6],
+           "note": (f"Torneo su {len(samples)} partite refertate: vince '{best['name']}' "
+                    f"(log loss {best['logloss']:.4f} contro {mkt_ll:.4f} del mercato).")}
+    _tourney_cache.clear()
+    _tourney_cache[ck] = out
+    return out

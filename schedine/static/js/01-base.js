@@ -8,7 +8,8 @@ const COLORS = { value: "#047857", favoriti: "#6D28D9", goal: "#C2410C", ia: "#1
   loco: "#DC2626", nonna: "#B45309", conte: "#A21CAF", contrario: "#4D7C0F",
   ultra: "#B91C1C", influ: "#DB2777", prof: "#3730A3", broker: "#065F46", giramondo: "#0D9488", bomber: "#EA580C",
   zen: "#0F766E", bar: "#92400E", ansioso: "#7C3AED", primino: "#0284C7",
-  ingegnere: "#475569", cronista: "#C026D3", ritardatario: "#CA8A04", giudice: "#9F1239", eretica: "#4F46E5" };
+  ingegnere: "#475569", cronista: "#C026D3", ritardatario: "#CA8A04", giudice: "#9F1239", eretica: "#4F46E5",
+  cecchino: "#334155", ottimizza: "#0891B2" };
 const AV_COLORS = ["#4338CA", "#047857", "#C2410C", "#1D4ED8", "#BE185D", "#0E7490"];
 const safeColor = c => /^#[0-9a-fA-F]{6}$/.test(String(c || "")) ? String(c) : "#6366f1";
 const safeStatus = st => (st === "won" || st === "lost" || st === "pending" || st === "void") ? st : "pending";
@@ -100,6 +101,8 @@ const AGENT_BIO = {
   ritardatario: "Arriva sempre all'ultimo: gioca solo le partite che iniziano a breve, con le informazioni più fresche.",
   giudice: "Gioca solo all'unanimità: tre analisi diverse dell'IA devono essere d'accordo. Quote basse, poche sorprese.",
   eretica: "Va contro i bookmaker quando l'IA la pensa in modo molto diverso da loro. Quote alte, puntate piccole.",
+  cecchino: "Solo singole: una partita, una giocata, dove la quota migliore paga più del prezzo giusto.",
+  ottimizza: "Usa il modello che ha sbagliato meno sulle partite già giocate e sceglie la schedina che fa crescere di più il saldo.",
 };
 const AGENT_WHY = {
   value: "Ha trovato una quota più alta del normale: se entra, paga più di quanto dovrebbe.",
@@ -127,6 +130,8 @@ const AGENT_WHY = {
   ritardatario: "L'ha giocata all'ultimo, con le notizie più fresche.",
   giudice: "Tre analisi su tre sono d'accordo: sentenza all'unanimità.",
   eretica: "L'IA la vede in modo molto diverso dai bookmaker: lei sta con l'IA.",
+  cecchino: "Un colpo solo: la quota migliore paga più del prezzo giusto.",
+  ottimizza: "Il modello migliore del momento dice che questa è la schedina più conveniente.",
 };
 /* Giocata con la notazione del mercato, come sulla schedina del bookmaker: "1", "X2", "Over 2.5", "GG", "Multigol 2-4" */
 function pickText(l) {
@@ -299,6 +304,8 @@ for (const [id, lines] of Object.entries({
   cronista: [x => `Mi dicono dal campo che ${x.m} è cambiata: "${x.p}".${x.more} Linea allo studio!`, x => `Notizia di oggi su ${x.m}, e io gioco "${x.p}".${x.more}`],
   ritardatario: [x => `Arrivo all'ultimo, come sempre, ma con tutto in tasca: ${x.m}, "${x.p}".${x.more}`, x => `Ultimo minuto, ultima giocata: ${x.m}, "${x.p}". Daje!${x.more}`],
   giudice: [x => `La corte si è riunita su ${x.m}: sentenza all'unanimità, "${x.p}".${x.more}`, x => `Prove concordanti su ${x.m}: "${x.p}".${x.more} L'udienza è tolta.`],
+  cecchino: [x => `Un colpo, un bersaglio. ${x.m}: "${x.p}".`, x => `Niente multiple, niente fronzoli: ${x.m}, "${x.p}". Mirino fermo.`],
+  ottimizza: [x => `Il modello migliore della settimana ha parlato: ${x.m}, "${x.p}".${x.more}`, x => `Conti fatti, rischio ottimizzato: ${x.m}, "${x.p}".${x.more}`],
   eretica: [x => `I bookmaker sono tutti d'accordo? Io no. ${x.m}: "${x.p}".${x.more} Eppur si muove.`, x => `Il consenso non è una prova: ${x.m}, "${x.p}".${x.more}`],
 })) FALLBACK_POSTS[id] = lines;
 function fallbackPost(s) {
@@ -322,7 +329,8 @@ const AGENT_FACE = { value: "marco", favoriti: "giulia", goal: "luca", ia: "sofi
   loco: "elloco", nonna: "nonnapina", conte: "ilconte", contrario: "ottavio",
   ultra: "gennaro", influ: "chiara", prof: "ettore", broker: "tommaso", giramondo: "elena", bomber: "rocco",
   zen: "aurora", bar: "franco", ansioso: "sandro", primino: "matteo",
-  ingegnere: "ugo", cronista: "lorenza", ritardatario: "nicola", giudice: "gianna", eretica: "irene" };
+  ingegnere: "ugo", cronista: "lorenza", ritardatario: "nicola", giudice: "gianna", eretica: "irene",
+  cecchino: "bruno", ottimizza: "vera" };
 const PRESET_AVATARS = Array.from({ length: 12 }, (_, i) => "u" + String(i + 1).padStart(2, "0"));
 const AV_PREFIX = `${SB_URL}/storage/v1/object/public/avatars/`;
 const USER_AV = new Map();
@@ -444,10 +452,16 @@ function fallbackCrestSVG(name, cls = "") {
   return `<svg class="crest crest-svg ${cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1.8L4 4.8v6.1c0 5.1 3.4 9.5 8 11.1 4.6-1.6 8-6 8-11.1V4.8l-8-3z" fill="${bg}" stroke="rgba(255,255,255,.45)" stroke-width="1.2"/><text x="12" y="14.2" text-anchor="middle" fill="#fff" font-size="${mono.length > 1 ? "8.2" : "10"}" font-weight="800" font-family="system-ui,sans-serif">${esc(mono)}</text></svg>`;
 }
 
+/* Gli stemmi ESPN sono PNG da 500x500 (50-120 KB l'uno) mostrati a 15-36 px: sul telefono, con decine di
+   stemmi nel feed, restavano vuoti a lungo. Il ridimensionatore di ESPN li da' a 80x80 (circa 5 KB). */
+const smallCrestUrl = u => {
+  const m = /^https:\/\/a\.espncdn\.com(\/i\/teamlogos\/[^?#\s]+\.png)$/i.exec(u);
+  return m ? `https://a.espncdn.com/combiner/i?img=${m[1]}&w=80&h=80` : u;
+};
 const teamCrest = (url, cls = "", name = "") => {
   const u = String(url || "");
   return isLogoUrl(u)
-    ? `<img class="crest ${cls}" src="${esc(u)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-crest-name="${esc(name || "")}" data-crest-cls="${esc(cls || "")}">`
+    ? `<img class="crest ${cls}" src="${esc(smallCrestUrl(u))}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-crest-orig="${esc(u)}" data-crest-name="${esc(name || "")}" data-crest-cls="${esc(cls || "")}">`
     : fallbackCrestSVG(name, cls);
 };
 
@@ -460,7 +474,10 @@ const legCrest = (obj, side, cls = "") => {
 document.addEventListener("error", e => {
   const img = e.target;
   if (!img || img.tagName !== "IMG" || !img.classList?.contains("crest")) return;
-  if (img.src) BROKEN_CRESTS.add(img.src);
+  const orig = img.dataset.crestOrig || "";
+  // versione piccola non disponibile: si prova una volta l'originale, poi il monogramma colorato
+  if (orig && img.src !== orig && !img.dataset.crestRetry) { img.dataset.crestRetry = "1"; img.src = orig; return; }
+  BROKEN_CRESTS.add(orig || img.src);
   const tmp = document.createElement("span");
   tmp.innerHTML = fallbackCrestSVG(img.dataset.crestName || "", img.dataset.crestCls || "");
   if (tmp.firstElementChild) img.replaceWith(tmp.firstElementChild);

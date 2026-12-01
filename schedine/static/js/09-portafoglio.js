@@ -354,6 +354,18 @@ function renderDrawer(d) {
         ${dc.bins.map(x => `<tr><td>${esc(x.label)}</td><td class="r">${x.pred_avg}%</td><td class="r"><b>${x.obs_rate}%</b></td><td class="r">${x.n}</td></tr>`).join("")}
       </table>` : ""}` : ""}
     </div>` : "";
+  const tr = d.tournament;
+  const tourCard = tr ? `<div class="card learn" style="padding:16px">
+      <div class="learn-head"><h3 style="margin:0; font-size:15px">Il modello che usa adesso</h3>
+        <span class="rpill ${tr.samples && tr.logloss_best < tr.logloss_market ? "pos" : ""}">${tr.samples || 0} partite giocate</span></div>
+      <div style="font-size:13px; color:var(--ink2)">${tr.samples >= 40
+        ? `Ha messo in gara i modelli sulle partite già giocate: vince <b>${esc(tr.best)}</b>, quello che ha sbagliato meno.`
+        : "Servono almeno 40 partite già giocate per mettere in gara i modelli: per ora usa le probabilità del mercato senza margine."}</div>
+      ${(tr.ranking || []).length ? `<table class="tbl">
+        <tr><th>Modello</th><th class="r">Errore medio (più basso = meglio)</th></tr>
+        ${tr.ranking.map((x, i) => `<tr><td>${i === 0 ? "🏆 " : ""}${esc(x.name)}</td><td class="r">${i === 0 ? `<b>${x.logloss.toFixed(4)}</b>` : x.logloss.toFixed(4)}</td></tr>`).join("")}
+      </table>` : ""}
+    </div>` : "";
   const canUserReload = !isBot && ME && b.id === ME.id && b.equity < 50 && (!b.last_reload_at || (Date.now() - Date.parse(b.last_reload_at)) > 7 * 86400_000);
   if (!["posts", "slips", "activity", "stats"].includes(drawerTab)) drawerTab = "posts";
   const acts = profileActivity(d, isBot);
@@ -368,7 +380,7 @@ function renderDrawer(d) {
   let body;
   if (drawerTab === "stats") {
     body = `<div class="dkpis">${kp.map(([k, v]) => `<div class="kpi"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("")}</div>
-    ${decCard}${learnCard}
+    ${decCard}${tourCard}${learnCard}
     <div class="card" style="padding:16px 16px 10px"><h3 style="margin:0 0 6px; font-size:15px">Saldo nel tempo</h3>
       <div class="chart-box" id="dChartBox"><svg id="dChart" viewBox="0 0 1000 240" preserveAspectRatio="none" style="width:100%;height:200px;display:block"></svg><div class="chart-tip" id="dChartTip" hidden></div></div></div>
     <div class="card" style="padding:16px"><h3 style="margin:0 0 10px; font-size:15px">Giorno per giorno</h3><div class="bars">${bars}</div></div>

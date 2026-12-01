@@ -1,5 +1,5 @@
 """Un giro completo nel cloud (GitHub Actions, ogni 15 minuti con la sveglia Cloudflare):
-scarica partite e quote reali, i 25 agenti giocano, referta i risultati,
+scarica partite e quote reali, i 27 agenti giocano, referta i risultati,
 esporta i dati per la dashboard pubblicata su GitHub Pages.
 
     python cloud_run.py --db state/schedine.db --site site

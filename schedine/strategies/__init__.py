@@ -1,7 +1,8 @@
-"""I 25 portafogli: venticinque personaggi, venticinque strategie, ognuna con il suo saldo virtuale
-(6 seri, 4 stravaganti, 10 personaggi presi dalla vita vera e 5 che leggono il Decision Model ognuno a modo suo).
-Tutti giocano esclusivamente multiple e sistemi (correzione d'errore, fisse, integrali)
-su un orizzonte di 72 ore, condividendo il Dossier Partita completo e `dossier_guardrail`.
+"""I 27 portafogli: ventisette personaggi, ventisette strategie, ognuna con il suo saldo virtuale
+(6 seri, 4 stravaganti, 10 personaggi presi dalla vita vera, 5 che leggono il Decision Model ognuno a modo suo,
+Bruno che gioca solo singole e Vera che compone la schedina ottimale col modello che sbaglia meno).
+Quasi tutti giocano multiple e sistemi (correzione d'errore, fisse, integrali); Bruno e Vera anche singole.
+Orizzonte di 72 ore, Dossier Partita completo e `dossier_guardrail` condivisi.
 
 Per ogni esito il programma conosce:
   odds   = la quota migliore disponibile e chi la offre (book)
@@ -17,12 +18,14 @@ Il codice e' diviso per famiglie di portafogli:
   stravaganti.py       El Loco, Nonna Pina, Il Conte, Bastian Contrario
   personaggi.py        dieci personaggi presi dalla vita vera
   squadra_decision.py  cinque modi diversi di leggere il Decision Model
+  ottimali.py          Bruno (solo singole) e Vera (schedina ottimale, torneo dei modelli)
 """
 import random
 
 from . import stravaganti
 from .base import Bot, Candidate, build_candidates
 from .decision import Davide
+from .ottimali import Bruno, Vera
 from .personaggi import Aurora, Chiara, Elena, Ettore, Franco, Gennaro, Matteo, Rocco, Sandro, Tommaso
 from .seri import Andrea, Giulia, Luca, Marco, Sofia
 from .squadra_decision import Gianna, Irene, Lorenza, Nicola, Ugo
@@ -32,7 +35,7 @@ __all__ = ["ALL_BOTS", "Bot", "Candidate", "build_candidates", "make_rng"]
 
 ALL_BOTS = [Marco(), Giulia(), Luca(), Sofia(), Andrea(), Davide(), ElLoco(), NonnaPina(), IlConte(), BastianContrario(),
             Gennaro(), Chiara(), Ettore(), Tommaso(), Elena(), Rocco(), Aurora(), Franco(), Sandro(), Matteo(),
-            Ugo(), Lorenza(), Nicola(), Gianna(), Irene()]
+            Ugo(), Lorenza(), Nicola(), Gianna(), Irene(), Bruno(), Vera()]
 
 
 def make_rng(seed):

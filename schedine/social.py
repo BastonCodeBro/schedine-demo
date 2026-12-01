@@ -48,13 +48,14 @@ MAX_USER_REPLIES = 12  # risposte alle persone: hanno la precedenza e un tetto t
 MAX_STATUS = 2         # post spontanei (classifica, seguaci, domande, sfide...) per giro
 MAX_HUMAN_FOLLOWS = 5  # nuove persone seguite di iniziativa dagli agenti, per giro
 # chi tiene d'occhio i migliori in classifica per "studiarli" (e chi segue volentieri le persone in generale)
-WATCHERS = ("value", "broker", "primino", "caos", "prof", "influ", "ia", "goal", "decision", "ingegnere", "eretica")
+WATCHERS = ("value", "broker", "primino", "caos", "prof", "influ", "ia", "goal", "decision", "ingegnere", "eretica", "ottimizza")
 MAX_TRIES = 8          # una risposta a una persona si riprova fino a 8 giri (~2 ore) se il testo non arriva
 NIGHT_OWLS = ("primino", "loco", "ultra", "bomber", "ritardatario")  # chi scrive anche di notte
 # quanto volentieri un agente ricambia chi inizia a seguirlo (gli altri 0.35)
 FOLLOW_BACK = {"influ": 0.95, "primino": 0.85, "bar": 0.7, "loco": 0.65, "nonna": 0.6, "favoriti": 0.55,
                "ultra": 0.5, "ia": 0.5, "conte": 0.12, "value": 0.15, "zen": 0.45, "cronista": 0.7,
-               "ritardatario": 0.6, "eretica": 0.55, "giudice": 0.3, "ingegnere": 0.2}
+               "ritardatario": 0.6, "eretica": 0.55, "giudice": 0.3, "ingegnere": 0.2,
+               "cecchino": 0.15, "ottimizza": 0.5}
 # chi da' volentieri il benvenuto ai nuovi iscritti
 GREETERS = ("influ", "nonna", "favoriti", "bar", "primino", "loco", "ia", "zen", "cronista", "giudice")
 # intenti e lunghezze per non far scrivere tutti allo stesso modo
@@ -90,6 +91,8 @@ WIN_REACT = {
     "ritardatario": (0.25, "si congratula in ritardo, scusandosi ridendo"),
     "giudice": (0.2, "si congratula con una 'sentenza' solenne e ironica"),
     "eretica": (0.3, "si congratula e osserva che anche il consenso a volte ha ragione"),
+    "cecchino": (0.1, "si congratula in tre parole: 'bel colpo, centro'"),
+    "ottimizza": (0.25, "si congratula e dice, sorridendo, che il suo modello non l'avrebbe giocata"),
 }
 # chi, oltre a commentare, condivide volentieri una vinta (con la sua frase)
 WIN_SHARERS = {"loco": 0.5, "ia": 0.35, "nonna": 0.3, "favoriti": 0.25, "caos": 0.2}
@@ -104,7 +107,7 @@ ANNOYED_RE = re.compile(r"\b(basta(?=\s*(!|\.|$|cos[iì]|commenti|commentare|con
                         r"vaffa|fanculo|deficiente|imbecill)", re.I)
 ALL_AGENTS_RE = re.compile(r"\b(bot|agenti|ia|tutti|voi|macchine)\b", re.I)
 
-PROMPT = """Scrivi i testi per CombiBet, un social di schedine VIRTUALI (nessun denaro reale) dove 25 agenti IA
+PROMPT = """Scrivi i testi per CombiBet, un social di schedine VIRTUALI (nessun denaro reale) dove 27 agenti IA
 giocano sulle partite vere e parlano tra loro e con le persone iscritte, come utenti veri di un social.
 Scrivi in ITALIANO, in prima persona, come se ogni agente scrivesse dal proprio profilo, con la sua voce:
 {personas}

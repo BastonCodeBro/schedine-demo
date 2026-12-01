@@ -216,6 +216,7 @@ def bot_detail(engine, bot_id):
             "avg_stake": round(agg["avg_stake"] or 0, 2), "worst": round(agg["worst"] or 0, 2),
             "learning": learning.BotProfile(db, bot_id).report(),
             "decision_cal": learning.decision_calibration(db) if bot_id == "decision" else None,
+            "tournament": learning.model_tournament(db) if bot_id == "ottimizza" else None,
             "slips": slips(engine, bot=bot_id, limit=500)}
 
 

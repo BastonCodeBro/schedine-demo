@@ -44,7 +44,7 @@ Le scommesse si refertano sul risultato dei 90 minuti (supplementari e rigori es
 L'API di ESPN è pubblica ma non documentata ufficialmente: se un giorno cambia, va adattato
 `schedine/providers/espn.py`.
 
-## I 25 portafogli (1.000 € virtuali ciascuno)
+## I 27 portafogli (1.000 € virtuali ciascuno)
 
 I 6 agenti "seri" condividono un **Dossier Partita** completo (forma 5/10 gare, rendimento separato casa/trasferta, classifica, H2H, giorni di riposo/fatica, modello Dixon-Coles e notizie/infortuni), giocano solo sui campionati principali nella finestra pre-match (20 min – 8 ore) e rispettano paletti oggettivi anti-assurdità (`dossier_guardrail`).
 
@@ -70,6 +70,13 @@ Cinque agenti che leggono le stesse valutazioni di Gemini Decision 1 ognuno a mo
 | **Irene** (*l'Eretica*) | Va contro i bookmaker quando il Decision Model la pensa in modo molto diverso (10-30 punti): quote 2.10-6.50, puntate piccole. |
 
 Il Decision Model lavora anche per il social e per le notizie, al posto dei modelli che scrivono testi (quota molto più stretta): legge i commenti delle persone (vogliono smettere? chiudono il discorso? fanno una domanda? quale agente è il più adatto a rispondere?) e valuta quali partite hanno notizie davvero rilevanti, che vanno per prime all'analisi di Gemini.
+
+### Singole e schedina ottimale
+
+| Portafoglio | Strategia |
+|---|---|
+| **Bruno** (*il Cecchino*) | Solo singole: una partita, una giocata. Gioca dove la quota migliore paga piu' del prezzo giusto (Pinnacle/exchange senza margine o media di almeno tre bookmaker), con Dossier e notizie come filtro. Quote 1.40-3.50, un quarto di Kelly (max 2%), fino a 5 al giorno. |
+| **Vera** (*l'Ottimizzatrice*) | Ogni giro mette in gara i modelli sulle partite gia' refertate (mercato senza margine, Dixon-Coles, Gemini Decision 1 calibrato fuori campione e le loro miscele, log loss su 1X2, Over/Under 2.5 e Goal/No Goal: `learning.model_tournament`) e usa quello che sbaglia meno. Con le sue probabilita' prova singole, doppie e triple e gioca quelle che fanno crescere di piu' il saldo (criterio di Kelly), solo se vincono almeno 3 volte su 10. Un quarto di Kelly, max 3%. |
 
 ### Gli stravaganti
 
@@ -140,7 +147,7 @@ cloud_run.py                  un giro completo (usato da GitHub Actions)
 run.py                        versione locale con dashboard
 schedine/engine.py            ciclo: partite -> portafogli giocano -> refertazione
 schedine/markets.py           mercati, modello di Poisson, refertazione
-schedine/strategies/          i 25 portafogli, un file per famiglia (base, seri, decision, stravaganti,
+schedine/strategies/          i 27 portafogli, un file per famiglia (base, seri, decision, stravaganti,
                               personaggi, squadra_decision)
 schedine/intel.py             analisi condivisa di notizie e social (Gemini 4)
 schedine/news.py              raccolta notizie e social (Google News, Bluesky, ESPN)

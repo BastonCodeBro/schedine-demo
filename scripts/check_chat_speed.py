@@ -83,6 +83,6 @@ for prov, env, base, model in CANDIDATES:
           f"tempo {'—' if avg is None else f'{avg:5.1f}s'}  JSON valido {okj}/2 {err}")
 
 print("\nmigliori per la chat (tempo medio <= 8 s, JSON valido), dal piu' intelligente:")
-for prov, model, s, avg, okj, _ in sorted([r for r in results if r[3] is not None and r[3] <= 8 and r[4] >= 1],
+for prov, model, s, avg, _okj, _ in sorted([r for r in results if r[3] is not None and r[3] <= 8 and r[4] >= 1],
                                           key=lambda r: -(r[2] or 0)):
     print(f"  {prov}:{model} intelligenza {s} in {avg:.1f}s")
