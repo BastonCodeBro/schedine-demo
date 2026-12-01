@@ -875,6 +875,53 @@ ul.press li { font-style: italic; }
 .tl-item { display: grid; grid-template-columns: 44px 1fr; gap: 10px; align-items: start; font-size: 13px; padding: 8px 10px; border-radius: var(--r-sm); background: var(--card); border: 1px solid var(--line); }
 .tl-min { font-weight: 800; font-variant-numeric: tabular-nums; }
 .lineup-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+/* Formazioni in campo: orizzontale (casa a sinistra) su schermi larghi, verticale (casa in alto) sul telefono */
+:root { --pitch-bg: #eef0f3; --pitch-line: #cdd2da; }
+:root[data-theme="dark"] { --pitch-bg: #1a1f27; --pitch-line: rgba(255,255,255,.16); }
+.lineup-box { gap: 10px; }
+.pitch-head { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.pitch-team { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 13px; }
+.pitch-team b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pitch-kit { width: 12px; height: 12px; border-radius: 50%; border: 1px solid var(--line); flex: none; }
+.pitch { position: relative; aspect-ratio: 105 / 68; background: var(--pitch-bg); border: 2px solid var(--pitch-line); border-radius: 10px; }
+.pitch-lines i { position: absolute; border: 2px solid var(--pitch-line); box-sizing: border-box; }
+.pitch-lines .half { left: 50%; top: -2px; bottom: -2px; width: 0; border-width: 0 0 0 2px; transform: translateX(-1px); }
+.pitch-lines .circle { left: 50%; top: 50%; width: 17.4%; aspect-ratio: 1; border-radius: 50%; transform: translate(-50%, -50%); }
+.pitch-lines .spot { left: 50%; top: 50%; width: 6px; height: 6px; border-radius: 50%; background: var(--pitch-line); border: 0; transform: translate(-50%, -50%); }
+.pitch-lines .box { top: 20.35%; height: 59.3%; width: 15.7%; }
+.pitch-lines .six { top: 36.5%; height: 26.9%; width: 5.2%; }
+.pitch-lines .l { left: -2px; } .pitch-lines .r { right: -2px; }
+.pl { position: absolute; left: calc(var(--x) * 1%); top: calc(var(--y) * 1%); transform: translate(-50%, -50%);
+  display: flex; flex-direction: column; align-items: center; gap: 3px; width: 86px; z-index: 1; }
+.pl-shirt { position: relative; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center;
+  font-size: 13px; font-weight: 800; font-variant-numeric: tabular-nums; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.25); }
+.pl-name { max-width: 86px; padding: 1px 6px; border-radius: 6px; background: var(--card); color: var(--ink); font-size: 11.5px; font-weight: 700;
+  line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+.pl-badges { position: absolute; top: -7px; display: flex; gap: 2px; }
+.pl-badges.r { left: 24px; } .pl-badges.l { right: 24px; }
+.pl-b { display: inline-flex; align-items: center; gap: 1px; font-size: 10px; line-height: 1; padding: 2px 3px; border-radius: 5px;
+  background: var(--card); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.2); font-weight: 800; white-space: nowrap; }
+.pl-b i { font-style: normal; font-size: 9px; }
+.pl-b.card { width: 8px; height: 11px; padding: 0; border-radius: 2px; background: #facc15; }
+.pl-b.card.red { background: #dc2626; }
+.pl-b.sub { color: #dc2626; }
+.bench-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.bench-h { font-size: 12px; font-weight: 800; color: var(--muted); margin-bottom: 4px; }
+.bench-l { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; color: var(--ink2); }
+.bench-p i { font-style: normal; color: #16a34a; font-weight: 700; }
+.bench-p.in { color: var(--ink); }
+@media (max-width: 640px) {
+  .pitch { aspect-ratio: 68 / 128; }
+  .pitch-lines .half { left: -2px; right: -2px; top: 50%; bottom: auto; width: auto; height: 0; border-width: 2px 0 0; transform: translateY(-1px); }
+  .pitch-lines .circle { width: 27%; }
+  .pitch-lines .box { left: 20.35%; width: 59.3%; height: 14.5%; right: auto; }
+  .pitch-lines .six { left: 36.5%; width: 26.9%; height: 4.8%; right: auto; }
+  .pitch-lines .l { top: -2px; } .pitch-lines .r { top: auto; bottom: -2px; }
+  .pl { left: calc((100 - var(--y)) * 1%); top: calc(var(--x) * 1%); width: 74px; gap: 2px; }
+  .pl-shirt { width: 30px; height: 30px; font-size: 12px; }
+  .pl-name { max-width: 74px; font-size: 10.5px; padding: 1px 4px; }
+  .pl-badges.r { left: 20px; } .pl-badges.l { right: 20px; }
+}
 .tr-hl td { background: var(--chip); font-weight: 700; }
 
 /* --- gioca e schedina --- */

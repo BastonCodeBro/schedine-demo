@@ -39,6 +39,132 @@ const TL_ICON = {
   goal: "⚽", "own-goal": "⚽", "penalty---scored": "⚽", "yellow-card": '<span class="card-ic y"></span>', "red-card": '<span class="card-ic r"></span>',
   "yellow-red-card": '<span class="card-ic r"></span>', substitution: '<span class="sub-ic">⇄</span>', "penalty---missed": "❌", "var": "📺",
 };
+/* ---------- Formazioni in campo (come nelle app di risultati) ----------
+   ESPN da' il modulo ("4-2-3-1") e il ruolo di ogni titolare (G, CD-L, LB, LM, AM-R, CF-L, F...).
+   Ogni ruolo ha una profondita' (dalla porta verso l'attacco) e un lato (sinistra/destra della squadra):
+   si ordinano i 10 di movimento per profondita', si tagliano nei reparti del modulo e dentro ogni reparto
+   si dispongono da sinistra a destra. Cosi' funziona con tutti i moduli (3-5-2, 4-4-1-1, 3-1-4-2...). */
+const POS_DEPTH = { G: 0, GK: 0, SW: 2, CD: 1, "CD-L": 1, "CD-R": 1, CB: 1, LB: 1, RB: 1, D: 1, LWB: 2.5, RWB: 2.5, WB: 2.5,
+  DM: 2, CDM: 2, "DM-L": 2, "DM-R": 2, CM: 3, "CM-L": 3, "CM-R": 3, LM: 3, RM: 3, M: 3,
+  AM: 4, "AM-L": 4, "AM-R": 4, CAM: 4, LW: 4.4, RW: 4.4, "CF-L": 4.8, "CF-R": 4.8, RCF: 4.8, LCF: 4.8, SS: 4.8,
+  CF: 5, F: 5, ST: 5, LF: 5, RF: 5, S: 5 };
+function posDepth(ab) {
+  const a = String(ab || "").toUpperCase();
+  if (a in POS_DEPTH) return POS_DEPTH[a];
+  if (/^G/.test(a)) return 0;
+  if (/D|B$/.test(a)) return 1;
+  if (/M/.test(a)) return 3;
+  return 5;
+}
+function posSide(ab) {
+  const a = String(ab || "").toUpperCase();
+  if (/^L(B|M|F|W|WB)$/.test(a)) return -2;   // esterni sinistri
+  if (/^R(B|M|F|W|WB)$/.test(a)) return 2;    // esterni destri
+  if (/-L$|^LC/.test(a)) return -1;           // centrali spostati a sinistra
+  if (/-R$|^RC/.test(a)) return 1;
+  return 0;
+}
+/* Reparti del modulo: [[portiere], [difesa...], ..., [attacco...]], ognuno da sinistra a destra. */
+function formationLines(xi, formation) {
+  const gk = xi.filter(p => posDepth(p.position?.abbreviation) === 0).slice(0, 1);
+  const rest = xi.filter(p => !gk.includes(p))
+    .map(p => ({ p, d: posDepth(p.position?.abbreviation), s: posSide(p.position?.abbreviation), f: +p.formationPlace || 0 }))
+    .sort((a, b) => a.d - b.d || a.f - b.f);
+  let sizes = String(formation || "").split("-").map(n => parseInt(n, 10)).filter(n => n > 0);
+  if (sizes.reduce((a, b) => a + b, 0) !== rest.length) {
+    // modulo assente o che non torna: reparti dalle profondita' dei ruoli
+    sizes = [];
+    let last = null;
+    for (const r of rest) { if (last === null || r.d - last > 0.5) sizes.push(0); sizes[sizes.length - 1]++; last = r.d; }
+  }
+  const lines = [gk.length ? gk : []];
+  let i = 0;
+  for (const n of sizes) {
+    lines.push(rest.slice(i, i + n).sort((a, b) => a.s - b.s || a.f - b.f).map(r => r.p));
+    i += n;
+  }
+  return lines.filter(l => l.length);
+}
+function hexLum(hex) {
+  const h = String(hex || "").replace("#", "");
+  if (!/^[0-9a-f]{6}$/i.test(h)) return 0.5;
+  const c = [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16) / 255).map(v => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+}
+const kitHex = c => (/^[0-9a-f]{6}$/i.test(String(c || "")) ? `#${c}` : "");
+function playerBadges(p) {
+  const plays = p.plays || [];
+  // ESPN segna come azione da gol anche l'assist (didAssist): conta solo chi ha segnato (didScore)
+  const goals = plays.filter(x => x.scoringPlay && !x.ownGoal && x.didScore !== false && !x.didAssist).length;
+  const own = plays.filter(x => x.ownGoal && !x.didAssist).length;
+  const red = plays.some(x => x.redCard), yellow = plays.some(x => x.yellowCard);
+  const out = plays.find(x => x.substitution && p.subbedOut);
+  let b = "";
+  if (goals) b += `<span class="pl-b goal" title="Gol">⚽${goals > 1 ? `<i>${goals}</i>` : ""}</span>`;
+  if (own) b += `<span class="pl-b goal" title="Autogol">⚽<i>AG</i></span>`;
+  if (red) b += `<span class="pl-b card red" title="Espulso"></span>`;
+  else if (yellow) b += `<span class="pl-b card" title="Ammonito"></span>`;
+  const sub = p.subbedOut ? `<span class="pl-b sub" title="Sostituito">▼${out?.clock?.displayValue ? `<i>${esc(String(out.clock.displayValue).replace(/'+$/, ""))}'</i>` : ""}</span>` : "";
+  // gol e cartellini a sinistra della maglia, il cambio a destra: occupano meta' spazio ai bordi del campo
+  return (b ? `<span class="pl-badges l">${b}</span>` : "") + (sub ? `<span class="pl-badges r">${sub}</span>` : "");
+}
+const surname = a => {
+  const s = String(a?.shortName || a?.displayName || "").trim();
+  return s.replace(/^[A-ZÀ-Ý]\.\s+/u, "") || s;
+};
+function lineupPitch(summary) {
+  const rosters = summary?.rosters || [];
+  const home = rosters.find(r => r.homeAway === "home") || rosters[0];
+  const away = rosters.find(r => r.homeAway === "away") || rosters[1];
+  if (!home || !away) return "";
+  const xiH = (home.roster || []).filter(p => p.starter), xiA = (away.roster || []).filter(p => p.starter);
+  if (xiH.length < 7 || xiA.length < 7) return "";
+  // colori delle maglie: quello di gara, e se le due squadre si somigliano la seconda usa il colore alternativo
+  const kit = r => kitHex(r.uniform?.color) || kitHex(r.team?.color) || "#64748b";
+  const cH = kit(home);
+  let cA = kit(away);
+  if (Math.abs(hexLum(cH) - hexLum(cA)) < 0.08 && cH.toLowerCase() !== "#ffffff") cA = kitHex(away.uniform?.alternateColor) || kitHex(away.team?.alternateColor) || "#f8fafc";
+  if (cH.toLowerCase() === cA.toLowerCase()) cA = hexLum(cH) > 0.5 ? "#1e293b" : "#f8fafc";
+  const side = (r, color, isHome) => {
+    const lines = formationLines((r.roster || []).filter(p => p.starter), r.formation);
+    const n = lines.length;
+    const fg = hexLum(color) > 0.45 ? "#0f172a" : "#ffffff";
+    return lines.map((line, li) => {
+      // lunghezza: portiere vicino alla porta, ultimo reparto vicino a meta' campo
+      const along = li === 0 ? 5 : 15 + (li - 1) * (28 / Math.max(1, n - 2));
+      const x = isHome ? along : 100 - along;
+      return line.map((p, i) => {
+        const lat = (i + 0.5) / line.length * 100;           // da sinistra a destra della squadra
+        const y = isHome ? lat : 100 - lat;                   // la sinistra di chi attacca verso destra e' in alto
+        const ab = p.position?.abbreviation || "";
+        return `<div class="pl" style="--x:${x.toFixed(1)};--y:${y.toFixed(1)}" title="${esc((p.athlete?.displayName || "") + (ab ? ` · ${ab}` : ""))}">
+          <span class="pl-shirt" style="background:${color};color:${fg}">${esc(p.jersey || "")}${playerBadges(p)}</span>
+          <span class="pl-name">${esc(surname(p.athlete))}</span>
+        </div>`;
+      }).join("");
+    }).join("");
+  };
+  const head = (r, color) => `<div class="pitch-team"><span class="pitch-kit" style="background:${color}"></span>${teamCrest(r.team?.logos?.[0]?.href || r.team?.logo, "", r.team?.displayName)}<b>${esc(r.team?.shortDisplayName || r.team?.displayName || "")}</b>${r.formation ? `<span class="rpill">${esc(r.formation)}</span>` : ""}</div>`;
+  const bench = r => {
+    const subs = (r.roster || []).filter(p => !p.starter);
+    if (!subs.length) return "";
+    const rows = subs.map(p => {
+      const inPlay = p.subbedIn ? (p.plays || []).find(x => x.substitution) : null;
+      return `<span class="bench-p${p.subbedIn ? " in" : ""}"><b>${esc(p.jersey || "")}</b> ${esc(surname(p.athlete))}${p.subbedIn ? ` <i>▲${inPlay?.clock?.displayValue ? esc(String(inPlay.clock.displayValue)) : ""}</i>` : ""}</span>`;
+    }).join("");
+    return `<div class="bench"><div class="bench-h">${esc(r.team?.shortDisplayName || r.team?.displayName || "")} · panchina</div><div class="bench-l">${rows}</div></div>`;
+  };
+  return `<div class="dos-box lineup-box">
+    <h4><span>Formazioni</span></h4>
+    <div class="pitch-head">${head(home, cH)}${head(away, cA)}</div>
+    <div class="pitch" role="img" aria-label="Formazioni in campo: ${esc(home.team?.displayName || "")} ${esc(home.formation || "")}, ${esc(away.team?.displayName || "")} ${esc(away.formation || "")}">
+      <div class="pitch-lines" aria-hidden="true"><i class="half"></i><i class="circle"></i><i class="spot"></i><i class="box l"></i><i class="box r"></i><i class="six l"></i><i class="six r"></i></div>
+      ${side(home, cH, true)}${side(away, cA, false)}
+    </div>
+    <div class="bench-grid">${bench(home)}${bench(away)}</div>
+  </div>`;
+}
+
 function diretteTimeline(summary, hc, ac) {
   const hid = hc?.team?.id, aid = ac?.team?.id;
   let gh = 0, ga = 0;
@@ -300,14 +426,15 @@ function renderMatchModal() {
       if (rows) statsHtml = `<div class="dos-box"><h4><span>Statistiche della partita</span></h4>${rows}</div>`;
     }
     const rosters = summary.rosters || [];
-    const lineupsHtml = rosters.some(r => (r.roster || []).length) ? `<div class="lineup-grid">${rosters.map(r => {
+    const pitchHtml = lineupPitch(summary);
+    const lineupsHtml = pitchHtml || (rosters.some(r => (r.roster || []).length) ? `<div class="lineup-grid">${rosters.map(r => {
       const xi = (r.roster || []).filter(p => p.starter);
       const sub = (r.roster || []).filter(p => !p.starter);
       return `<div class="dos-box"><h4><span>${esc(r.team?.displayName || "")}</span>${r.formation ? `<span class="rpill">${esc(r.formation)}</span>` : ""}</h4>
         <div style="font-size:12.5px;display:grid;gap:3px">${xi.map(p => `<div><b>${esc(p.jersey || "")}</b> ${esc(p.athlete?.shortName || p.athlete?.displayName || "")} <span style="color:var(--muted)">${esc(p.position?.abbreviation || "")}</span></div>`).join("") || "In attesa formazioni"}</div>
         ${sub.length ? `<div class="help" style="margin:4px 0 0">Panchina: ${esc(sub.slice(0, 9).map(p => p.athlete?.shortName || "").join(", "))}</div>` : ""}
       </div>`;
-    }).join("")}</div>` : "";
+    }).join("")}</div>` : "");
     body.innerHTML = (tlHtml || statsHtml || lineupsHtml) ? `${tlHtml}${statsHtml}${lineupsHtml}` : `<div class="card empty">Cronaca, statistiche e formazioni saranno disponibili a ridosso del fischio d'inizio.</div>`;
   } else if (tab === "table") {
     const entries = summary?.standings?.groups?.[0]?.standings?.entries || [];
