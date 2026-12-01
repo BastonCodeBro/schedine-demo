@@ -7,22 +7,37 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from . import api, webassets
+from .supabase_cfg import SB_URL
 
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 ICONS_DIR = os.path.realpath(os.path.join(STATIC, "icons"))
+AVATARS_DIR = os.path.realpath(os.path.join(STATIC, "avatars"))
+WORKER_ORIGIN = "https://combibet-sveglia.andreaviola1111.workers.dev"
 CSP = (
     "default-src 'self'; "
     "script-src 'self'; "
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-    "font-src 'self' https://fonts.gstatic.com; "
-    "img-src 'self' data: https:; "
+    "style-src 'self' 'unsafe-inline'; "
+    "font-src 'self'; "
+    f"img-src 'self' data: {SB_URL} https://a.espncdn.com https://flagcdn.com; "
     "media-src 'self' blob: data:; "
-    "connect-src 'self' https://xhlhsiltxykujgsvewlj.supabase.co https://site.api.espn.com; "
+    f"connect-src 'self' {SB_URL} {WORKER_ORIGIN} https://site.api.espn.com; "
     "object-src 'none'; "
     "base-uri 'self'; "
     "form-action 'self'; "
     "frame-ancestors 'none'"
 )
+STATIC_FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/styles.css": ("styles.css", "text/css; charset=utf-8"),
+    "/theme.js": ("theme.js", "application/javascript; charset=utf-8"),
+    "/privacy.html": ("privacy.html", "text/html; charset=utf-8"),
+    "/admin.html": ("admin.html", "text/html; charset=utf-8"),
+    "/admin.js": ("admin.js", "application/javascript; charset=utf-8"),
+    "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json; charset=utf-8"),
+    "/logo.svg": ("logo.svg", "image/svg+xml; charset=utf-8"),
+    "/og-card.png": ("og-card.png", "image/png"),
+}
 
 
 def make_handler(engine):
@@ -53,9 +68,13 @@ def make_handler(engine):
             u = urlparse(self.path)
             qs = {k: v[0] for k, v in parse_qs(u.query).items()}
             try:
-                if u.path in ("/", "/index.html"):
-                    with open(os.path.join(STATIC, "index.html"), "rb") as f:
-                        return self._send(200, f.read(), "text/html; charset=utf-8")
+                if u.path in STATIC_FILES:
+                    fname, ctype = STATIC_FILES[u.path]
+                    fpath = os.path.join(STATIC, fname)
+                    if not os.path.isfile(fpath):
+                        return self._send(404, {"error": "not found"})
+                    with open(fpath, "rb") as f:
+                        return self._send(200, f.read(), ctype)
                 if u.path == "/app.js":
                     # app.js si scrive in piu' file (static/js/): qui si uniscono a ogni richiesta
                     return self._send(200, webassets.app_js(), "application/javascript; charset=utf-8")
@@ -63,18 +82,6 @@ def make_handler(engine):
                     with open(os.path.join(STATIC, "sw.js"), "rb") as f:
                         return self._send(200, f.read(), "application/javascript; charset=utf-8",
                                           {"Service-Worker-Allowed": "/"})
-                if u.path == "/manifest.webmanifest":
-                    with open(os.path.join(STATIC, "manifest.webmanifest"), "rb") as f:
-                        return self._send(200, f.read(), "application/manifest+json; charset=utf-8")
-                if u.path in ("/logo.svg", "/logo-full.svg"):
-                    with open(os.path.join(STATIC, u.path.lstrip("/")), "rb") as f:
-                        return self._send(200, f.read(), "image/svg+xml; charset=utf-8")
-                if u.path == "/og-card.png":
-                    og_p = os.path.join(STATIC, "og-card.png")
-                    if os.path.isfile(og_p):
-                        with open(og_p, "rb") as f:
-                            return self._send(200, f.read(), "image/png")
-                    return self._send(404, {"error": "not found"})
                 if u.path.startswith("/data/audio/"):
                     fname = u.path[len("/data/audio/"):]
                     if not re.fullmatch(r"[a-z0-9._-]+\.(mp3|wav)", fname):
@@ -95,6 +102,15 @@ def make_handler(engine):
                     )
                     with open(target, "rb") as f:
                         return self._send(200, f.read(), ctype)
+                if u.path.startswith("/avatars/"):
+                    name = u.path[len("/avatars/"):]
+                    if not re.fullmatch(r"[a-z0-9._-]+\.svg", name):
+                        return self._send(404, {"error": "not found"})
+                    target = os.path.realpath(os.path.join(AVATARS_DIR, name))
+                    if not target.startswith(AVATARS_DIR + os.sep) or not os.path.isfile(target):
+                        return self._send(404, {"error": "not found"})
+                    with open(target, "rb") as f:
+                        return self._send(200, f.read(), "image/svg+xml; charset=utf-8")
                 routes = {"/api/social": api.social_feed, "/api/state": api.state, "/api/history": api.history,
                           "/api/markets": api.markets, "/api/leagues": api.leagues,
                           "/api/intel": api.intel_feed, "/api/events": api.events_catalog,
@@ -156,6 +172,8 @@ def make_handler(engine):
                 engine.tick_seconds = max(0.3, min(60.0, val))
                 engine.wake.set()
             elif act == "reset":
+                if not origin and not sfs and self.headers.get("X-Requested-With") != "CombiBet":
+                    return self._send(403, {"error": "intestazione same-origin richiesta per reset"})
                 engine.reset()
             else:
                 return self._send(400, {"error": "azione sconosciuta"})

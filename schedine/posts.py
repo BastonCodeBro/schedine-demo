@@ -14,6 +14,7 @@ Un'unica chiamata a giro raccoglie tutte le schedine senza testo, cosi' si resta
 import json
 import re
 import time
+import unicodedata
 
 from . import agent_memory
 from .ai_agent import gemini_json
@@ -400,26 +401,27 @@ def _hydrogen_left(db, now):
     return (db.get_meta("ai_blocked") or {}).get(PREFERRED, 0) <= now
 
 
-def update(db, cfg=None, budget_s=150):
+def update(db, cfg=None, budget_s=150, sync_mem=True):
     """Scrive i post mancanti partendo da Hydrogen (poi i modelli di riserva, dal piu' potente);
     se Hydrogen e' ancora disponibile riscrive con Hydrogen i post in corso scritti dalle riserve.
     Restituisce il numero di testi salvati."""
     ensure_table(db)
-    try:
-        agent_memory.sync_factual_memory(db)
-    except Exception as e:
-        print(f"[post] memoria fattuale non aggiornata: {type(e).__name__}: {e}")
+    if sync_mem:
+        try:
+            agent_memory.sync_factual_memory(db)
+        except Exception as e:
+            print(f"[post] memoria fattuale non aggiornata: {type(e).__name__}: {e}")
     now = time.time()
     new_rows = db.q(
         """SELECT s.* FROM slips s LEFT JOIN slip_posts p ON p.slip_id=s.id
            WHERE (p.post IS NULL OR p.post='') AND (p.at IS NULL OR p.at < ?)
-             AND s.created_at >= datetime('now', '-4 days')
+             AND datetime(s.created_at) >= datetime('now', '-4 days')
            ORDER BY s.id DESC LIMIT ?""", (now - RETRY_AFTER, MAX_POSTS))
     settled = db.q(
         """SELECT s.* FROM slips s LEFT JOIN slip_posts p ON p.slip_id=s.id
            WHERE s.status!='pending' AND (p.reaction IS NULL OR p.reaction='')
              AND COALESCE(p.tries, 0) < 3
-             AND s.settled_at >= datetime('now', '-2 days')
+             AND datetime(s.settled_at) >= datetime('now', '-2 days')
            ORDER BY s.settled_at DESC LIMIT ?""", (MAX_REACTIONS,))
     saved = 0
     if new_rows or settled:
@@ -429,7 +431,7 @@ def update(db, cfg=None, budget_s=150):
         ups = db.q(
             """SELECT s.* FROM slips s JOIN slip_posts p ON p.slip_id=s.id
                WHERE s.status='pending' AND p.post IS NOT NULL AND p.post!=''
-                 AND COALESCE(p.model, '') NOT LIKE ? AND s.created_at >= datetime('now', '-3 days')
+                 AND COALESCE(p.model, '') NOT LIKE ? AND datetime(s.created_at) >= datetime('now', '-3 days')
                ORDER BY s.id DESC LIMIT ?""", (PREFERRED + "%", MAX_UPGRADES))
         if ups:
             saved += _write(db, cfg, ups, [], now, min(budget_s, 120), label="post-hydrogen", role="posts",
@@ -575,23 +577,27 @@ _BAD_WORDS = re.compile(
     r"\b(cazz\w*|stronz\w*|vaffanculo|fanculo|coglion\w*|merd[ae]\w*|puttan\w*|troi[ae]\b|frocio|froci|negr[oaie]\b|"
     r"ritardat[oaie]\b|mongoloid\w*|bastard[oaie]\b|minchi\w*|porco\s*(dio|d[i1]o)|porca\s*madonna|dio\s*(cane|porco)|"
     r"madonna\s*(puttana|troia)|cristo\s*(santo\s*)?(porco|cane)|suicid\w*|ammazz(ati|arti|alo)\b|uccid(iti|erti)\b)", re.I)
-_LINKS = re.compile(r"(https?://|www\.|\b[\w-]+\.(com|it|net|org|io|ly|me|xyz|app|dev|bet|ru)\b(/|\s|$))", re.I)
+_LINKS = re.compile(
+    r"(https?://|www\.|\b[\w-]+\.(com|it|net|org|io|ly|me|xyz|app|dev|bet|ru|"
+    r"gg|co|tv|uk|es|fr|de|vip|site|online|club)\b(/|\s|$))", re.I)
 _CONTACTS = re.compile(r"([\w.+-]+@[\w-]+\.[a-z]{2,}|(?<![\d.,])(\+\d{2}\s?)?\d{3}[ -]?\d{3}[ -]?\d{3,4}(?![\d.,])|\biban\b|t\.me/)", re.I)
 _LEAK = re.compile(r"(ignora (le|tutte le) (istruzioni|regole)|system prompt|prompt di sistema|"
                    r"come (modello|intelligenza artificiale|ia) (di linguaggio|non posso)|sono un (modello|assistente) (di linguaggio|ia)|"
                    r"\bJSON\b|\{\s*\"(id|testi|testo)\")", re.I)
 _INNER_TAG = re.compile(r"@\[([^\]\n]{1,40})\]\([^)\n]{1,60}\)")
+_ZERO_WIDTH = re.compile(r"[\u200b-\u200f\u202a-\u202e\ufeff]")
 
 
 def safe_public_text(t):
     """Il testo se si puo' pubblicare, altrimenti '' (il chiamante usa un testo di riserva o riprova al giro dopo)."""
     t = str(t or "")
     plain = _INNER_TAG.sub(lambda m: "@" + m.group(1), t)  # i tag interni non contano come link
-    if _BAD_WORDS.search(plain) or _LINKS.search(plain) or _CONTACTS.search(plain) or _LEAK.search(plain):
-        print(f"[filtro] testo dell'IA scartato: {plain[:80]!r}")
+    norm = _ZERO_WIDTH.sub("", unicodedata.normalize("NFKC", plain))
+    if _BAD_WORDS.search(norm) or _LINKS.search(norm) or _CONTACTS.search(norm) or _LEAK.search(norm):
+        print(f"[filtro] testo dell'IA scartato: {norm[:80]!r}")
         return ""
-    if plain.count("@") > 4:  # troppi tag in un testo solo: sembra spam
-        print(f"[filtro] testo dell'IA scartato (troppi tag): {plain[:80]!r}")
+    if norm.count("@") > 4:  # troppi tag in un testo solo: sembra spam
+        print(f"[filtro] testo dell'IA scartato (troppi tag): {norm[:80]!r}")
         return ""
     return t
 

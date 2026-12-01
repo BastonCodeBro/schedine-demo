@@ -326,7 +326,49 @@ def settle_leg(mkt, sel, score):
                     return "won"
         return "lost"
     m = MARKETS.get(mkt)
-    if m is None or sel not in m.sels:
+    if m is None:
+        # Linee intere (o dinamiche) OU/HTOU/HOU/AOU/AH: gestisce il push (==) come rimborso ("void"),
+        # in allineamento con supabase/functions/settle-slips/index.ts
+        m_ou = re.fullmatch(r"(HT)?OU(\d+(?:\.\d+)?)", str(mkt or ""))
+        if m_ou:
+            if m_ou.group(1):
+                if score.get("hth") is None or score.get("hta") is None:
+                    return "void"
+                tot = score["hth"] + score["hta"]
+            else:
+                tot = score["h"] + score["a"]
+            line = float(m_ou.group(2))
+            if tot == line:
+                return "void"
+            if sel == "Over":
+                return "won" if tot > line else "lost"
+            if sel == "Under":
+                return "won" if tot < line else "lost"
+            return "void"
+        m_side = re.fullmatch(r"([HA])OU(\d+(?:\.\d+)?)", str(mkt or ""))
+        if m_side:
+            val = score["h"] if m_side.group(1) == "H" else score["a"]
+            line = float(m_side.group(2))
+            if val == line:
+                return "void"
+            if sel == "Over":
+                return "won" if val > line else "lost"
+            if sel == "Under":
+                return "won" if val < line else "lost"
+            return "void"
+        m_ah = re.fullmatch(r"AH([+-]?\d+(?:\.\d+)?)", str(mkt or ""))
+        if m_ah:
+            line = float(m_ah.group(1))
+            adj = score["h"] + line
+            if adj == score["a"]:
+                return "void"
+            if sel == "1":
+                return "won" if adj > score["a"] else "lost"
+            if sel == "2":
+                return "won" if adj < score["a"] else "lost"
+            return "void"
+        return "void"
+    if sel not in m.sels:
         return "void"
     if m.scope == "ht":
         if score.get("hth") is None:

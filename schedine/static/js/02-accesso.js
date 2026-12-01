@@ -5,32 +5,44 @@ function clearAuth() {
   AUTH = null; ME = null; MY_PENDING_SLIPS = []; SB_NOTIFS = [];
   localStorage.removeItem("schedine_auth"); renderAuthBar(); renderNotifBadge();
 }
+let refreshPromise = null;
 async function ensureSession() {
   if (!AUTH || !AUTH.refresh_token) return null;
   if (!AUTH.expires_at || Date.now() / 1000 > AUTH.expires_at - 60) {
-    try {
-      const r = await fetch(`${SB_URL}/auth/v1/token?grant_type=refresh_token`, {
-        method: "POST", headers: { ...sbHeaders(), "Content-Type": "application/json" },
-        body: JSON.stringify({ refresh_token: AUTH.refresh_token }),
-      });
-      if (!r.ok) { clearAuth(); return null; }
-      const d = await r.json();
-      saveAuth({ access_token: d.access_token, refresh_token: d.refresh_token,
-                 expires_at: Math.floor(Date.now() / 1000) + (d.expires_in || 3600), user: d.user });
-    } catch (e) { return AUTH.access_token; }
+    if (!refreshPromise) {
+      refreshPromise = (async () => {
+        try {
+          const r = await fetch(`${SB_URL}/auth/v1/token?grant_type=refresh_token`, {
+            method: "POST", headers: { ...sbHeaders(), "Content-Type": "application/json" },
+            body: JSON.stringify({ refresh_token: AUTH.refresh_token }),
+          });
+          if (!r.ok) { clearAuth(); return null; }
+          const d = await r.json();
+          saveAuth({ access_token: d.access_token, refresh_token: d.refresh_token,
+                     expires_at: Math.floor(Date.now() / 1000) + (d.expires_in || 3600), user: d.user });
+          return AUTH.access_token;
+        } catch (e) {
+          return (AUTH && AUTH.expires_at && Date.now() / 1000 < AUTH.expires_at) ? AUTH.access_token : null;
+        }
+      })().finally(() => { refreshPromise = null; });
+    }
+    return refreshPromise;
   }
   return AUTH.access_token;
 }
 async function loadMe() {
   if (!AUTH?.user?.id) { ME = null; MY_PENDING_SLIPS = []; SB_NOTIFS = []; renderAuthBar(); renderNotifBadge(); return; }
   try {
-    const r = await fetch(`${SB_URL}/rest/v1/leaderboard_users?id=eq.${encodeURIComponent(AUTH.user.id)}&select=*`,
+    const r = await fetch(`${SB_URL}/rest/v1/leaderboard_users?id=eq.${encodeURIComponent(AUTH.user.id)}&select=${LB_USER_COLS}`,
                           { headers: sbHeaders(), cache: "no-store" });
     if (r.ok) { const rows = await r.json(); ME = rows[0] || null; if (ME) USER_AV.set(ME.id, ME.avatar || ""); }
   } catch (e) {}
   renderAuthBar();
-  if (ME) maybeOnboard();
-  if (ME) await Promise.all([loadMyPendingSlips(), loadNotifications(), syncFollows()]);
+  if (ME) {
+    maybeOnboard();
+    window.cbCheckBan?.();
+    await Promise.all([loadMyPendingSlips(), loadNotifications(), syncFollows()]);
+  }
   syncPushState();
 }
 async function loadMyPendingSlips() {
@@ -46,7 +58,7 @@ async function loadMyPendingSlips() {
 }
 async function loadLeaderboard() {
   try {
-    const r = await fetch(`${SB_URL}/rest/v1/leaderboard_users?select=*&order=equity.desc&limit=1000`,
+    const r = await fetch(`${SB_URL}/rest/v1/leaderboard_users?select=${LB_LIST_COLS}&order=equity.desc&limit=1000`,
                           { headers: sbHeaders(), cache: "no-store" });
     if (r.ok) { USERS = await r.json(); for (const u of USERS) USER_AV.set(u.id, u.avatar || ""); CREDITS_AT = Date.now(); if (S) renderChart(H); }
   } catch (e) {}
@@ -65,7 +77,7 @@ async function loadPeriodLeaderboard(days) {
 }
 async function loadReactions() {
   try {
-    const r = await fetch(`${SB_URL}/rest/v1/slip_reaction_counts?select=*`, { headers: sbHeaders(), cache: "no-store" });
+    const r = await fetch(`${SB_URL}/rest/v1/slip_reaction_counts?select=slip_key,emoji,cnt`, { headers: sbHeaders(), cache: "no-store" });
     if (r.ok) {
       const rows = await r.json();
       const map = {};
@@ -77,7 +89,7 @@ async function loadReactions() {
     if (ME && AUTH) {
       const tok = await ensureSession();
       if (tok) {
-        const mr = await fetch(`${SB_URL}/rest/v1/slip_reactions?user_id=eq.${encodeURIComponent(ME.id)}&select=slip_key,emoji&order=created_at.asc`,
+        const mr = await fetch(`${SB_URL}/rest/v1/slip_reactions?user_id=eq.${encodeURIComponent(ME.id)}&select=slip_key,emoji&order=created_at.desc&limit=1000`,
                                { headers: sbHeaders(tok), cache: "no-store" });
         if (mr.ok) MY_REACT = new Map((await mr.json() || []).map(x => [x.slip_key, x.emoji]));
       }
@@ -226,7 +238,7 @@ function cmtReactSumHTML(key) {
 }
 async function loadConsensus() {
   try {
-    const r = await fetch(`${SB_URL}/rest/v1/community_consensus?select=*`, { headers: sbHeaders(), cache: "no-store" });
+    const r = await fetch(`${SB_URL}/rest/v1/community_consensus?select=event_id,market,selection,picks`, { headers: sbHeaders(), cache: "no-store" });
     if (!r.ok) return;
     const rows = await r.json();
     const map = {};
@@ -277,11 +289,6 @@ function stopAllAudio(exceptEl = null) {
       activeVoiceBtn.classList.remove("on");
       activeVoiceBtn.textContent = activeVoiceBtn.dataset?.voiceLabel || "▶ Vocale";
     }
-  }
-  if (sofiaChatAudio && sofiaChatAudio !== exceptEl && !sofiaChatAudio.paused) {
-    sofiaChatAudio.pause();
-    if (sofiaChatBtn) sofiaChatBtn.textContent = "🔊 Ascolta";
-    sofiaChatBtn = null;
   }
   document.querySelectorAll("audio.ap-aud").forEach(a => {
     if (a !== exceptEl && !a.paused) a.pause();
@@ -348,6 +355,7 @@ try {
   });
 } catch (e) {}
 
+let lastGuestState = null;
 function renderAuthBar() {
   renderComposer();
   const el = $("authBar");
@@ -365,6 +373,15 @@ function renderAuthBar() {
     $("openLogin").onclick = () => openAuthModal("login");
     $("openAuth").onclick = () => { authAvatar = ""; authAvatarBlob = null; openAuthModal("signup"); };
   }
+  const guest = isGuest();
+  document.body.classList.toggle("guest", guest);
+  if (lastGuestState !== null && lastGuestState !== guest) {
+    if (activeView === "chat" && typeof renderSofiaChat === "function") renderSofiaChat();
+    if (typeof loadFeed === "function" && typeof FEED_LAST_MAP !== "undefined") {
+      if (feedTab === "audio") loadFeed(); else renderFeedList();
+    }
+  }
+  lastGuestState = guest;
   if ($("miniLb") && S) renderMiniLb();
 }
 function doLogout() {
@@ -379,7 +396,7 @@ function openAuthModal(mode = "login", { edit = false } = {}) {
   const profile = mode === "profile", signup = mode === "signup";
   if ($("authModal").hidden) overlayOpened();
   $("authErr").hidden = true; if ($("authOk")) $("authOk").hidden = true;
-  $("authModal").hidden = false; document.body.classList.add("lock");
+  $("authModal").hidden = false; syncBodyLock();
   $("authTitle").textContent = authEdit ? "Il tuo profilo" : profile ? "Benvenuto in CombiBet!" : "Area Giocatori";
   $("authTabs").hidden = profile; $("googleWrap").hidden = profile;
   $("authHint").hidden = !profile;
@@ -463,8 +480,9 @@ function checkNickSoon() {
   nickTimer = setTimeout(async () => {
     const seq = ++nickSeq;
     try {
+      const tok = await ensureSession();
       const r = await fetch(`${SB_URL}/rest/v1/rpc/username_status`, {
-        method: "POST", headers: { ...sbHeaders(AUTH?.access_token), "Content-Type": "application/json" },
+        method: "POST", headers: { ...sbHeaders(tok), "Content-Type": "application/json" },
         body: JSON.stringify({ p_name: v }),
       });
       const st = r.ok ? await r.json() : null;
@@ -473,6 +491,12 @@ function checkNickSoon() {
     } catch (e) {}
   }, 350);
 }
+document.addEventListener("keydown", e => {
+  if ((e.key === "Enter" || e.key === " ") && e.target.matches?.('label[for][tabindex="0"]')) {
+    e.preventDefault();
+    $(e.target.getAttribute("for"))?.click();
+  }
+});
 async function saveAvatarChoice(token) {
   const uid = AUTH?.user?.id;
   if (!uid || !token) return;
@@ -521,7 +545,6 @@ async function checkOAuthProviders() {
   } catch (e) { oauthProvidersAt = 0; }
 }
 const OAUTH_PROV_KEY = "schedine_oauth_provider";
-async function startGoogleLogin() { return startOAuthLogin("google"); }
 async function startOAuthLogin(provider = "google") {
   const pname = OAUTH_NAMES[provider] || provider;
   const btn = provider === "facebook" ? $("fbBtn") : $("googleBtn"), txt = provider === "facebook" ? $("fbBtnTxt") : $("googleBtnTxt"), label = txt.textContent;
@@ -629,13 +652,13 @@ function openOnboarding() {
   $("fUser").value = ME?.username || "";
   authColor = safeColor(ME?.color); authAvatar = ME?.avatar || ""; authAvatarBlob = null; authAvatarPreview = "";
   if ($("onbModal").hidden) overlayOpened();
-  $("onbModal").hidden = false; document.body.classList.add("lock");
+  $("onbModal").hidden = false; syncBodyLock();
   renderOnboarding();
 }
 function closeOnboarding(fromPop = false) {
   if ($("onbModal").hidden) return;
   $("onbModal").hidden = true;
-  if (!drawerBot && !mmState) document.body.classList.remove("lock");
+  syncBodyLock();
   if (fromPop !== true) overlayClosed();
 }
 async function finishOnboarding() {
@@ -764,7 +787,7 @@ async function handleEmailConfirm() {
 }
 function closeAuthModal(fromPop = false) {
   if ($("authModal").hidden) return;
-  $("authModal").hidden = true; if (!drawerBot && !mmState && $("appModal").hidden) document.body.classList.remove("lock");
+  $("authModal").hidden = true; syncBodyLock();
   if (!fromPop) overlayClosed();
 }
 /* Tasto "indietro" del telefono/browser: chiude la finestra aperta invece di lasciare il sito */
@@ -788,6 +811,9 @@ window.addEventListener("popstate", () => {
   if (storyState) closeStories(true);
   else if ($("onbModal") && !$("onbModal").hidden) closeOnboarding(true);
   else if ($("settingsModal") && !$("settingsModal").hidden) closeSettings(true);
+  else if ($("appModal") && !$("appModal").hidden) closeAppModal(true);
+  else if ($("shareCardModal") && !$("shareCardModal").hidden) closeShareCardModal(true);
+  else if ($("pushLinkModal") && !$("pushLinkModal").hidden) closePushLinkModal(true);
   else if ($("notifModal") && !$("notifModal").hidden) closeNotifModal(true);
   else if ($("peopleModal") && !$("peopleModal").hidden) closePeopleModal(true);
   else if ($("postModal") && !$("postModal").hidden) closePostModal(true);
@@ -887,9 +913,11 @@ async function api(path, body) {
     const fresh = name === "state" || !LAST_GEN;
     const r = await fetch(`data/${name}.json?${fresh ? `t=${Date.now()}` : `g=${encodeURIComponent(LAST_GEN)}`}`,
       { cache: fresh ? "no-store" : "default" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
     return r.json();
   }
   const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+  if (!r.ok) throw new Error("HTTP " + r.status);
   return r.json();
 }
 

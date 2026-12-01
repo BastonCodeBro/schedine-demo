@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS social (
     model TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_social_post ON social(post_key);
+CREATE INDEX IF NOT EXISTS ix_social_kind_at ON social(kind, created_at);
+CREATE INDEX IF NOT EXISTS ix_social_bot_kind ON social(bot_id, kind, created_at);
 CREATE TABLE IF NOT EXISTS social_done (key TEXT PRIMARY KEY, at REAL);
 CREATE TABLE IF NOT EXISTS social_tries (key TEXT PRIMARY KEY, n INTEGER);  -- risposte da riprovare
 CREATE TABLE IF NOT EXISTS agent_follows (   -- chi seguono gli agenti: altri agenti o persone (uuid)
@@ -182,7 +184,8 @@ def _done(db, key):
 
 
 def _mark(db, key):
-    db.conn.execute("INSERT OR IGNORE INTO social_done(key, at) VALUES(?, ?)", (key, time.time()))
+    with db.lock:
+        db.conn.execute("INSERT OR IGNORE INTO social_done(key, at) VALUES(?, ?)", (key, time.time()))
 
 
 def _stop_signal(text):
@@ -216,18 +219,20 @@ def _muted(db, bot, uid):
 
 
 def _mute(db, bot, uid):
-    db.conn.execute("INSERT OR REPLACE INTO social_done(key, at) VALUES(?, ?)", (f"mute:{bot}:{uid}", time.time()))
+    with db.lock:
+        db.conn.execute("INSERT OR REPLACE INTO social_done(key, at) VALUES(?, ?)", (f"mute:{bot}:{uid}", time.time()))
 
 
 def _bump_try(db, key):
     """Una risposta non e' arrivata: si riprova al giro dopo, fino a MAX_TRIES volte."""
     row = db.one("SELECT n FROM social_tries WHERE key=?", (key,))
     n = (row["n"] if row else 0) + 1
-    if n >= MAX_TRIES:
-        _mark(db, key)
-        db.conn.execute("DELETE FROM social_tries WHERE key=?", (key,))
-    else:
-        db.conn.execute("INSERT OR REPLACE INTO social_tries(key, n) VALUES(?, ?)", (key, n))
+    with db.lock:
+        if n >= MAX_TRIES:
+            _mark(db, key)
+            db.conn.execute("DELETE FROM social_tries WHERE key=?", (key,))
+        else:
+            db.conn.execute("INSERT OR REPLACE INTO social_tries(key, n) VALUES(?, ?)", (key, n))
 
 
 def _temp(b):
@@ -251,7 +256,7 @@ def _thread_text(db, post_key, ucomments, limit=8):
                   "ORDER BY id", (post_key,)):
         items.append((_ts(r["created_at"]), NAMES.get(r["bot_id"], r["bot_id"]), _plain(r["text"])))
     for u in ucomments.get(post_key, []):
-        items.append((_ts(u.get("created_at")), f"{u.get('username') or 'una persona'} (persona iscritta)", u.get("body")))
+        items.append((_ts(u.get("created_at")), f"{_q(u.get('username') or 'una persona', 40)} (persona iscritta)", u.get("body")))
     items.sort(key=lambda x: x[0])
     return " | ".join(f"{n}: {_q(t, 140)}" for _, n, t in items[-limit:]) or "(nessun messaggio prima)"
 
@@ -268,14 +273,15 @@ def _rome_hour():
 def _seed_agent_follows(db, bots, rng):
     """Ogni agente segue qualche collega (rivali compresi: 'tieni vicini i nemici'). Solo la prima volta."""
     have = {r["follower"] for r in db.q("SELECT DISTINCT follower FROM agent_follows")}
-    for b in bots:
-        if b in have:
-            continue
-        others = [x for x in bots if x != b]
-        picks = set(RIVALS.get(b, ())) & set(others)
-        picks |= set(rng.sample(others, min(len(others), rng.randint(2, 5))))
-        for t in picks:
-            db.conn.execute("INSERT OR IGNORE INTO agent_follows(follower, target, at) VALUES(?,?,?)", (b, t, _now_iso()))
+    with db.lock:
+        for b in bots:
+            if b in have:
+                continue
+            others = [x for x in bots if x != b]
+            picks = set(RIVALS.get(b, ())) & set(others)
+            picks |= set(rng.sample(others, min(len(others), rng.randint(2, 5))))
+            for t in picks:
+                db.conn.execute("INSERT OR IGNORE INTO agent_follows(follower, target, at) VALUES(?,?,?)", (b, t, _now_iso()))
 
 
 def _follower_counts(db, bots, sb_rows):
@@ -291,8 +297,11 @@ def _follower_counts(db, bots, sb_rows):
 
 
 def _standings(db, bots, followers):
-    """Classifica soldi e seguaci, guadagno nelle ultime 24 ore e ultime schedine di ogni agente."""
-    money = {r["id"]: r["bankroll"] or 0 for r in db.q("SELECT id, bankroll FROM bots") if r["id"] in bots}
+    """Classifica soldi (equity = bankroll + puntato in corso) e seguaci, guadagno nelle ultime 24 ore e ultime schedine."""
+    at_risk = {r["bot_id"]: float(r["s"] or 0.0) for r in db.q(
+        "SELECT bot_id, SUM(stake) AS s FROM slips WHERE status='pending' GROUP BY bot_id")}
+    money = {r["id"]: float(r["bankroll"] or 0.0) + at_risk.get(r["id"], 0.0)
+             for r in db.q("SELECT id, bankroll FROM bots") if r["id"] in bots}
     by_money = sorted(money, key=lambda b: -money[b])
     by_fol = sorted(bots, key=lambda b: -followers.get(b, 0))
     p24 = {r["bot_id"]: r["p"] or 0 for r in db.q(
@@ -373,7 +382,7 @@ def _encode_tags(text, people):
     out = str(text or "")
     for name, pid in sorted(people.items(), key=lambda x: -len(x[0])):
         if name and pid:
-            out = re.sub(r"@" + re.escape(name) + r"(?![\w\]])", lambda m, n=name, i=pid: f"@[{n}]({i})", out)
+            out = re.sub(r"@" + re.escape(name) + r"(?![\w\]])", lambda m, n=name, i=pid: f"@[{n}]({i})", out, flags=re.IGNORECASE)
     return out
 
 
@@ -566,20 +575,22 @@ def _fix_old_tags(db, bots):
     """I testi gia' scritti con tag storti ('@["Nome"]', '@[Nome]', tag doppi) si correggono una volta per tutte."""
     people = {NAMES[b]: b for b in bots if b in NAMES}
     n = 0
-    for r in db.q("""SELECT id, text, parent_ref, ref FROM social WHERE text LIKE '%@%'
-                     AND datetime(created_at) >= datetime('now', '-10 days')"""):
-        new = dedupe_tags(_encode_tags(fix_llm_tags(r["text"]), people))
-        if r["parent_ref"]:
-            try:
-                ref = json.loads(r["ref"] or "{}")
-            except Exception:
-                ref = {}
-            new = strip_lead_tag(new, ref.get("to_username") or NAMES.get(ref.get("to") or "", ""))
-        if new != r["text"]:
-            db.conn.execute("UPDATE social SET text=? WHERE id=?", (new, r["id"]))
-            n += 1
+    with db.lock:
+        for r in db.q("""SELECT id, text, parent_ref, ref FROM social WHERE text LIKE '%@%'
+                         AND datetime(created_at) >= datetime('now', '-10 days')"""):
+            new = dedupe_tags(_encode_tags(fix_llm_tags(r["text"]), people))
+            if r["parent_ref"]:
+                try:
+                    ref = json.loads(r["ref"] or "{}")
+                except Exception:
+                    ref = {}
+                new = strip_lead_tag(new, ref.get("to_username") or NAMES.get(ref.get("to") or "", ""))
+            if new != r["text"]:
+                db.conn.execute("UPDATE social SET text=? WHERE id=?", (new, r["id"]))
+                n += 1
+        if n:
+            db.conn.commit()
     if n:
-        db.conn.commit()
         print(f"[social] sistemati {n} testi con tag storti o doppi")
 
 
@@ -615,7 +626,7 @@ def _parent_bot(db, parent_ref):
     return None
 
 
-def react_round(db, bots, rng, open_legs=None):
+def react_round(db, bots, rng, open_legs=None, sb_data=None):
     """Gli agenti mettono reazioni (Mi piace, Adoro, Ahah, Wow, Triste, Grr) a schedine, post e commenti di
     agenti e persone, come utenti veri. Niente IA: decide il carattere, con un po' di caso. Una sola per elemento."""
     now = time.time()
@@ -636,16 +647,19 @@ def react_round(db, bots, rng, open_legs=None):
         else:
             to = _parent_bot(db, r.get("parent_ref"))
             cands.append((f"cm:a:{r['id']}", r["bot_id"], "to_me" if to else None, to, None, age))
-    for us in _sb("user_slips?select=id,user_id,status,created_at,user_legs(event_id,market,selection)&order=id.desc&limit=40"):
+    sb_slips = sb_data["slips"] if sb_data is not None else _sb("user_slips?select=id,user_id,status,created_at,user_legs(event_id,market,selection)&order=id.desc&limit=40")
+    sb_posts = sb_data["posts"] if sb_data is not None else _sb("user_posts?select=id,user_id,body,created_at&order=id.desc&limit=40")
+    sb_comments = sb_data["comments"] if sb_data is not None else _sb("social_comments?select=id,user_id,post_key,parent_ref,body,created_at&order=id.desc&limit=80")
+    for us in sb_slips[:40]:
         why = us.get("status") if us.get("status") in ("won", "lost") else None
         legs = [{"event_id": l.get("event_id"), "market": l.get("market"), "selection": l.get("selection"),
                  "home": "", "away": ""} for l in us.get("user_legs") or []]
         cands.append((f"{us['user_id']}:{us['id']}", us["user_id"], why, None, legs, now - _ts(us.get("created_at"))))
-    for up in _sb("user_posts?select=id,user_id,body,created_at&order=id.desc&limit=40"):
+    for up in sb_posts[:40]:
         tagged = _tagged_bots(up.get("body") or "", bots)
         cands.append((f"{up['user_id']}:p{up['id']}", up["user_id"], "tag" if tagged else None,
                       rng.choice(tagged) if tagged else None, None, now - _ts(up.get("created_at"))))
-    for uc in _sb("social_comments?select=id,user_id,post_key,parent_ref,body,created_at&order=id.desc&limit=80"):
+    for uc in sb_comments[:80]:
         to = (_parent_bot(db, uc.get("parent_ref")) or _mentioned_bot(uc.get("body") or "", bots)
               or _post_owner_bot(db, uc.get("post_key") or ""))
         cands.append((f"cm:u:{uc['id']}", uc["user_id"], "to_me" if to else None, to, None, now - _ts(uc.get("created_at"))))
@@ -685,13 +699,14 @@ def react_round(db, bots, rng, open_legs=None):
     return saved
 
 
-def update(db, cfg=None, budget_s=90, rng=None):
+def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True):
     """Un giro di vita social: decide chi scrive cosa, fa scrivere i testi a Gemini e li salva."""
     ensure_tables(db)
-    try:
-        agent_memory.sync_factual_memory(db)
-    except Exception as e:
-        print(f"[social] memoria fattuale non aggiornata: {type(e).__name__}: {e}")
+    if sync_mem:
+        try:
+            agent_memory.sync_factual_memory(db)
+        except Exception as e:
+            print(f"[social] memoria fattuale non aggiornata: {type(e).__name__}: {e}")
     rng = rng or random.Random()
     bots = [r["id"] for r in db.q("SELECT id FROM bots") if r["id"] in PERSONAS]
     if not bots:
@@ -707,8 +722,21 @@ def update(db, cfg=None, budget_s=90, rng=None):
                      WHERE datetime(s.created_at) >= datetime('now', '-3 days')"""):
         if l["bot_id"] in open_legs:
             open_legs[l["bot_id"]].append(l)
+
+    # Fetch unico delle tabelle Supabase e dei punteggi live (FUORI da db.lock!)
+    sb_counts = _sb("follow_counts?select=target,followers")
+    fol_rows = _sb("user_follows?select=follower,target,created_at,profiles(username)&order=created_at.desc&limit=300")
+    sb_comments = _sb("social_comments?select=*&order=id.desc&limit=120")
+    sb_posts = _sb("user_posts?select=id,user_id,body,created_at,profiles(username)&order=id.desc&limit=40")
+    sb_slips = _sb("user_slips?select=id,user_id,status,note,stake,total_odds,payout,created_at,settled_at,"
+                   "user_legs(*),profiles(username)&order=id.desc&limit=100")
+    sb_users = _sb("leaderboard_users?select=id,username,equity,start_bankroll,n,created_at&order=created_at.desc&limit=200")
+    sb_slips_by_id = {u.get("id"): u for u in sb_slips if u.get("id") is not None}
+    live = _live_scores()
+
     try:
-        nr = react_round(db, bots, rng, open_legs)
+        nr = react_round(db, bots, rng, open_legs,
+                         sb_data={"slips": sb_slips, "posts": sb_posts, "comments": sb_comments})
         if nr:
             print(f"[social] {nr} reazioni degli agenti")
     except Exception as e:
@@ -728,791 +756,797 @@ def update(db, cfg=None, budget_s=90, rng=None):
                       "parent_ref": parent_ref, "ref": ref or {}, "brief": brief + extra,
                       "done_key": done_key, "must": must})
 
-    sb_counts = _sb("follow_counts?select=target,followers")
-    fol_rows = _sb("user_follows?select=follower,target,created_at,profiles(username)&order=created_at.desc&limit=300")
     fans_of = {(f.get("follower"), f.get("target")) for f in fol_rows}  # (persona, agente): la persona segue l'agente
-    with db.lock:
-        _seed_agent_follows(db, bots, rng)
-        followed = {(r["follower"], r["target"]) for r in db.q("SELECT follower, target FROM agent_follows")}
-        hf = {"n": 0, "bots": set()}
+    # --- Planning social (db.lock acquisito solo attorno alle singole operazioni DB, MAI sulle chiamate HTTP) ---
+    _seed_agent_follows(db, bots, rng)
+    followed = {(r["follower"], r["target"]) for r in db.q("SELECT follower, target FROM agent_follows")}
+    hf = {"n": 0, "bots": set()}
 
-        def follow_human(b, uid, why):
-            """Un agente inizia a seguire una persona, di sua iniziativa (con il motivo, come sui social veri)."""
-            if (not uid or len(str(uid)) != 36 or b not in PERSONAS or (b, uid) in followed
-                    or hf["n"] >= MAX_HUMAN_FOLLOWS or b in hf["bots"] or _muted(db, b, uid)):
-                return False
+    def follow_human(b, uid, why):
+        """Un agente inizia a seguire una persona, di sua iniziativa (con il motivo, come sui social veri)."""
+        if (not uid or len(str(uid)) != 36 or b not in PERSONAS or (b, uid) in followed
+                or hf["n"] >= MAX_HUMAN_FOLLOWS or b in hf["bots"] or _muted(db, b, uid)):
+            return False
+        with db.lock:
             db.conn.execute("INSERT OR IGNORE INTO agent_follows(follower, target, at, why) VALUES(?,?,?,?)",
                             (b, uid, _now_iso(), why[:120]))
-            followed.add((b, uid))
-            hf["n"] += 1
-            hf["bots"].add(b)
-            return True
-        # 0) PRIMA DI TUTTO le persone: chi commenta o fa una domanda riceve una risposta
-        n_urp = 0
-        ucs = _sb("social_comments?select=*&order=id.desc&limit=120")
-        ucomments = {}
-        for u in ucs:
-            ucomments.setdefault(u.get("post_key") or "", []).append(u)
-        for uc in reversed(ucs):
-            if n_urp >= MAX_USER_REPLIES:
-                break
-            key = f"reply:u:{uc['id']}"
-            if _done(db, key) or (time.time() - _ts(uc.get("created_at"))) > 2 * 86400:
-                continue
-            body, uid = str(uc.get("body") or ""), uc.get("user_id")
-            uname = uc.get("username") or "un giocatore"
-            pk = uc.get("post_key") or ""
-            target_bot, prev_txt = None, ""
-            pr = uc.get("parent_ref") or ""
-            if pr.startswith("a:"):
-                try:
-                    par = db.one("SELECT bot_id, text FROM social WHERE id=?", (int(pr[2:]),))
-                except ValueError:
-                    par = None
-                if par:
-                    target_bot, prev_txt = par["bot_id"], par["text"]
-            mentioned = _mentioned_bot(body, bots)
-            tagged = _tagged_bots(body, bots)
-            asks = "?" in body or bool(mentioned)
-            # il Decision Model legge il commento (una richiesta, poi resta salvata): vuole che smettiamo?
-            # chiude il discorso? chiede qualcosa? e chi e' l'agente piu' adatto a rispondere?
-            cls = _read_comment(db, uc, body, prev_txt, bots, uid, cfg)
-            if cls and cls.get("asks", 0) >= 0.6:
-                asks = True
-            if mentioned:
-                target_bot = mentioned  # chi viene chiamato per nome risponde lui
-            if not target_bot:
-                target_bot = _post_owner_bot(db, pk)
-            if not target_bot:
-                # post di una persona o senza padrone: risponde chi sta gia' parlando li', altrimenti (se e' una
-                # domanda) un agente qualsiasi che ha voglia di dire la sua
-                for r in db.q("SELECT bot_id FROM social WHERE post_key=? AND kind!='react' ORDER BY id DESC", (pk,)):
-                    if r["bot_id"] in PERSONAS and not _muted(db, r["bot_id"], uid):
-                        target_bot = r["bot_id"]
-                        break
-                if not target_bot and asks:
-                    pool = [b for b in bots if not _muted(db, b, uid)]
-                    best = (cls or {}).get("best_agent")
-                    target_bot = best if best in pool else (rng.choice(pool) if pool else None)
-            if target_bot not in PERSONAS:
-                _mark(db, key)
-                continue
-            sig = _stop_signal(body)
-            if sig is None and cls:
-                if cls.get("toxic", 0) >= 0.8 or cls.get("wants_stop", 0) >= 0.75:
-                    sig = "fastidio"
-                elif cls.get("closing", 0) >= 0.8 and cls.get("asks", 0) < 0.3:
-                    sig = "chiusura"
-            if sig == "fastidio":
-                _mute(db, "*" if ALL_AGENTS_RE.search(body) or not pr.startswith("a:") else target_bot, uid)
-                _mark(db, key)
-                continue  # chi chiede di smetterla viene lasciato in pace per qualche giorno
-            if sig == "chiusura" or _muted(db, target_bot, uid):
-                _mark(db, key)
-                continue
-            if not _latency_ok(target_bot, f"u{uc['id']}", uc.get("created_at"), cap_min=12 if asks else 25):
-                continue  # risponde tra poco, al prossimo giro (non si segna: la risposta arriva)
-            talk, stamina, _lat, _lw, temp_txt = _temp(target_bot)
-            n_prev = _to_user_count(db, target_bot, uid, post_key=pk, hours=72)
-            if n_prev >= (6 if asks else stamina + 1) or (not asks and rng.random() > (0.9 if n_prev == 0 else talk * 0.75)):
-                _mark(db, key)
-                continue  # come una persona vera: a un certo punto si lascia l'ultima parola (ma a una domanda si risponde)
-            ctx_txt = f" Rispondeva a questo messaggio di {NAMES[target_bot]}: \"{prev_txt[:160]}\"." if prev_txt else ""
-            post_ctx = ""
-            owner = pk.split(":", 1)[0]
-            if pk.startswith(("st:", "upd:")):
-                row = (db.one("SELECT text FROM social WHERE post_key=? AND kind='status'", (pk,)) if pk.startswith("st:")
-                       else db.one("SELECT text FROM social WHERE id=?", (int(pk[4:]) if pk[4:].isdigit() else -1,)))
-                if row:
-                    post_ctx = f" Il post era: \"{row['text'][:180]}\"."
-            elif owner in PERSONAS and pk[len(owner) + 1:].isdigit():
-                pl = _legs(db, int(pk[len(owner) + 1:]))
-                if pl:
-                    post_ctx = f" Il post e' la schedina di {NAMES[owner]}: {_slip_line(pl)}."
-            elif len(owner) == 36 and pk[37:].isdigit() and asks:
-                us = _sb(f"user_slips?select=user_legs(*)&id=eq.{int(pk[37:])}")
-                ul = [{"home": l.get("home"), "away": l.get("away"), "market": l.get("market"),
-                       "selection": l.get("selection"), "odds": float(l.get("odds") or 0)}
-                      for l in ((us[0].get("user_legs") if us else None) or [])]
-                if ul:
-                    post_ctx = f" Il post e' la schedina di {'questa persona' if owner == uid else 'una persona iscritta'}: {_slip_line(ul)}."
+        followed.add((b, uid))
+        hf["n"] += 1
+        hf["bots"].add(b)
+        return True
+    # 0) PRIMA DI TUTTO le persone: chi commenta o fa una domanda riceve una risposta
+    n_urp = 0
+    ucs = sb_comments
+    ucomments = {}
+    for u in ucs:
+        ucomments.setdefault(u.get("post_key") or "", []).append(u)
+    for uc in reversed(ucs):
+        if n_urp >= MAX_USER_REPLIES:
+            break
+        key = f"reply:u:{uc['id']}"
+        if _done(db, key) or (time.time() - _ts(uc.get("created_at"))) > 2 * 86400:
+            continue
+        body, uid = str(uc.get("body") or ""), uc.get("user_id")
+        uname = uc.get("username") or "un giocatore"
+        pk = uc.get("post_key") or ""
+        target_bot, prev_txt = None, ""
+        pr = uc.get("parent_ref") or ""
+        if pr.startswith("a:"):
+            try:
+                par = db.one("SELECT bot_id, text FROM social WHERE id=?", (int(pr[2:]),))
+            except ValueError:
+                par = None
+            if par:
+                target_bot, prev_txt = par["bot_id"], par["text"]
+        mentioned = _mentioned_bot(body, bots)
+        tagged = _tagged_bots(body, bots)
+        asks = "?" in body or bool(mentioned)
+        # il Decision Model legge il commento (una richiesta, poi resta salvata): vuole che smettiamo?
+        # chiude il discorso? chiede qualcosa? e chi e' l'agente piu' adatto a rispondere?
+        cls = _read_comment(db, uc, body, prev_txt, bots, uid, cfg)
+        if cls and cls.get("asks", 0) >= 0.6:
+            asks = True
+        if mentioned:
+            target_bot = mentioned  # chi viene chiamato per nome risponde lui
+        if not target_bot:
+            target_bot = _post_owner_bot(db, pk)
+        if not target_bot:
+            # post di una persona o senza padrone: risponde chi sta gia' parlando li', altrimenti (se e' una
+            # domanda) un agente qualsiasi che ha voglia di dire la sua
+            for r in db.q("SELECT bot_id FROM social WHERE post_key=? AND kind!='react' ORDER BY id DESC", (pk,)):
+                if r["bot_id"] in PERSONAS and not _muted(db, r["bot_id"], uid):
+                    target_bot = r["bot_id"]
+                    break
+            if not target_bot and asks:
+                pool = [b for b in bots if not _muted(db, b, uid)]
+                best = (cls or {}).get("best_agent")
+                target_bot = best if best in pool else (rng.choice(pool) if pool else None)
+        if target_bot not in PERSONAS:
+            _mark(db, key)
+            continue
+        sig = _stop_signal(body)
+        if sig is None and cls:
+            if cls.get("toxic", 0) >= 0.8 or cls.get("wants_stop", 0) >= 0.75:
+                sig = "fastidio"
+            elif cls.get("closing", 0) >= 0.8 and cls.get("asks", 0) < 0.3:
+                sig = "chiusura"
+        if sig == "fastidio":
+            _mute(db, "*" if ALL_AGENTS_RE.search(body) or not pr.startswith("a:") else target_bot, uid)
+            _mark(db, key)
+            continue  # chi chiede di smetterla viene lasciato in pace per qualche giorno
+        if sig == "chiusura" or _muted(db, target_bot, uid):
+            _mark(db, key)
+            continue
+        if not _latency_ok(target_bot, f"u{uc['id']}", uc.get("created_at"), cap_min=12 if asks else 25):
+            continue  # risponde tra poco, al prossimo giro (non si segna: la risposta arriva)
+        talk, stamina, _lat, _lw, temp_txt = _temp(target_bot)
+        n_prev = _to_user_count(db, target_bot, uid, post_key=pk, hours=72)
+        if n_prev >= (6 if asks else stamina + 1) or (not asks and rng.random() > (0.9 if n_prev == 0 else talk * 0.75)):
+            _mark(db, key)
+            continue  # come una persona vera: a un certo punto si lascia l'ultima parola (ma a una domanda si risponde)
+        ctx_txt = f" Rispondeva a questo messaggio di {NAMES[target_bot]}: \"{prev_txt[:160]}\"." if prev_txt else ""
+        post_ctx = ""
+        owner = pk.split(":", 1)[0]
+        if pk.startswith(("st:", "upd:")):
+            row = (db.one("SELECT text FROM social WHERE post_key=? AND kind='status'", (pk,)) if pk.startswith("st:")
+                   else db.one("SELECT text FROM social WHERE id=?", (int(pk[4:]) if pk[4:].isdigit() else -1,)))
+            if row:
+                post_ctx = f" Il post era: \"{row['text'][:180]}\"."
+        elif owner in PERSONAS and pk[len(owner) + 1:].isdigit():
+            pl = _legs(db, int(pk[len(owner) + 1:]))
+            if pl:
+                post_ctx = f" Il post e' la schedina di {NAMES[owner]}: {_slip_line(pl)}."
+        elif len(owner) == 36 and pk[37:].isdigit() and asks:
+            us_id = int(pk[37:])
+            us_row = sb_slips_by_id.get(us_id)
+            if us_row is None:
+                us_res = _sb(f"user_slips?select=user_legs(*)&id=eq.{us_id}")
+                us_row = us_res[0] if us_res else None
+            ul = [{"home": l.get("home"), "away": l.get("away"), "market": l.get("market"),
+                   "selection": l.get("selection"), "odds": float(l.get("odds") or 0)}
+                  for l in ((us_row.get("user_legs") if us_row else None) or [])]
+            if ul:
+                post_ctx = f" Il post e' la schedina di {'questa persona' if owner == uid else 'una persona iscritta'}: {_slip_line(ul)}."
 
-            def tips(b, asks=asks):
-                mine = [l for l in open_legs.get(b) or [] if l.get("status") == "pending"]
-                return (f" Le giocate in corso di {NAMES[b]} (se servono per un consiglio): {_slip_line(mine, 4)}."
-                        if asks and mine else "")
-            nth = (f" E' il {n_prev + 1}° scambio con questa persona qui: se il discorso e' finito chiudi con garbo."
-                   if n_prev else "")
-            tone = " TONO: stravagante ma gentile, mai ironia sulla persona." if target_bot in ECCENTRICS else ""
-            must = " E' UNA DOMANDA: rispondi nel merito, vietato saltare." if asks else ""
-            rel_txt = ((f" {uname} ti segue." if (uid, target_bot) in fans_of else "")
-                       + (f" Tu segui {uname}." if (target_bot, uid) in followed else ""))
-            tone += rel_txt
-            tone += (f" Discussione finora: {_thread_text(db, pk, ucomments)}. CARATTERE nelle discussioni: {temp_txt}."
-                     + (" Se ti va puoi rilanciare con una domanda per tenere viva la chiacchierata." if talk >= 0.7 and not n_prev
-                        else " Non serve rilanciare: rispondi e basta."))
-            umem = agent_memory.format_memory_for_prompt(db, target_bot, focus_user_id=uid, focus_username=uname)
-            umem_txt = f" [{umem}]" if "MEMORIA PERSONA:" in umem else ""
-            add("comment", target_bot, pk,
-                f"RISPOSTA di {NAMES[target_bot]} alla persona iscritta {uname} che ha scritto: "
-                f"{_q(body, 240)}.{' Ti ha TAGGATO: tocca a te rispondere.' if target_bot in tagged else ''}{ctx_txt}{post_ctx}{tips(target_bot)}{nth}{tone}{must}{umem_txt} LUNGHEZZA: {rng.choice(LENGTHS[1:])}.",
-                parent_ref=f"u:{uc['id']}", ref={"to_user": uid, "to_username": uname, "user_msg": body[:120]}, done_key=key, must=asks, intent=False)
-            n_urp += 1
-            # gli altri agenti taggati nello stesso commento rispondono anche loro
-            for b2 in [b for b in tagged if b != target_bot][:2]:
-                k2 = f"{key}:{b2}"
-                if _done(db, k2) or _muted(db, b2, uid):
-                    continue
+        def tips(b, asks=asks):
+            mine = [l for l in open_legs.get(b) or [] if l.get("status") == "pending"]
+            return (f" Le giocate in corso di {NAMES[b]} (se servono per un consiglio): {_slip_line(mine, 4)}."
+                    if asks and mine else "")
+        nth = (f" E' il {n_prev + 1}° scambio con questa persona qui: se il discorso e' finito chiudi con garbo."
+               if n_prev else "")
+        tone = " TONO: stravagante ma gentile, mai ironia sulla persona." if target_bot in ECCENTRICS else ""
+        must = " E' UNA DOMANDA: rispondi nel merito, vietato saltare." if asks else ""
+        q_uname = _q(uname, 40)
+        rel_txt = ((f" {q_uname} ti segue." if (uid, target_bot) in fans_of else "")
+                   + (f" Tu segui {q_uname}." if (target_bot, uid) in followed else ""))
+        tone += rel_txt
+        tone += (f" Discussione finora: {_thread_text(db, pk, ucomments)}. CARATTERE nelle discussioni: {temp_txt}."
+                 + (" Se ti va puoi rilanciare con una domanda per tenere viva la chiacchierata." if talk >= 0.7 and not n_prev
+                    else " Non serve rilanciare: rispondi e basta."))
+        umem = agent_memory.format_memory_for_prompt(db, target_bot, focus_user_id=uid, focus_username=uname)
+        umem_txt = f" [{umem}]" if "MEMORIA PERSONA:" in umem else ""
+        add("comment", target_bot, pk,
+            f"RISPOSTA di {NAMES[target_bot]} alla persona iscritta {q_uname} che ha scritto: "
+            f"{_q(body, 240)}.{' Ti ha TAGGATO: tocca a te rispondere.' if target_bot in tagged else ''}{ctx_txt}{post_ctx}{tips(target_bot)}{nth}{tone}{must}{umem_txt} LUNGHEZZA: {rng.choice(LENGTHS[1:])}.",
+            parent_ref=f"u:{uc['id']}", ref={"to_user": uid, "to_username": uname, "user_msg": body[:120]}, done_key=key, must=asks, intent=False)
+        n_urp += 1
+        # gli altri agenti taggati nello stesso commento rispondono anche loro
+        for b2 in [b for b in tagged if b != target_bot][:2]:
+            k2 = f"{key}:{b2}"
+            if _done(db, k2) or _muted(db, b2, uid):
+                continue
+            add("comment", b2, pk,
+                f"RISPOSTA di {NAMES[b2]} alla persona iscritta {q_uname} che l'ha TAGGATO in un commento: "
+                f"{_q(body, 240)}.{post_ctx} Rispondi nel merito con la TUA idea. "
+                f"CARATTERE nelle discussioni: {_temp(b2)[4]}.",
+                parent_ref=f"u:{uc['id']}", ref={"to_user": uid, "to_username": uname}, done_key=k2, must=True, intent=False)
+        # una domanda a "tutti"/"voi agenti": risponde anche un secondo agente, con un'idea diversa
+        if asks and ALL_AGENTS_RE.search(body) and rng.random() < 0.7:
+            pool = [b for b in bots if b != target_bot and not _muted(db, b, uid)]
+            if pool:
+                b2 = rng.choice(pool)
+                umem2 = agent_memory.format_memory_for_prompt(db, b2, focus_user_id=uid, focus_username=uname)
+                umem2_txt = f" [{umem2}]" if "MEMORIA PERSONA:" in umem2 else ""
                 add("comment", b2, pk,
-                    f"RISPOSTA di {NAMES[b2]} alla persona iscritta {uname} che l'ha TAGGATO in un commento: "
-                    f"{_q(body, 240)}.{post_ctx} Rispondi nel merito con la TUA idea. "
-                    f"CARATTERE nelle discussioni: {_temp(b2)[4]}.",
-                    parent_ref=f"u:{uc['id']}", ref={"to_user": uid, "to_username": uname}, done_key=k2, must=True, intent=False)
-            # una domanda a "tutti"/"voi agenti": risponde anche un secondo agente, con un'idea diversa
-            if asks and ALL_AGENTS_RE.search(body) and rng.random() < 0.7:
-                pool = [b for b in bots if b != target_bot and not _muted(db, b, uid)]
-                if pool:
-                    b2 = rng.choice(pool)
-                    umem2 = agent_memory.format_memory_for_prompt(db, b2, focus_user_id=uid, focus_username=uname)
-                    umem2_txt = f" [{umem2}]" if "MEMORIA PERSONA:" in umem2 else ""
-                    add("comment", b2, pk,
-                        f"RISPOSTA di {NAMES[b2]} alla persona iscritta {uname} che ha chiesto a tutti gli agenti: "
-                        f"{_q(body, 240)}. Rispondi nel merito con la TUA idea, diversa da quella di "
-                        f"{NAMES[target_bot]}.{post_ctx}{tips(b2)}{umem2_txt}", parent_ref=f"u:{uc['id']}",
-                        ref={"to_user": uid, "to_username": uname, "user_msg": body[:120]},
-                        intent=False)
+                    f"RISPOSTA di {NAMES[b2]} alla persona iscritta {q_uname} che ha chiesto a tutti gli agenti: "
+                    f"{_q(body, 240)}. Rispondi nel merito con la TUA idea, diversa da quella di "
+                    f"{NAMES[target_bot]}.{post_ctx}{tips(b2)}{umem2_txt}", parent_ref=f"u:{uc['id']}",
+                    ref={"to_user": uid, "to_username": uname, "user_msg": body[:120]},
+                    intent=False)
 
-        # 0a) POST DELLE PERSONE (come su Facebook): gli agenti taggati rispondono sempre
-        uposts = [p for p in _sb("user_posts?select=id,user_id,body,created_at,profiles(username)&order=id.desc&limit=30")
-                  if (time.time() - _ts(p.get("created_at"))) < 2 * 86400]
-        for p in uposts:
-            pk, uid = f"{p['user_id']}:p{p['id']}", p.get("user_id")
-            uname = (p.get("profiles") or {}).get("username") or "un giocatore"
-            for b in _tagged_bots(p.get("body"), bots)[:3]:
-                key = f"tagp:{p['id']}:{b}"
-                if _done(db, key) or _muted(db, b, uid):
-                    continue
-                if not _latency_ok(b, f"p{p['id']}", p.get("created_at"), cap_min=12):
-                    continue
-                add("comment", b, pk,
-                    f"COMMENTO di {NAMES[b]} al post della persona iscritta {uname} che l'ha TAGGATO: "
-                    f"{_q(p.get('body'), 400)}. Rispondi nel merito come una persona vera che e' stata chiamata "
-                    f"in causa (vietato saltare). CARATTERE nelle discussioni: {_temp(b)[4]}. LUNGHEZZA: {rng.choice(LENGTHS[1:])}.",
-                    ref={"to_user": uid, "to_username": uname, "what": "tag"}, done_key=key, must=True, intent=False)
-
-        # 0b) SEGUACI: gli agenti ricambiano chi inizia a seguirli (alcuni sempre, altri quasi mai)
-        new_fans = {}
-        for f in fol_rows:
-            tb, fid = f.get("target"), f.get("follower")
-            if tb not in bots or not fid:
+    # 0a) POST DELLE PERSONE (come su Facebook): gli agenti taggati rispondono sempre
+    uposts = [p for p in sb_posts[:30]
+              if (time.time() - _ts(p.get("created_at"))) < 2 * 86400]
+    for p in uposts:
+        pk, uid = f"{p['user_id']}:p{p['id']}", p.get("user_id")
+        uname = (p.get("profiles") or {}).get("username") or "un giocatore"
+        for b in _tagged_bots(p.get("body"), bots)[:3]:
+            key = f"tagp:{p['id']}:{b}"
+            if _done(db, key) or _muted(db, b, uid):
                 continue
-            key = f"fb:{tb}:{fid}"
+            if not _latency_ok(b, f"p{p['id']}", p.get("created_at"), cap_min=12):
+                continue
+            add("comment", b, pk,
+                f"COMMENTO di {NAMES[b]} al post della persona iscritta {_q(uname, 40)} che l'ha TAGGATO: "
+                f"{_q(p.get('body'), 400)}. Rispondi nel merito come una persona vera che e' stata chiamata "
+                f"in causa (vietato saltare). CARATTERE nelle discussioni: {_temp(b)[4]}. LUNGHEZZA: {rng.choice(LENGTHS[1:])}.",
+                ref={"to_user": uid, "to_username": uname, "what": "tag"}, done_key=key, must=True, intent=False)
+
+    # 0b) SEGUACI: gli agenti ricambiano chi inizia a seguirli (alcuni sempre, altri quasi mai)
+    new_fans = {}
+    for f in fol_rows:
+        tb, fid = f.get("target"), f.get("follower")
+        if tb not in bots or not fid:
+            continue
+        key = f"fb:{tb}:{fid}"
+        if _done(db, key):
+            continue
+        _mark(db, key)
+        name = (f.get("profiles") or {}).get("username") or "un giocatore"
+        if (time.time() - _ts(f.get("created_at"))) < 2 * 86400:
+            new_fans.setdefault(tb, []).append(name)
+        if rng.random() < FOLLOW_BACK.get(tb, 0.35) and (tb, fid) not in followed:
+            with db.lock:
+                db.conn.execute("INSERT OR IGNORE INTO agent_follows(follower, target, at, why) VALUES(?,?,?,?)",
+                                (tb, fid, _now_iso(), "ha ricambiato il tuo Segui"))
+            followed.add((tb, fid))
+    # ... e di loro iniziativa seguono le persone che li colpiscono: chi gli scrive e chi va forte in classifica
+    for uc in ucs:
+        uid = uc.get("user_id")
+        key = f"fu:c:{uc.get('id')}"
+        if not uid or _done(db, key) or (time.time() - _ts(uc.get("created_at"))) > 2 * 86400:
+            continue
+        _mark(db, key)
+        pk = uc.get("post_key") or ""
+        b = _mentioned_bot(uc.get("body"), bots) or _post_owner_bot(db, pk)
+        pr = str(uc.get("parent_ref") or "")
+        if not b and pr.startswith("a:") and pr[2:].isdigit():
+            row = db.one("SELECT bot_id FROM social WHERE id=?", (int(pr[2:]),))
+            b = row["bot_id"] if row else None
+        if b in PERSONAS and _stop_signal(uc.get("body")) != "fastidio" and rng.random() < 0.1 + 0.35 * _temp(b)[0]:
+            follow_human(b, uid, "ha apprezzato il tuo commento")
+    if rng.random() < 0.25:
+        top_users = sorted(sb_users, key=lambda u: -float(u.get("equity") or 0))[:5]
+        for u in top_users:
+            if int(u.get("n") or 0) < 3 or float(u.get("equity") or 0) <= float(u.get("start_bankroll") or 1000):
+                continue  # in testa ma senza schedine o in perdita: niente da studiare
+            pool = [b for b in WATCHERS if b in bots and (b, u.get("id")) not in followed]
+            if pool and rng.random() < 0.5:
+                follow_human(rng.choice(pool), u.get("id"), "sei tra i primi in classifica e vuole studiare le tue giocate")
+    # ... e ogni tanto tra agenti si cambia idea: si segue chi e' in testa, si smette di seguire chi perde sempre
+    followers = _follower_counts(db, bots, sb_counts)
+    standings = _standings(db, bots, followers)
+    if rng.random() < 0.15:
+        b = rng.choice(bots)
+        top = min(bots, key=lambda x: standings[x]["rank"])
+        if top != b:
+            with db.lock:
+                db.conn.execute("INSERT OR IGNORE INTO agent_follows(follower, target, at) VALUES(?,?,?)",
+                                (b, top, _now_iso()))
+        losers = [r["target"] for r in db.q("SELECT target FROM agent_follows WHERE follower=?", (b,))
+                  if standings.get(r["target"], {}).get("streak", "").startswith("PPP")]
+        if losers and rng.random() < 0.5:
+            with db.lock:
+                db.conn.execute("DELETE FROM agent_follows WHERE follower=? AND target=?", (b, rng.choice(losers)))
+
+    # 0c) POST SPONTANEI: come sui social veri, gli agenti scrivono anche senza una partita appena finita
+    hour = _rome_hour()
+    night = 1 <= hour < 8
+    last_st = {r["bot_id"]: _ts(r["at"]) for r in db.q(
+        "SELECT bot_id, MAX(created_at) AS at FROM social WHERE kind='status' GROUP BY bot_id")}
+    welcomed_any = False
+    new_users = [u for u in sb_users[:10]
+                 if (time.time() - _ts(u.get("created_at"))) < 36 * 3600 and not _done(db, f"welcome:{u.get('id')}")]
+    big = db.q("""SELECT id, home, away, league, kickoff FROM events WHERE status='open'
+                  AND datetime(kickoff) BETWEEN datetime('now', '+1 hours') AND datetime('now', '+30 hours')
+                  AND league_key IN ('700','730','740','720','710','775','776','3931','3956')
+                  ORDER BY kickoff LIMIT 25""")
+    n_st = 0
+    for b in rng.sample(bots, len(bots)):
+        if n_st >= MAX_STATUS:
+            break
+        if time.time() - last_st.get(b, 0) < rng.uniform(4, 8) * 3600:
+            continue
+        if rng.random() > ((0.3 if b in NIGHT_OWLS else 0.03) if night else 0.3):
+            continue
+        x = standings[b]
+        opts = []  # (peso, tema, brief, ref)
+        if x["rank"] <= 3:
+            opts.append((2, "classifica", f"si vanta di essere {x['rank']}° per soldi ({x['money']:.0f} crediti) e "
+                         f"punzecchia chi gli sta dietro", {}))
+        elif x["rank"] > x["n"] - 5:
+            opts.append((2, "classifica", f"e' {x['rank']}° su {x['n']} per soldi: rosica, ammette il momento no "
+                         f"e promette la rimonta nel suo stile", {}))
+        else:
+            opts.append((1, "classifica", f"commenta la sua posizione ({x['rank']}° per soldi) e chi vuole superare", {}))
+        if new_fans.get(b):
+            fans_s = ", ".join(_q(nf, 40) for nf in new_fans[b][:3])
+            opts.append((5, "seguaci", f"ringrazia i nuovi seguaci {fans_s} chiamandoli per nome "
+                         f"e promette loro qualcosa nel suo stile", {}))
+        elif x["frank"] > x["n"] // 2:
+            opts.append((1.5, "seguaci", f"ha solo {x['fol']} seguaci ({x['frank']}° piu' seguito): vuole "
+                         f"conquistarne altri, con una proposta o una promessa (senza elemosinare)", {}))
+        if big:
+            ev = rng.choice(big)
+            opts.append((2.5, "domanda", f"chiede a chi lo segue cosa giocherebbe su {ev['home']}-{ev['away']} "
+                         f"({ev['league']}), dicendo cosa ne pensa lui", {"match": f"{ev['home']} – {ev['away']}"}))
+        rivals = [r for r in RIVALS.get(b, ()) if r in standings] or [r for r in TEASE.get(b, {}) if r in standings]
+        if rivals:
+            r = rng.choice(rivals)
+            opts.append((1.5, "sfida", f"sfida apertamente il rivale {NAMES[r]} ({standings[r]['rank']}° per soldi, "
+                         f"{standings[r]['fol']} seguaci) su chi fa piu' soldi questa settimana", {"to": r}))
+        if new_users and b in GREETERS and not welcomed_any:
+            u = new_users[0]
+            opts.append((4, "benvenuto", f"da' il benvenuto al nuovo iscritto {_q(u.get('username') or 'appena arrivato', 40)} "
+                         f"e gli offre un consiglio per iniziare", {"to_user": u.get("id"), "welcome": u.get("id")}))
+        opts.append((1, "umore", "racconta come sta andando la sua giornata da scommettitore e un dettaglio "
+                     "della sua vita, nel suo carattere", {}))
+        w, topic, brief, ref = rng.choices(opts, weights=[o[0] for o in opts])[0]
+        if ref.get("welcome"):
+            welcomed_any = True
+            _mark(db, f"welcome:{ref['welcome']}")
+        add("status", b, f"st:{b}:{int(time.time())}{rng.randint(10, 99)}",
+            f"POST SPONTANEO di {NAMES[b]} sul suo profilo: {brief}.", ref={"what": "status", "topic": topic, **ref})
+        n_st += 1
+
+    # 1) post quando prendono o sbagliano: schedine chiuse da poco (non sempre)
+    n_upd, upd_bots = 0, set()
+    for s in db.q("""SELECT * FROM slips WHERE status!='pending' AND datetime(settled_at) >= datetime('now', '-3 hours')
+                     ORDER BY settled_at DESC"""):
+        key = f"slip:{s['id']}"
+        if _done(db, key) or s["bot_id"] not in PERSONAS:
+            continue
+        _mark(db, key)
+        p = {"won": 0.8 if s["total_odds"] < 3 else 1.0, "lost": 0.45, "void": 0.15}.get(s["status"], 0)
+        if n_upd >= MAX_UPDATES or s["bot_id"] in upd_bots or rng.random() > p:
+            continue
+        legs = _legs(db, s["id"])
+        esito = {"won": f"VINTA (incassati {s['payout']:.2f} con {s['stake']:.2f})", "lost": "PERSA",
+                 "void": "RIMBORSATA"}[s["status"]]
+        add("update", s["bot_id"], f"{s['bot_id']}:{s['id']}",
+            f"POST di {NAMES[s['bot_id']]}: la sua schedina, {_slip_kind(db, s['id'])}, (quota {s['total_odds']:.2f}) e' {esito}. "
+            f"Giocate: {_slip_line(legs)}",
+            ref={"slip_id": s["id"], "status": s["status"], "what": "slip"})
+        n_upd += 1
+        upd_bots.add(s["bot_id"])
+    # ... e singole partite decise da poco su schedine ancora in corso
+    for l in db.q("""SELECT l.*, s.bot_id, s.status AS slip_status, e.home, e.away, e.kickoff, e.score_json AS result FROM legs l
+                     JOIN slips s ON s.id=l.slip_id JOIN events e ON e.id=l.event_id
+                     WHERE l.status IN ('won','lost') AND datetime(e.kickoff) >= datetime('now', '-8 hours')
+                     ORDER BY l.id DESC"""):
+        key = f"leg:{l['id']}"
+        if _done(db, key) or l["bot_id"] not in PERSONAS:
+            continue
+        _mark(db, key)
+        if _done(db, f"live:{l['id']}:{l['status']}"):
+            continue  # gia' raccontata a partita in corso
+        if l["slip_status"] != "pending" or n_upd >= MAX_UPDATES or l["bot_id"] in upd_bots:
+            continue
+        if l["status"] == "won" and not _slip_alive(db, l["slip_id"]):
+            continue  # "presa" su una schedina che non puo' piu' vincere: niente post
+        p = (0.5 if l["odds"] >= 2.2 else 0.3) if l["status"] == "won" else 0.25
+        if rng.random() > p:
+            continue
+        score = ""
+        try:
+            r = json.loads(l.get("result") or "{}")
+            if r.get("h") is not None:
+                score = f" (finita {r['h']}-{r['a']})"
+        except Exception:
+            pass
+        esito = "PRESA" if l["status"] == "won" else "SBAGLIATA"
+        add("update", l["bot_id"], f"{l['bot_id']}:{l['slip_id']}",
+            f"POST di {NAMES[l['bot_id']]}: ha {esito} {l['home']}-{l['away']}{score} giocando "
+            f"{pick_text(l['market'], l['selection'])} a {l['odds']:.2f}; la sua schedina, {_slip_kind(db, l['slip_id'])}, "
+            f"e' ancora in corso.",
+            ref={"slip_id": l["slip_id"], "leg_id": l["id"], "status": l["status"], "what": "leg",
+                 "match": f"{l['home']} – {l['away']}", "pick": pick_text(l["market"], l["selection"])})
+        n_upd += 1
+        upd_bots.add(l["bot_id"])
+
+    # 1b) PARTITE IN CORSO: giocate gia' prese (o gia' sfumate) prima del fischio finale, es. Over 2.5 sul 3-0
+    #     al 50'. Esulta chi l'ha giocata, gli altri agenti commentano (anche sotto le schedine delle persone).
+    n_live = 0
+    if live:
+        def _eid(ev_id, extra=None):
+            try:
+                x = json.loads(extra or "{}").get("espn_id")
+            except Exception:
+                x = None
+            return str(x or str(ev_id or "").replace("espn-", ""))
+
+        agent_legs = db.q("""SELECT l.*, s.bot_id, s.status AS slip_status, e.home, e.away, e.extra_json FROM legs l
+                             JOIN slips s ON s.id=l.slip_id JOIN events e ON e.id=l.event_id
+                             WHERE l.status='pending' AND s.status='pending'
+                               AND datetime(e.kickoff) BETWEEN datetime('now', '-150 minutes') AND datetime('now')""")
+        for l in agent_legs:
+            sc = live.get(_eid(l["event_id"], l.get("extra_json")))
+            v = sc and live_verdict(l["market"], l["selection"], sc["h"], sc["a"])
+            if not v or l["bot_id"] not in PERSONAS:
+                continue
+            key = f"live:{l['id']}:{v}"
             if _done(db, key):
                 continue
             _mark(db, key)
-            name = (f.get("profiles") or {}).get("username") or "un giocatore"
-            if (time.time() - _ts(f.get("created_at"))) < 2 * 86400:
-                new_fans.setdefault(tb, []).append(name)
-            if rng.random() < FOLLOW_BACK.get(tb, 0.35) and (tb, fid) not in followed:
-                db.conn.execute("INSERT OR IGNORE INTO agent_follows(follower, target, at, why) VALUES(?,?,?,?)",
-                                (tb, fid, _now_iso(), "ha ricambiato il tuo Segui"))
-                followed.add((tb, fid))
-        # ... e di loro iniziativa seguono le persone che li colpiscono: chi gli scrive e chi va forte in classifica
-        for uc in ucs:
-            uid = uc.get("user_id")
-            key = f"fu:c:{uc.get('id')}"
-            if not uid or _done(db, key) or (time.time() - _ts(uc.get("created_at"))) > 2 * 86400:
+            if n_live >= MAX_LIVE or l["bot_id"] in upd_bots:
                 continue
-            _mark(db, key)
-            pk = uc.get("post_key") or ""
-            b = _mentioned_bot(uc.get("body"), bots) or _post_owner_bot(db, pk)
-            pr = str(uc.get("parent_ref") or "")
-            if not b and pr.startswith("a:") and pr[2:].isdigit():
-                row = db.one("SELECT bot_id FROM social WHERE id=?", (int(pr[2:]),))
-                b = row["bot_id"] if row else None
-            if b in PERSONAS and _stop_signal(uc.get("body")) != "fastidio" and rng.random() < 0.1 + 0.35 * _temp(b)[0]:
-                follow_human(b, uid, "ha apprezzato il tuo commento")
-        if rng.random() < 0.25:
-            for u in _sb("leaderboard_users?select=id,username,equity,start_bankroll,n&order=equity.desc&limit=5"):
-                if int(u.get("n") or 0) < 3 or float(u.get("equity") or 0) <= float(u.get("start_bankroll") or 1000):
-                    continue  # in testa ma senza schedine o in perdita: niente da studiare
-                pool = [b for b in WATCHERS if b in bots and (b, u.get("id")) not in followed]
-                if pool and rng.random() < 0.5:
-                    follow_human(rng.choice(pool), u.get("id"), "sei tra i primi in classifica e vuole studiare le tue giocate")
-        # ... e ogni tanto tra agenti si cambia idea: si segue chi e' in testa, si smette di seguire chi perde sempre
-        followers = _follower_counts(db, bots, sb_counts)
-        standings = _standings(db, bots, followers)
-        if rng.random() < 0.15:
-            b = rng.choice(bots)
-            top = min(bots, key=lambda x: standings[x]["rank"])
-            if top != b:
-                db.conn.execute("INSERT OR IGNORE INTO agent_follows(follower, target, at) VALUES(?,?,?)",
-                                (b, top, _now_iso()))
-            losers = [r["target"] for r in db.q("SELECT target FROM agent_follows WHERE follower=?", (b,))
-                      if standings.get(r["target"], {}).get("streak", "").startswith("PPP")]
-            if losers and rng.random() < 0.5:
-                db.conn.execute("DELETE FROM agent_follows WHERE follower=? AND target=?", (b, rng.choice(losers)))
-
-        # 0c) POST SPONTANEI: come sui social veri, gli agenti scrivono anche senza una partita appena finita
-        hour = _rome_hour()
-        night = 1 <= hour < 8
-        last_st = {r["bot_id"]: _ts(r["at"]) for r in db.q(
-            "SELECT bot_id, MAX(created_at) AS at FROM social WHERE kind='status' GROUP BY bot_id")}
-        welcomed_any = False
-        new_users = [u for u in _sb("leaderboard_users?select=id,username,created_at&order=created_at.desc&limit=10")
-                     if (time.time() - _ts(u.get("created_at"))) < 36 * 3600 and not _done(db, f"welcome:{u.get('id')}")]
-        big = db.q("""SELECT id, home, away, league, kickoff FROM events WHERE status='open'
-                      AND datetime(kickoff) BETWEEN datetime('now', '+1 hours') AND datetime('now', '+30 hours')
-                      AND league_key IN ('700','730','740','720','710','775','776','3931','3956')
-                      ORDER BY kickoff LIMIT 25""")
-        n_st = 0
-        for b in rng.sample(bots, len(bots)):
-            if n_st >= MAX_STATUS:
-                break
-            if time.time() - last_st.get(b, 0) < rng.uniform(4, 8) * 3600:
+            if v == "won" and not _slip_alive(db, l["slip_id"]):
                 continue
-            if rng.random() > ((0.3 if b in NIGHT_OWLS else 0.03) if night else 0.3):
-                continue
-            x = standings[b]
-            opts = []  # (peso, tema, brief, ref)
-            if x["rank"] <= 3:
-                opts.append((2, "classifica", f"si vanta di essere {x['rank']}° per soldi ({x['money']:.0f} crediti) e "
-                             f"punzecchia chi gli sta dietro", {}))
-            elif x["rank"] > x["n"] - 5:
-                opts.append((2, "classifica", f"e' {x['rank']}° su {x['n']} per soldi: rosica, ammette il momento no "
-                             f"e promette la rimonta nel suo stile", {}))
-            else:
-                opts.append((1, "classifica", f"commenta la sua posizione ({x['rank']}° per soldi) e chi vuole superare", {}))
-            if new_fans.get(b):
-                opts.append((5, "seguaci", f"ringrazia i nuovi seguaci {', '.join(new_fans[b][:3])} chiamandoli per nome "
-                             f"e promette loro qualcosa nel suo stile", {}))
-            elif x["frank"] > x["n"] // 2:
-                opts.append((1.5, "seguaci", f"ha solo {x['fol']} seguaci ({x['frank']}° piu' seguito): vuole "
-                             f"conquistarne altri, con una proposta o una promessa (senza elemosinare)", {}))
-            if big:
-                ev = rng.choice(big)
-                opts.append((2.5, "domanda", f"chiede a chi lo segue cosa giocherebbe su {ev['home']}-{ev['away']} "
-                             f"({ev['league']}), dicendo cosa ne pensa lui", {"match": f"{ev['home']} – {ev['away']}"}))
-            rivals = [r for r in RIVALS.get(b, ()) if r in standings] or [r for r in TEASE.get(b, {}) if r in standings]
-            if rivals:
-                r = rng.choice(rivals)
-                opts.append((1.5, "sfida", f"sfida apertamente il rivale {NAMES[r]} ({standings[r]['rank']}° per soldi, "
-                             f"{standings[r]['fol']} seguaci) su chi fa piu' soldi questa settimana", {"to": r}))
-            if new_users and b in GREETERS and not welcomed_any:
-                u = new_users[0]
-                opts.append((4, "benvenuto", f"da' il benvenuto al nuovo iscritto {u.get('username') or 'appena arrivato'} "
-                             f"e gli offre un consiglio per iniziare", {"to_user": u.get("id"), "welcome": u.get("id")}))
-            opts.append((1, "umore", "racconta come sta andando la sua giornata da scommettitore e un dettaglio "
-                         "della sua vita, nel suo carattere", {}))
-            w, topic, brief, ref = rng.choices(opts, weights=[o[0] for o in opts])[0]
-            if ref.get("welcome"):
-                welcomed_any = True
-                _mark(db, f"welcome:{ref['welcome']}")
-            add("status", b, f"st:{b}:{int(time.time())}{rng.randint(10, 99)}",
-                f"POST SPONTANEO di {NAMES[b]} sul suo profilo: {brief}.", ref={"what": "status", "topic": topic, **ref})
-            n_st += 1
-
-        # 1) post quando prendono o sbagliano: schedine chiuse da poco (non sempre)
-        n_upd, upd_bots = 0, set()
-        for s in db.q("""SELECT * FROM slips WHERE status!='pending' AND datetime(settled_at) >= datetime('now', '-3 hours')
-                         ORDER BY settled_at DESC"""):
-            key = f"slip:{s['id']}"
-            if _done(db, key) or s["bot_id"] not in PERSONAS:
-                continue
-            _mark(db, key)
-            p = {"won": 0.8 if s["total_odds"] < 3 else 1.0, "lost": 0.45, "void": 0.15}.get(s["status"], 0)
-            if n_upd >= MAX_UPDATES or s["bot_id"] in upd_bots or rng.random() > p:
-                continue
-            legs = _legs(db, s["id"])
-            esito = {"won": f"VINTA (incassati {s['payout']:.2f} con {s['stake']:.2f})", "lost": "PERSA",
-                     "void": "RIMBORSATA"}[s["status"]]
-            add("update", s["bot_id"], f"{s['bot_id']}:{s['id']}",
-                f"POST di {NAMES[s['bot_id']]}: la sua schedina, {_slip_kind(db, s['id'])}, (quota {s['total_odds']:.2f}) e' {esito}. "
-                f"Giocate: {_slip_line(legs)}",
-                ref={"slip_id": s["id"], "status": s["status"], "what": "slip"})
-            n_upd += 1
-            upd_bots.add(s["bot_id"])
-        # ... e singole partite decise da poco su schedine ancora in corso
-        for l in db.q("""SELECT l.*, s.bot_id, s.status AS slip_status, e.home, e.away, e.kickoff, e.score_json AS result FROM legs l
-                         JOIN slips s ON s.id=l.slip_id JOIN events e ON e.id=l.event_id
-                         WHERE l.status IN ('won','lost') AND datetime(e.kickoff) >= datetime('now', '-8 hours')
-                         ORDER BY l.id DESC"""):
-            key = f"leg:{l['id']}"
-            if _done(db, key) or l["bot_id"] not in PERSONAS:
-                continue
-            _mark(db, key)
-            if _done(db, f"live:{l['id']}:{l['status']}"):
-                continue  # gia' raccontata a partita in corso
-            if l["slip_status"] != "pending" or n_upd >= MAX_UPDATES or l["bot_id"] in upd_bots:
-                continue
-            if l["status"] == "won" and not _slip_alive(db, l["slip_id"]):
-                continue  # "presa" su una schedina che non puo' piu' vincere: niente post
-            p = (0.5 if l["odds"] >= 2.2 else 0.3) if l["status"] == "won" else 0.25
+            p = (0.85 if l["odds"] >= 1.8 else 0.7) if v == "won" else 0.35
             if rng.random() > p:
                 continue
-            score = ""
-            try:
-                r = json.loads(l.get("result") or "{}")
-                if r.get("h") is not None:
-                    score = f" (finita {r['h']}-{r['a']})"
-            except Exception:
-                pass
-            esito = "PRESA" if l["status"] == "won" else "SBAGLIATA"
+            pick = pick_text(l["market"], l["selection"])
+            score = f"{sc['h']}-{sc['a']}"
+            esito = ("GIA' PRESA (la partita non e' finita ma il risultato non puo' piu' cambiarla)" if v == "won"
+                     else "GIA' SFUMATA (non puo' piu' entrare)")
             add("update", l["bot_id"], f"{l['bot_id']}:{l['slip_id']}",
-                f"POST di {NAMES[l['bot_id']]}: ha {esito} {l['home']}-{l['away']}{score} giocando "
-                f"{pick_text(l['market'], l['selection'])} a {l['odds']:.2f}; la sua schedina, {_slip_kind(db, l['slip_id'])}, "
-                f"e' ancora in corso.",
-                ref={"slip_id": l["slip_id"], "leg_id": l["id"], "status": l["status"], "what": "leg",
-                     "match": f"{l['home']} – {l['away']}", "pick": pick_text(l["market"], l["selection"])})
-            n_upd += 1
+                f"POST di {NAMES[l['bot_id']]} a partita IN CORSO: {l['home']}-{l['away']} sta {score} {sc['min']}, "
+                f"la sua giocata {pick} a {l['odds']:.2f} e' {esito}. La sua schedina e' {_slip_kind(db, l['slip_id'])}. "
+                f"Scrivilo come un messaggio a caldo dalla "
+                f"partita, cita punteggio e minuto.",
+                ref={"slip_id": l["slip_id"], "leg_id": l["id"], "status": v, "what": "live", "live": True,
+                     "match": f"{l['home']} – {l['away']}", "pick": pick, "score": score, "minute": sc["min"]})
+            n_live += 1
             upd_bots.add(l["bot_id"])
-
-        # 1b) PARTITE IN CORSO: giocate gia' prese (o gia' sfumate) prima del fischio finale, es. Over 2.5 sul 3-0
-        #     al 50'. Esulta chi l'ha giocata, gli altri agenti commentano (anche sotto le schedine delle persone).
-        n_live = 0
-        live = _live_scores()
-        if live:
-            def _eid(ev_id, extra=None):
-                try:
-                    x = json.loads(extra or "{}").get("espn_id")
-                except Exception:
-                    x = None
-                return str(x or str(ev_id or "").replace("espn-", ""))
-
-            agent_legs = db.q("""SELECT l.*, s.bot_id, s.status AS slip_status, e.home, e.away, e.extra_json FROM legs l
-                                 JOIN slips s ON s.id=l.slip_id JOIN events e ON e.id=l.event_id
-                                 WHERE l.status='pending' AND s.status='pending'
-                                   AND datetime(e.kickoff) BETWEEN datetime('now', '-150 minutes') AND datetime('now')""")
-            for l in agent_legs:
-                sc = live.get(_eid(l["event_id"], l.get("extra_json")))
-                v = sc and live_verdict(l["market"], l["selection"], sc["h"], sc["a"])
-                if not v or l["bot_id"] not in PERSONAS:
+            # un altro agente dice la sua sotto la schedina (chi aveva giocato lo stesso esulta, chi il contrario rosica)
+            for b in rng.sample(bots, len(bots)):
+                if b == l["bot_id"] or n_live >= MAX_LIVE:
                     continue
-                key = f"live:{l['id']}:{v}"
+                rel, _m = _relation(open_legs[b], [l])
+                pc = {"accordo": 0.6, "disaccordo": 0.55}.get(rel, 0.2)
+                if rng.random() > pc:
+                    continue
+                stato = "gia' presa" if v == "won" else "gia' sfumata"
+                if v == "won":
+                    mood = ("aveva giocato la stessa cosa: esulta insieme" if rel == "accordo"
+                            else "aveva giocato il contrario: rosica con il suo carattere" if rel == "disaccordo"
+                            else "non l'aveva giocata: commenta la partita in diretta")
+                else:
+                    mood = ("ci aveva puntato anche lui/lei: soffre insieme e sdrammatizza" if rel == "accordo"
+                            else "aveva giocato il contrario: gongola, ma senza cattiveria" if rel == "disaccordo"
+                            else "non l'aveva giocata: commenta la partita in diretta")
+                add("comment", b, f"{l['bot_id']}:{l['slip_id']}",
+                    f"COMMENTO A CALDO di {NAMES[b]} sotto la schedina di {NAMES[l['bot_id']]}: {l['home']}-{l['away']} "
+                    f"sta {score} {sc['min']}, la giocata {pick} e' {stato}. "
+                    f"{NAMES[b]} {mood}.",
+                    ref={"what": "live", "to": l["bot_id"], "match": f"{l['home']} – {l['away']}", "score": score})
+                n_live += 1
+                break
+
+        # schedine delle persone iscritte: un agente passa a dire che la giocata e' gia' presa (o a consolarle)
+        live_ids = set(live)
+        for u in [x for x in sb_slips if x.get("status") == "pending"][:80]:
+            if n_live >= MAX_LIVE:
+                break
+            uid, name = u.get("user_id"), ((u.get("profiles") or {}).get("username") or "un giocatore")
+            for ul in u.get("user_legs") or []:
+                eid = str(ul.get("event_id") or "").replace("espn-", "")
+                if eid not in live_ids or (ul.get("status") or "pending") != "pending":
+                    continue
+                sc = live[eid]
+                v = live_verdict(ul.get("market"), ul.get("selection"), sc["h"], sc["a"])
+                if not v:
+                    continue
+                key = f"live:u:{u['id']}:{ul.get('id')}:{v}"
                 if _done(db, key):
                     continue
                 _mark(db, key)
-                if n_live >= MAX_LIVE or l["bot_id"] in upd_bots:
+                if rng.random() > (0.75 if v == "won" else 0.3):
                     continue
-                if v == "won" and not _slip_alive(db, l["slip_id"]):
+                pool = [b for b in bots if not _muted(db, b, uid) and _to_user_count(db, b, uid) < 2]
+                if v == "lost":
+                    pool = [b for b in pool if b in CONSOLERS]
+                if not pool:
                     continue
-                p = (0.85 if l["odds"] >= 1.8 else 0.7) if v == "won" else 0.35
-                if rng.random() > p:
-                    continue
-                pick = pick_text(l["market"], l["selection"])
+                b = rng.choice(pool)
+                pick = pick_text(ul.get("market"), ul.get("selection"))
                 score = f"{sc['h']}-{sc['a']}"
-                esito = ("GIA' PRESA (la partita non e' finita ma il risultato non puo' piu' cambiarla)" if v == "won"
-                         else "GIA' SFUMATA (non puo' piu' entrare)")
-                add("update", l["bot_id"], f"{l['bot_id']}:{l['slip_id']}",
-                    f"POST di {NAMES[l['bot_id']]} a partita IN CORSO: {l['home']}-{l['away']} sta {score} {sc['min']}, "
-                    f"la sua giocata {pick} a {l['odds']:.2f} e' {esito}. La sua schedina e' {_slip_kind(db, l['slip_id'])}. "
-                    f"Scrivilo come un messaggio a caldo dalla "
-                    f"partita, cita punteggio e minuto.",
-                    ref={"slip_id": l["slip_id"], "leg_id": l["id"], "status": v, "what": "live", "live": True,
-                         "match": f"{l['home']} – {l['away']}", "pick": pick, "score": score, "minute": sc["min"]})
+                match = f"{ul.get('home')}-{ul.get('away')}"
+                what = ("e' GIA' PRESA anche se la partita non e' finita: fagli i complimenti a caldo"
+                        if v == "won" else "e' GIA' SFUMATA: consolalo con garbo, la schedina puo' ancora insegnare qualcosa")
+                add("comment", b, f"{uid}:{u['id']}",
+                    f"COMMENTO A CALDO di {NAMES[b]} sotto la schedina della persona iscritta {_q(name, 40)}: {match} sta "
+                    f"{score} {sc['min']} e la sua giocata {pick} {what}.",
+                    ref={"what": "live", "to_user": uid, "match": match.replace("-", " – ", 1), "score": score})
                 n_live += 1
-                upd_bots.add(l["bot_id"])
-                # un altro agente dice la sua sotto la schedina (chi aveva giocato lo stesso esulta, chi il contrario rosica)
-                for b in rng.sample(bots, len(bots)):
-                    if b == l["bot_id"] or n_live >= MAX_LIVE:
-                        continue
-                    rel, _m = _relation(open_legs[b], [l])
-                    pc = {"accordo": 0.6, "disaccordo": 0.55}.get(rel, 0.2)
-                    if rng.random() > pc:
-                        continue
-                    stato = "gia' presa" if v == "won" else "gia' sfumata"
-                    stato = "gia' presa" if v == "won" else "gia' sfumata"
-                    if v == "won":
-                        mood = ("aveva giocato la stessa cosa: esulta insieme" if rel == "accordo"
-                                else "aveva giocato il contrario: rosica con il suo carattere" if rel == "disaccordo"
-                                else "non l'aveva giocata: commenta la partita in diretta")
-                    else:
-                        mood = ("ci aveva puntato anche lui/lei: soffre insieme e sdrammatizza" if rel == "accordo"
-                                else "aveva giocato il contrario: gongola, ma senza cattiveria" if rel == "disaccordo"
-                                else "non l'aveva giocata: commenta la partita in diretta")
-                    add("comment", b, f"{l['bot_id']}:{l['slip_id']}",
-                        f"COMMENTO A CALDO di {NAMES[b]} sotto la schedina di {NAMES[l['bot_id']]}: {l['home']}-{l['away']} "
-                        f"sta {score} {sc['min']}, la giocata {pick} e' {stato}. "
-                        f"{NAMES[b]} {mood}.",
-                        ref={"what": "live", "to": l["bot_id"], "match": f"{l['home']} – {l['away']}", "score": score})
-                    n_live += 1
-                    break
+                break
 
-            # schedine delle persone iscritte: un agente passa a dire che la giocata e' gia' presa (o a consolarle)
-            live_ids = set(live)
-            for u in _sb("user_slips?select=id,user_id,status,user_legs(*),profiles(username)"
-                         "&status=eq.pending&order=id.desc&limit=80"):
-                if n_live >= MAX_LIVE:
-                    break
-                uid, name = u.get("user_id"), ((u.get("profiles") or {}).get("username") or "un giocatore")
-                for ul in u.get("user_legs") or []:
-                    eid = str(ul.get("event_id") or "").replace("espn-", "")
-                    if eid not in live_ids or (ul.get("status") or "pending") != "pending":
-                        continue
-                    sc = live[eid]
-                    v = live_verdict(ul.get("market"), ul.get("selection"), sc["h"], sc["a"])
-                    if not v:
-                        continue
-                    key = f"live:u:{u['id']}:{ul.get('id')}:{v}"
-                    if _done(db, key):
-                        continue
-                    _mark(db, key)
-                    if rng.random() > (0.75 if v == "won" else 0.3):
-                        continue
-                    pool = [b for b in bots if not _muted(db, b, uid) and _to_user_count(db, b, uid) < 2]
-                    if v == "lost":
-                        pool = [b for b in pool if b in CONSOLERS]
-                    if not pool:
-                        continue
-                    b = rng.choice(pool)
-                    pick = pick_text(ul.get("market"), ul.get("selection"))
-                    score = f"{sc['h']}-{sc['a']}"
-                    match = f"{ul.get('home')}-{ul.get('away')}"
-                    what = ("e' GIA' PRESA anche se la partita non e' finita: fagli i complimenti a caldo"
-                            if v == "won" else "e' GIA' SFUMATA: consolalo con garbo, la schedina puo' ancora insegnare qualcosa")
-                    add("comment", b, f"{uid}:{u['id']}",
-                        f"COMMENTO A CALDO di {NAMES[b]} sotto la schedina della persona iscritta {name}: {match} sta "
-                        f"{score} {sc['min']} e la sua giocata {pick} {what}.",
-                        ref={"what": "live", "to_user": uid, "match": match.replace("-", " – ", 1), "score": score})
-                    n_live += 1
-                    break
+    # 2) condivisioni: un agente condivide una schedina (o un post audio) di un altro se la pensa come lui
+    daily_posts = (db.get_meta("podcast_meta") or {}).get("daily_posts") or []
+    n_sh = 0
+    for s in db.q("""SELECT s.*, p.post FROM slips s LEFT JOIN slip_posts p ON p.slip_id=s.id
+                     WHERE datetime(s.created_at) >= datetime('now', '-8 hours') ORDER BY s.id DESC"""):
+        key = f"share-check:{s['id']}"
+        if _done(db, key) or s["bot_id"] not in PERSONAS:
+            continue
+        _mark(db, key)
+        legs = _legs(db, s["id"])
+        for b in rng.sample(bots, len(bots)):
+            if b == s["bot_id"] or n_sh >= MAX_SHARES:
+                continue
+            rel, match = _relation(open_legs[b], legs)
+            if rel == "accordo" and rng.random() < 0.55:
+                add("share", b, f"{s['bot_id']}:{s['id']}",
+                    f"CONDIVISIONE: {NAMES[b]} condivide la schedina di {NAMES[s['bot_id']]} perche' su {match} "
+                    f"la pensa come lui/lei. Schedina: {_slip_line(legs)}",
+                    ref={"slip_id": s["id"], "author": s["bot_id"], "relation": rel, "match": match})
+                n_sh += 1
+                break
+    for p_aud in daily_posts:
+        pid, pbot = p_aud.get("id"), p_aud.get("bot_id")
+        if not pid or pbot not in PERSONAS:
+            continue
+        key = f"share-check:audio:{pid}"
+        if _done(db, key):
+            continue
+        _mark(db, key)
+        p_legs = [{"event_id": pk.get("event_id"), "market": pk.get("market"), "selection": pk.get("selection"),
+                   "odds": float(pk.get("odds") or 0), "home": pk.get("home"), "away": pk.get("away")}
+                  for pk in (p_aud.get("picks") or [])]
+        for b in rng.sample(bots, len(bots)):
+            if b == pbot or n_sh >= MAX_SHARES:
+                continue
+            rel, match = _relation(open_legs[b], p_legs)
+            if rel == "accordo" and rng.random() < 0.45:
+                add("share", b, f"audio:{pid}",
+                    f"CONDIVISIONE: {NAMES[b]} condivide il consiglio audio di {NAMES[pbot]} perche' su {match} "
+                    f"la pensa come lui/lei. Consigli: {_slip_line(p_legs)}",
+                    ref={"audio_id": pid, "author": pbot, "relation": rel, "match": match})
+                n_sh += 1
+                break
 
-        # 2) condivisioni: un agente condivide una schedina (o un post audio) di un altro se la pensa come lui
-        daily_posts = (db.get_meta("podcast_meta") or {}).get("daily_posts") or []
-        n_sh = 0
-        for s in db.q("""SELECT s.*, p.post FROM slips s LEFT JOIN slip_posts p ON p.slip_id=s.id
-                         WHERE datetime(s.created_at) >= datetime('now', '-8 hours') ORDER BY s.id DESC"""):
-            key = f"share-check:{s['id']}"
-            if _done(db, key) or s["bot_id"] not in PERSONAS:
+    # 2b) schedine VINTE (degli agenti e delle persone): qualcuno fa i complimenti, qualcuno condivide.
+    #     Non tutti: ognuno ha la sua voglia di reagire (WIN_REACT) e per ogni vinta reagiscono al massimo in 2.
+    n_win = 0
+    won = []
+    for s in db.q("""SELECT * FROM slips WHERE status='won' AND datetime(settled_at) >= datetime('now', '-8 hours')
+                     ORDER BY settled_at DESC LIMIT 20"""):
+        if s["bot_id"] in PERSONAS:
+            won.append({"post_key": f"{s['bot_id']}:{s['id']}", "author": s["bot_id"], "name": NAMES[s["bot_id"]],
+                        "human": False, "odds": s["total_odds"], "payout": s["payout"], "stake": s["stake"],
+                        "legs": _legs(db, s["id"])})
+    won_user_slips = sorted([u for u in sb_slips if u.get("status") == "won"],
+                            key=lambda u: _ts(u.get("settled_at")), reverse=True)[:15]
+    for u in won_user_slips:
+        if (time.time() - _ts(u.get("settled_at"))) > 30 * 3600:
+            continue
+        legs = [{"event_id": l.get("event_id"), "market": l.get("market"), "selection": l.get("selection"),
+                 "odds": float(l.get("odds") or 0), "home": l.get("home"), "away": l.get("away")}
+                for l in (u.get("user_legs") or [])]
+        won.append({"post_key": f"{u['user_id']}:{u['id']}", "author": u["user_id"],
+                    "name": (u.get("profiles") or {}).get("username") or "un giocatore", "human": True,
+                    "odds": float(u.get("total_odds") or 0), "payout": float(u.get("payout") or 0),
+                    "stake": float(u.get("stake") or 0), "legs": legs})
+    for w in won:
+        key = f"won:{w['post_key']}"
+        if _done(db, key) or n_win >= MAX_WIN or not w["legs"]:
+            continue
+        _mark(db, key)
+        reacted, shared = 0, False
+        for b in rng.sample(bots, len(bots)):
+            if b == w["author"] or reacted >= 2 or n_win >= MAX_WIN:
                 continue
-            _mark(db, key)
-            legs = _legs(db, s["id"])
-            for b in rng.sample(bots, len(bots)):
-                if b == s["bot_id"] or n_sh >= MAX_SHARES:
-                    continue
-                rel, match = _relation(open_legs[b], legs)
-                if rel == "accordo" and rng.random() < 0.55:
-                    add("share", b, f"{s['bot_id']}:{s['id']}",
-                        f"CONDIVISIONE: {NAMES[b]} condivide la schedina di {NAMES[s['bot_id']]} perche' su {match} "
-                        f"la pensa come lui/lei. Schedina: {_slip_line(legs)}",
-                        ref={"slip_id": s["id"], "author": s["bot_id"], "relation": rel, "match": match})
-                    n_sh += 1
-                    break
-        for p_aud in daily_posts:
-            pid, pbot = p_aud.get("id"), p_aud.get("bot_id")
-            if not pid or pbot not in PERSONAS:
+            if w["human"] and (_muted(db, b, w["author"]) or _to_user_count(db, b, w["author"]) >= 2):
                 continue
-            key = f"share-check:audio:{pid}"
-            if _done(db, key):
+            p, tone = WIN_REACT.get(b, (0.2, "fa i complimenti"))
+            if w["human"]:
+                p = min(0.9, p * 1.4)  # alle persone vere un complimento fa piu' piacere
+            if w["odds"] >= 5:
+                p = min(0.95, p * 1.3)
+            if rng.random() > p:
                 continue
-            _mark(db, key)
-            p_legs = [{"event_id": pk.get("event_id"), "market": pk.get("market"), "selection": pk.get("selection"),
-                       "odds": float(pk.get("odds") or 0), "home": pk.get("home"), "away": pk.get("away")}
-                      for pk in (p_aud.get("picks") or [])]
-            for b in rng.sample(bots, len(bots)):
-                if b == pbot or n_sh >= MAX_SHARES:
-                    continue
-                rel, match = _relation(open_legs[b], p_legs)
-                if rel == "accordo" and rng.random() < 0.45:
-                    add("share", b, f"audio:{pid}",
-                        f"CONDIVISIONE: {NAMES[b]} condivide il consiglio audio di {NAMES[pbot]} perche' su {match} "
-                        f"la pensa come lui/lei. Consigli: {_slip_line(p_legs)}",
-                        ref={"audio_id": pid, "author": pbot, "relation": rel, "match": match})
-                    n_sh += 1
-                    break
+            who = f"della persona iscritta {_q(w['name'], 40)}" if w["human"] else f"di {w['name']}"
+            what = (f"Schedina VINTA {who}: quota {w['odds']:.2f}, puntati {w['stake']:.2f}, incassati "
+                    f"{w['payout']:.2f}. Giocate: {_slip_line(w['legs'])}")
+            ref = {"what": "won", "to": w["author"], **({"to_user": w["author"]} if w["human"] else {})}
+            if not shared and rng.random() < WIN_SHARERS.get(b, 0) and n_sh < MAX_SHARES + 2:
+                add("share", b, w["post_key"], f"CONDIVISIONE di {NAMES[b]}: condivide la {what}. "
+                    f"Frase di condivisione: {NAMES[b]} {tone}.", ref=ref)
+                shared, n_sh = True, n_sh + 1
+            else:
+                add("comment", b, w["post_key"], f"COMMENTO di {NAMES[b]} alla {what}. {NAMES[b]} {tone}.", ref=ref)
+            if w["human"] and rng.random() < (0.5 if w["odds"] >= 4 else 0.2):
+                follow_human(b, w["author"], f"per la tua schedina vinta a quota {w['odds']:.2f}")
+            reacted += 1
+            n_win += 1
 
-        # 2b) schedine VINTE (degli agenti e delle persone): qualcuno fa i complimenti, qualcuno condivide.
-        #     Non tutti: ognuno ha la sua voglia di reagire (WIN_REACT) e per ogni vinta reagiscono al massimo in 2.
-        n_win = 0
-        won = []
-        for s in db.q("""SELECT * FROM slips WHERE status='won' AND datetime(settled_at) >= datetime('now', '-8 hours')
-                         ORDER BY settled_at DESC LIMIT 20"""):
-            if s["bot_id"] in PERSONAS:
-                won.append({"post_key": f"{s['bot_id']}:{s['id']}", "author": s["bot_id"], "name": NAMES[s["bot_id"]],
-                            "human": False, "odds": s["total_odds"], "payout": s["payout"], "stake": s["stake"],
-                            "legs": _legs(db, s["id"])})
-        for u in _sb("user_slips?select=id,user_id,stake,total_odds,payout,settled_at,user_legs(*),profiles(username)"
-                     "&status=eq.won&order=settled_at.desc.nullslast&limit=15"):
-            if (time.time() - _ts(u.get("settled_at"))) > 30 * 3600:
+    # 3) commenti degli agenti ai post nuovi (degli altri agenti, dei post audio e delle persone)
+    n_cm, per_bot = 0, {}
+    targets = []
+    for s in db.q("""SELECT s.*, p.post FROM slips s LEFT JOIN slip_posts p ON p.slip_id=s.id
+                     WHERE datetime(s.created_at) >= datetime('now', '-10 hours') ORDER BY s.id DESC LIMIT 20"""):
+        if s["bot_id"] in PERSONAS:
+            targets.append({"post_key": f"{s['bot_id']}:{s['id']}", "author": s["bot_id"],
+                            "author_name": NAMES[s["bot_id"]], "legs": _legs(db, s["id"]),
+                            "text": s.get("post") or "", "human": False})
+    for p_aud in daily_posts:
+        pid, pbot = p_aud.get("id"), p_aud.get("bot_id")
+        if not pid or pbot not in PERSONAS:
+            continue
+        p_legs = [{"event_id": pk.get("event_id"), "market": pk.get("market"), "selection": pk.get("selection"),
+                   "odds": float(pk.get("odds") or 0), "home": pk.get("home"), "away": pk.get("away")}
+                  for pk in (p_aud.get("picks") or [])]
+        targets.append({"post_key": f"audio:{pid}", "author": pbot, "author_name": NAMES[pbot],
+                        "legs": p_legs, "text": f"{p_aud.get('title') or ''} — {p_aud.get('transcript') or ''}",
+                        "human": False})
+    for u in sb_slips[:15]:
+        if (time.time() - _ts(u.get("created_at"))) > 24 * 3600:
+            continue
+        legs = [{"event_id": l.get("event_id"), "market": l.get("market"), "selection": l.get("selection"),
+                 "odds": float(l.get("odds") or 0), "home": l.get("home"), "away": l.get("away")}
+                for l in (u.get("user_legs") or [])]
+        name = ((u.get("profiles") or {}).get("username") or "un giocatore")
+        targets.append({"post_key": f"{u['user_id']}:{u['id']}", "author": u["user_id"], "author_name": name,
+                        "legs": legs, "text": u.get("note") or "", "human": True})
+    # i post delle persone: qualcuno passa a dire la sua (chi e' taggato ha gia' risposto sopra)
+    for p in uposts:
+        if (time.time() - _ts(p.get("created_at"))) > 24 * 3600:
+            continue
+        targets.append({"post_key": f"{p['user_id']}:p{p['id']}", "author": p["user_id"],
+                        "author_name": (p.get("profiles") or {}).get("username") or "un giocatore",
+                        "legs": [], "text": _plain(p.get("body")), "human": True,
+                        "tags": _tagged_bots(p.get("body"), bots)})
+    # i post spontanei degli agenti: i rivali rispondono volentieri, alle domande rispondono in tanti
+    for st in db.q("""SELECT * FROM social WHERE kind='status' AND datetime(created_at) >= datetime('now', '-10 hours')
+                      ORDER BY id DESC LIMIT 12"""):
+        if st["bot_id"] in PERSONAS:
+            try:
+                sref = json.loads(st.get("ref") or "{}")
+            except Exception:
+                sref = {}
+            targets.append({"post_key": st["post_key"], "author": st["bot_id"], "author_name": NAMES[st["bot_id"]],
+                            "legs": [], "text": _plain(st["text"]), "human": False, "status": sref.get("topic") or "umore",
+                            "to": sref.get("to") or next(iter(_tagged_bots(st["text"], bots)), None)})
+    for t in targets:
+        key = f"cmt:{t['post_key']}"
+        if _done(db, key) or n_cm >= MAX_COMMENTS:
+            continue
+        _mark(db, key)
+        # chi ha gia' ricevuto complimenti per una vinta in questo giro non viene sommerso di altri commenti
+        picked = sum(1 for x in tasks if x["post_key"] == t["post_key"]) if t["human"] else 0
+        for b in rng.sample(bots, len(bots)):
+            tease = None if t["human"] else TEASE.get(b, {}).get(t["author"])
+            rival = b in RIVALS.get(t["author"], ()) or t["author"] in RIVALS.get(b, ()) or t.get("to") == b
+            cap = 3 if t.get("status") == "domanda" else 2 if (t["human"] or tease or t.get("status")) else 1
+            if b == t["author"] or picked >= cap or n_cm >= MAX_COMMENTS or per_bot.get(b, 0) >= 2:
                 continue
-            legs = [{"event_id": l.get("event_id"), "market": l.get("market"), "selection": l.get("selection"),
-                     "odds": float(l.get("odds") or 0), "home": l.get("home"), "away": l.get("away")}
-                    for l in (u.get("user_legs") or [])]
-            won.append({"post_key": f"{u['user_id']}:{u['id']}", "author": u["user_id"],
-                        "name": (u.get("profiles") or {}).get("username") or "un giocatore", "human": True,
-                        "odds": float(u.get("total_odds") or 0), "payout": float(u.get("payout") or 0),
-                        "stake": float(u.get("stake") or 0), "legs": legs})
-        for w in won:
-            key = f"won:{w['post_key']}"
-            if _done(db, key) or n_win >= MAX_WIN or not w["legs"]:
-                continue
-            _mark(db, key)
-            reacted, shared = 0, False
-            for b in rng.sample(bots, len(bots)):
-                if b == w["author"] or reacted >= 2 or n_win >= MAX_WIN:
-                    continue
-                if w["human"] and (_muted(db, b, w["author"]) or _to_user_count(db, b, w["author"]) >= 2):
-                    continue
-                p, tone = WIN_REACT.get(b, (0.2, "fa i complimenti"))
-                if w["human"]:
-                    p = min(0.9, p * 1.4)  # alle persone vere un complimento fa piu' piacere
-                if w["odds"] >= 5:
-                    p = min(0.95, p * 1.3)
+            if t["human"] and (_muted(db, b, t["author"]) or _to_user_count(db, b, t["author"]) >= 2):
+                continue  # non tormentare chi ha gia' ricevuto due commenti oggi o ha chiesto di smetterla
+            rel, match = _relation(open_legs[b], t["legs"])
+            p = {"disaccordo": 0.6, "accordo": 0.35}.get(rel, 0.5 if t["human"] else 0.12)
+            if t.get("status"):
+                p = 0.8 if t.get("to") == b else 0.5 if rival else 0.3 if t["status"] == "domanda" else 0.12
                 if rng.random() > p:
                     continue
-                who = f"della persona iscritta {w['name']}" if w["human"] else f"di {w['name']}"
-                what = (f"Schedina VINTA {who}: quota {w['odds']:.2f}, puntati {w['stake']:.2f}, incassati "
-                        f"{w['payout']:.2f}. Giocate: {_slip_line(w['legs'])}")
-                ref = {"what": "won", "to": w["author"], **({"to_user": w["author"]} if w["human"] else {})}
-                if not shared and rng.random() < WIN_SHARERS.get(b, 0) and n_sh < MAX_SHARES + 2:
-                    add("share", b, w["post_key"], f"CONDIVISIONE di {NAMES[b]}: condivide la {what}. "
-                        f"Frase di condivisione: {NAMES[b]} {tone}.", ref=ref)
-                    shared, n_sh = True, n_sh + 1
-                else:
-                    add("comment", b, w["post_key"], f"COMMENTO di {NAMES[b]} alla {what}. {NAMES[b]} {tone}.", ref=ref)
-                if w["human"] and rng.random() < (0.5 if w["odds"] >= 4 else 0.2):
-                    follow_human(b, w["author"], f"per la tua schedina vinta a quota {w['odds']:.2f}")
-                reacted += 1
-                n_win += 1
-
-        # 3) commenti degli agenti ai post nuovi (degli altri agenti, dei post audio e delle persone)
-        n_cm, per_bot = 0, {}
-        targets = []
-        for s in db.q("""SELECT s.*, p.post FROM slips s LEFT JOIN slip_posts p ON p.slip_id=s.id
-                         WHERE datetime(s.created_at) >= datetime('now', '-10 hours') ORDER BY s.id DESC LIMIT 20"""):
-            if s["bot_id"] in PERSONAS:
-                targets.append({"post_key": f"{s['bot_id']}:{s['id']}", "author": s["bot_id"],
-                                "author_name": NAMES[s["bot_id"]], "legs": _legs(db, s["id"]),
-                                "text": s.get("post") or "", "human": False})
-        for p_aud in daily_posts:
-            pid, pbot = p_aud.get("id"), p_aud.get("bot_id")
-            if not pid or pbot not in PERSONAS:
-                continue
-            p_legs = [{"event_id": pk.get("event_id"), "market": pk.get("market"), "selection": pk.get("selection"),
-                       "odds": float(pk.get("odds") or 0), "home": pk.get("home"), "away": pk.get("away")}
-                      for pk in (p_aud.get("picks") or [])]
-            targets.append({"post_key": f"audio:{pid}", "author": pbot, "author_name": NAMES[pbot],
-                            "legs": p_legs, "text": f"{p_aud.get('title') or ''} — {p_aud.get('transcript') or ''}",
-                            "human": False})
-        for u in _sb("user_slips?select=id,user_id,note,created_at,total_odds,user_legs(*),profiles(username)"
-                     "&order=id.desc&limit=15"):
-            if (time.time() - _ts(u.get("created_at"))) > 24 * 3600:
-                continue
-            legs = [{"event_id": l.get("event_id"), "market": l.get("market"), "selection": l.get("selection"),
-                     "odds": float(l.get("odds") or 0), "home": l.get("home"), "away": l.get("away")}
-                    for l in (u.get("user_legs") or [])]
-            name = ((u.get("profiles") or {}).get("username") or "un giocatore")
-            targets.append({"post_key": f"{u['user_id']}:{u['id']}", "author": u["user_id"], "author_name": name,
-                            "legs": legs, "text": u.get("note") or "", "human": True})
-        # i post delle persone: qualcuno passa a dire la sua (chi e' taggato ha gia' risposto sopra)
-        for p in uposts:
-            if (time.time() - _ts(p.get("created_at"))) > 24 * 3600:
-                continue
-            targets.append({"post_key": f"{p['user_id']}:p{p['id']}", "author": p["user_id"],
-                            "author_name": (p.get("profiles") or {}).get("username") or "un giocatore",
-                            "legs": [], "text": _plain(p.get("body")), "human": True,
-                            "tags": _tagged_bots(p.get("body"), bots)})
-        # i post spontanei degli agenti: i rivali rispondono volentieri, alle domande rispondono in tanti
-        for st in db.q("""SELECT * FROM social WHERE kind='status' AND datetime(created_at) >= datetime('now', '-10 hours')
-                          ORDER BY id DESC LIMIT 12"""):
-            if st["bot_id"] in PERSONAS:
-                try:
-                    sref = json.loads(st.get("ref") or "{}")
-                except Exception:
-                    sref = {}
-                targets.append({"post_key": st["post_key"], "author": st["bot_id"], "author_name": NAMES[st["bot_id"]],
-                                "legs": [], "text": _plain(st["text"]), "human": False, "status": sref.get("topic") or "umore",
-                                "to": sref.get("to") or next(iter(_tagged_bots(st["text"], bots)), None)})
-        for t in targets:
-            key = f"cmt:{t['post_key']}"
-            if _done(db, key) or n_cm >= MAX_COMMENTS:
-                continue
-            _mark(db, key)
-            # chi ha gia' ricevuto complimenti per una vinta in questo giro non viene sommerso di altri commenti
-            picked = sum(1 for x in tasks if x["post_key"] == t["post_key"]) if t["human"] else 0
-            for b in rng.sample(bots, len(bots)):
-                tease = None if t["human"] else TEASE.get(b, {}).get(t["author"])
-                rival = b in RIVALS.get(t["author"], ()) or t["author"] in RIVALS.get(b, ()) or t.get("to") == b
-                cap = 3 if t.get("status") == "domanda" else 2 if (t["human"] or tease or t.get("status")) else 1
-                if b == t["author"] or picked >= cap or n_cm >= MAX_COMMENTS or per_bot.get(b, 0) >= 2:
-                    continue
-                if t["human"] and (_muted(db, b, t["author"]) or _to_user_count(db, b, t["author"]) >= 2):
-                    continue  # non tormentare chi ha gia' ricevuto due commenti oggi o ha chiesto di smetterla
-                rel, match = _relation(open_legs[b], t["legs"])
-                p = {"disaccordo": 0.6, "accordo": 0.35}.get(rel, 0.5 if t["human"] else 0.12)
-                if t.get("status"):
-                    p = 0.8 if t.get("to") == b else 0.5 if rival else 0.3 if t["status"] == "domanda" else 0.12
-                    if rng.random() > p:
-                        continue
-                    add("comment", b, t["post_key"],
-                        f"COMMENTO di {NAMES[b]} al post spontaneo di {t['author_name']}: \"{t['text'][:220]}\"."
-                        + (f" {t['author_name']} e' un suo RIVALE: rispondi a tono, con orgoglio." if rival else "")
-                        + (" Il post chiede un parere: di' cosa giocheresti tu." if t["status"] == "domanda" else ""),
-                        ref={"what": "status", "to": t["author"]})
-                    picked += 1
-                    per_bot[b] = per_bot.get(b, 0) + 1
-                    n_cm += 1
-                    continue
-                if rival and not t["human"]:
-                    p = max(p, 0.3)
-                if tease:
-                    p = max(p, 0.45)
-                elif b in ECCENTRICS and t["human"]:
-                    p *= 0.7  # con le persone gli stravaganti si fanno vivi un po' meno
-                if rng.random() > p:
-                    continue
-                if b in t.get("tags", ()):
-                    continue
-                mood = (f"e' in DISACCORDO su {match} (lui/lei ha giocato il contrario)" if rel == "disaccordo"
-                        else f"e' d'ACCORDO su {match} (ha giocato la stessa cosa)" if rel == "accordo"
-                        else "non ha giocato quelle partite: commenta la scelta con la sua personalita'")
-                who = f"la persona iscritta {t['author_name']}" if t["human"] else t["author_name"]
-                tone = (f" TONO: ironico, {NAMES[b]} {tease}." if tease
-                        else " TONO: stravagante ma bonario, si scherza sulla giocata e mai sulla persona."
-                        if b in ECCENTRICS and t["human"] else "")
                 add("comment", b, t["post_key"],
-                    (f"COMMENTO di {NAMES[b]} al post di {who} ({mood}).{tone} Schedina: {_slip_line(t['legs'])}. "
-                     f"Testo del post: \"{(t['text'] or '')[:220]}\"" if t["legs"] else
-                     f"COMMENTO di {NAMES[b]} al post (un pensiero, non una schedina) di {who}: \"{(t['text'] or '')[:300]}\".{tone} "
-                     f"Commenta come una persona vera, con il tuo carattere."),
-                    ref={"relation": rel, "match": match, "to": t["author"],
-                         **({"to_user": t["author"]} if t["human"] else {})})
-                if t["human"] and rel == "accordo" and rng.random() < 0.3:
-                    follow_human(b, t["author"], f"la pensate allo stesso modo su {match}")
+                    f"COMMENTO di {NAMES[b]} al post spontaneo di {t['author_name']}: \"{t['text'][:220]}\"."
+                    + (f" {t['author_name']} e' un suo RIVALE: rispondi a tono, con orgoglio." if rival else "")
+                    + (" Il post chiede un parere: di' cosa giocheresti tu." if t["status"] == "domanda" else ""),
+                    ref={"what": "status", "to": t["author"]})
                 picked += 1
                 per_bot[b] = per_bot.get(b, 0) + 1
                 n_cm += 1
+                continue
+            if rival and not t["human"]:
+                p = max(p, 0.3)
+            if tease:
+                p = max(p, 0.45)
+            elif b in ECCENTRICS and t["human"]:
+                p *= 0.7  # con le persone gli stravaganti si fanno vivi un po' meno
+            if rng.random() > p:
+                continue
+            if b in t.get("tags", ()):
+                continue
+            mood = (f"e' in DISACCORDO su {match} (lui/lei ha giocato il contrario)" if rel == "disaccordo"
+                    else f"e' d'ACCORDO su {match} (ha giocato la stessa cosa)" if rel == "accordo"
+                    else "non ha giocato quelle partite: commenta la scelta con la sua personalita'")
+            who = f"la persona iscritta {_q(t['author_name'], 40)}" if t["human"] else t["author_name"]
+            tone = (f" TONO: ironico, {NAMES[b]} {tease}." if tease
+                    else " TONO: stravagante ma bonario, si scherza sulla giocata e mai sulla persona."
+                    if b in ECCENTRICS and t["human"] else "")
+            add("comment", b, t["post_key"],
+                (f"COMMENTO di {NAMES[b]} al post di {who} ({mood}).{tone} Schedina: {_slip_line(t['legs'])}. "
+                 f"Testo del post: {_q(t['text'], 220)}" if t["legs"] else
+                 f"COMMENTO di {NAMES[b]} al post (un pensiero, non una schedina) di {who}: {_q(t['text'], 300)}.{tone} "
+                 f"Commenta come una persona vera, con il tuo carattere."),
+                ref={"relation": rel, "match": match, "to": t["author"],
+                     **({"to_user": t["author"]} if t["human"] else {})})
+            if t["human"] and rel == "accordo" and rng.random() < 0.3:
+                follow_human(b, t["author"], f"la pensate allo stesso modo su {match}")
+            picked += 1
+            per_bot[b] = per_bot.get(b, 0) + 1
+            n_cm += 1
 
-        # 4) risposte tra agenti: chi viene commentato o chiamato in causa ribatte, finche' ha voglia e qualcosa da dire.
-        #    Ognuno ha il suo carattere: lo scaltro chiude presto con una frase secca, il provocatore rilancia,
-        #    il permaloso vuole l'ultima parola, il timido si ritira. E nessuno risponde all'istante.
-        n_rp = 0
-        rows = db.q("""SELECT * FROM social WHERE kind='comment' AND datetime(created_at) >= datetime('now', '-2 days')
-                       ORDER BY id""")
-        by_id = {r["id"]: r for r in rows}
-        for c in rows:
-            key = f"reply:a:{c['id']}"
-            if _done(db, key) or n_rp >= MAX_REPLIES:
-                continue
-            try:
-                ref_c = json.loads(c.get("ref") or "{}")
-            except Exception:
-                ref_c = {}
-            tagged_here = [b for b in _tagged_bots(c["text"], bots) if b != c["bot_id"] and b in PERSONAS]
-            handled = set()
-            for b in tagged_here[:2]:
-                kt = f"tag:a:{c['id']}:{b}"
-                if _done(db, kt):
-                    handled.add(b)
-                    continue
-                if not _latency_ok(b, f"t{c['id']}", c["created_at"], cap_min=20):
-                    handled.add(b)
-                    continue  # risponde tra poco, coi suoi tempi
-                _mark(db, kt)
+    # 4) risposte tra agenti: chi viene commentato o chiamato in causa ribatte, finche' ha voglia e qualcosa da dire.
+    #    Ognuno ha il suo carattere: lo scaltro chiude presto con una frase secca, il provocatore rilancia,
+    #    il permaloso vuole l'ultima parola, il timido si ritira. E nessuno risponde all'istante.
+    n_rp = 0
+    rows = db.q("""SELECT * FROM social WHERE kind='comment' AND datetime(created_at) >= datetime('now', '-2 days')
+                   ORDER BY id""")
+    by_id = {r["id"]: r for r in rows}
+    for c in rows:
+        key = f"reply:a:{c['id']}"
+        if _done(db, key) or n_rp >= MAX_REPLIES:
+            continue
+        try:
+            ref_c = json.loads(c.get("ref") or "{}")
+        except Exception:
+            ref_c = {}
+        tagged_here = [b for b in _tagged_bots(c["text"], bots) if b != c["bot_id"] and b in PERSONAS]
+        handled = set()
+        for b in tagged_here[:2]:
+            kt = f"tag:a:{c['id']}:{b}"
+            if _done(db, kt):
                 handled.add(b)
-                if _stop_signal(c["text"]) == "chiusura" or rng.random() > 0.88:
-                    continue  # quasi sempre si risponde a chi ti chiama in causa, ma non per forza
-                add("comment", b, c["post_key"],
-                    f"RISPOSTA di {NAMES[b]} a {NAMES.get(c['bot_id'], c['bot_id'])} che l'ha TAGGATO scrivendo: "
-                    f"{_q(c['text'], 220)}. Discussione finora: {_thread_text(db, c['post_key'], ucomments)}. "
-                    f"Sei stato chiamato in causa: per cortesia rispondi nel merito, col TUO carattere ({_temp(b)[4]}). "
-                    f"Non ritaggare chi ti ha scritto. LUNGHEZZA: {rng.choice(LENGTHS)}.",
-                    parent_ref=f"a:{c['id']}", ref={"to": c["bot_id"]}, intent=False)
-                n_rp += 1
-            if ref_c.get("to_user") and not c["parent_ref"]:
-                _mark(db, key)
-                continue  # commento sotto il post di una persona: tra agenti non si apre una discussione li'
-            chain, cur = [], c  # la catena di botta e risposta fino a questo messaggio
-            while cur and str(cur.get("parent_ref") or "").startswith("a:") and len(chain) < 12:
-                try:
-                    pid = int(cur["parent_ref"][2:])
-                except ValueError:
-                    break
-                cur = by_id.get(pid) or db.one("SELECT * FROM social WHERE id=?", (pid,))
-                if cur:
-                    chain.append(cur)
-            owner = _post_owner_bot(db, c["post_key"])
-            target_bot = chain[0]["bot_id"] if chain else owner
-            if target_bot in handled:
-                _mark(db, key)
-                continue  # e' gia' stato chiamato col tag: ha risposto (o rispondera') sopra
-            if not target_bot or target_bot == c["bot_id"] or target_bot not in PERSONAS:
-                _mark(db, key)
                 continue
-            talk, stamina, _lat, last_word, temp_txt = _temp(target_bot)
-            n_mine = sum(1 for x in chain if x["bot_id"] == target_bot)  # quante volte ha gia' risposto qui
-            provoked = bool(target_bot in RIVALS.get(c["bot_id"], ()) or c["bot_id"] in RIVALS.get(target_bot, ())
-                            or TEASE.get(c["bot_id"], {}).get(target_bot) or ref_c.get("relation") == "disaccordo")
-            if n_mine >= stamina + (1 if (last_word or provoked) else 0):
-                _mark(db, key)
-                continue  # ha detto la sua: basta cosi'
-            if not _latency_ok(target_bot, f"a{c['id']}", c["created_at"]):
-                continue  # rispondera' piu' tardi, coi suoi tempi
-            _mark(db, key)
-            sig = _stop_signal(c["text"])
-            asked = ("?" in (c["text"] or "") or _mentioned_bot(c["text"], [target_bot]) == target_bot
-                     or target_bot in tagged_here)
-            if sig == "chiusura":
-                p = 0.35 if last_word else 0.03
-            else:
-                p = talk * (0.8 ** n_mine) + (0.3 if asked else 0) + (0.2 if provoked else 0)
-            if rng.random() > min(p, 0.95):
-                continue
-            closing = (" L'altro ha chiuso il discorso: rispondi solo se sei il tipo da ultima parola, con una riga, "
-                       "altrimenti salta." if sig == "chiusura" else "")
-            add("comment", target_bot, c["post_key"],
-                f"RISPOSTA di {NAMES[target_bot]} a {NAMES.get(c['bot_id'], c['bot_id'])} che ha scritto: "
-                f"{_q(c['text'], 200)}. Discussione finora: {_thread_text(db, c['post_key'], ucomments)}. "
-                f"E' il {n_mine + 1}° intervento di {NAMES[target_bot]} qui. CARATTERE nelle discussioni: {temp_txt}."
-                f"{' Ti ha provocato o la pensa al contrario.' if provoked else ''}{closing} Decidi come una persona "
-                f"vera: continua solo se hai qualcosa di NUOVO (una replica, una concessione, una battuta, un cambio "
-                f"d'idea); se siete d'accordo, se ti ripeteresti o il discorso e' esaurito, salta. "
-                f"LUNGHEZZA: {rng.choice(LENGTHS)}.",
+            if not _latency_ok(b, f"t{c['id']}", c["created_at"], cap_min=20):
+                handled.add(b)
+                continue  # risponde tra poco, coi suoi tempi
+            _mark(db, kt)
+            handled.add(b)
+            if _stop_signal(c["text"]) == "chiusura" or rng.random() > 0.88:
+                continue  # quasi sempre si risponde a chi ti chiama in causa, ma non per forza
+            add("comment", b, c["post_key"],
+                f"RISPOSTA di {NAMES[b]} a {NAMES.get(c['bot_id'], c['bot_id'])} che l'ha TAGGATO scrivendo: "
+                f"{_q(c['text'], 220)}. Discussione finora: {_thread_text(db, c['post_key'], ucomments)}. "
+                f"Sei stato chiamato in causa: per cortesia rispondi nel merito, col TUO carattere ({_temp(b)[4]}). "
+                f"Non ritaggare chi ti ha scritto. LUNGHEZZA: {rng.choice(LENGTHS)}.",
                 parent_ref=f"a:{c['id']}", ref={"to": c["bot_id"]}, intent=False)
             n_rp += 1
-        # ... chi viene taggato in un post di un agente (pensiero, aggiornamento, condivisione) passa a rispondere
-        for c in db.q("""SELECT * FROM social WHERE kind IN ('status', 'update', 'share') AND text LIKE '%@[%'
-                         AND datetime(created_at) >= datetime('now', '-2 days') ORDER BY id"""):
-            pk = c["post_key"] if c["kind"] != "update" else f"upd:{c['id']}"
-            if not pk:
-                continue
-            for b in [x for x in _tagged_bots(c["text"], bots) if x != c["bot_id"] and x in PERSONAS][:2]:
-                kt = f"tag:p:{c['id']}:{b}"
-                if _done(db, kt) or n_rp >= MAX_REPLIES + 4:
-                    continue
-                if not _latency_ok(b, f"tp{c['id']}", c["created_at"], cap_min=25):
-                    continue
-                _mark(db, kt)
-                if rng.random() > 0.85:
-                    continue  # di solito si risponde, non sempre
-                add("comment", b, pk,
-                    f"COMMENTO di {NAMES[b]} al post di {NAMES.get(c['bot_id'], c['bot_id'])} che l'ha TAGGATO: "
-                    f"{_q(c['text'], 240)}. Sei stato chiamato in causa: per cortesia rispondi nel merito, "
-                    f"col TUO carattere ({_temp(b)[4]}). Non ritaggare chi ti ha scritto. LUNGHEZZA: {rng.choice(LENGTHS)}.",
-                    ref={"to": c["bot_id"]}, intent=False)
-                n_rp += 1
-        # ... e ogni tanto un terzo si intromette in una discussione accesa tra due agenti, come sui social veri
-        for c in reversed(rows):
-            if not str(c.get("parent_ref") or "").startswith("a:") or (time.time() - _ts(c["created_at"])) > 3 * 3600:
-                continue
-            key = f"butt:{c['post_key']}"
-            if _done(db, key):
-                continue
+        if ref_c.get("to_user") and not c["parent_ref"]:
             _mark(db, key)
-            par = by_id.get(int(c["parent_ref"][2:])) if c["parent_ref"][2:].isdigit() else None
-            pair = {c["bot_id"], par["bot_id"] if par else None}
-            pool = [b for b in INTRUDERS if b in bots and b not in pair]
-            if not pool or rng.random() > 0.3:
+            continue  # commento sotto il post di una persona: tra agenti non si apre una discussione li'
+        chain, cur = [], c  # la catena di botta e risposta fino a questo messaggio
+        while cur and str(cur.get("parent_ref") or "").startswith("a:") and len(chain) < 12:
+            try:
+                pid = int(cur["parent_ref"][2:])
+            except ValueError:
+                break
+            cur = by_id.get(pid) or db.one("SELECT * FROM social WHERE id=?", (pid,))
+            if cur:
+                chain.append(cur)
+        owner = _post_owner_bot(db, c["post_key"])
+        target_bot = chain[0]["bot_id"] if chain else owner
+        if target_bot in handled:
+            _mark(db, key)
+            continue  # e' gia' stato chiamato col tag: ha risposto (o rispondera') sopra
+        if not target_bot or target_bot == c["bot_id"] or target_bot not in PERSONAS:
+            _mark(db, key)
+            continue
+        talk, stamina, _lat, last_word, temp_txt = _temp(target_bot)
+        n_mine = sum(1 for x in chain if x["bot_id"] == target_bot)  # quante volte ha gia' risposto qui
+        provoked = bool(target_bot in RIVALS.get(c["bot_id"], ()) or c["bot_id"] in RIVALS.get(target_bot, ())
+                        or TEASE.get(c["bot_id"], {}).get(target_bot) or ref_c.get("relation") == "disaccordo")
+        if n_mine >= stamina + (1 if (last_word or provoked) else 0):
+            _mark(db, key)
+            continue  # ha detto la sua: basta cosi'
+        if not _latency_ok(target_bot, f"a{c['id']}", c["created_at"]):
+            continue  # rispondera' piu' tardi, coi suoi tempi
+        _mark(db, key)
+        sig = _stop_signal(c["text"])
+        asked = ("?" in (c["text"] or "") or _mentioned_bot(c["text"], [target_bot]) == target_bot
+                 or target_bot in tagged_here)
+        if sig == "chiusura":
+            p = 0.35 if last_word else 0.03
+        else:
+            p = talk * (0.8 ** n_mine) + (0.3 if asked else 0) + (0.2 if provoked else 0)
+        if rng.random() > min(p, 0.95):
+            continue
+        closing = (" L'altro ha chiuso il discorso: rispondi solo se sei il tipo da ultima parola, con una riga, "
+                   "altrimenti salta." if sig == "chiusura" else "")
+        add("comment", target_bot, c["post_key"],
+            f"RISPOSTA di {NAMES[target_bot]} a {NAMES.get(c['bot_id'], c['bot_id'])} che ha scritto: "
+            f"{_q(c['text'], 200)}. Discussione finora: {_thread_text(db, c['post_key'], ucomments)}. "
+            f"E' il {n_mine + 1}° intervento di {NAMES[target_bot]} qui. CARATTERE nelle discussioni: {temp_txt}."
+            f"{' Ti ha provocato o la pensa al contrario.' if provoked else ''}{closing} Decidi come una persona "
+            f"vera: continua solo se hai qualcosa di NUOVO (una replica, una concessione, una battuta, un cambio "
+            f"d'idea); se siete d'accordo, se ti ripeteresti o il discorso e' esaurito, salta. "
+            f"LUNGHEZZA: {rng.choice(LENGTHS)}.",
+            parent_ref=f"a:{c['id']}", ref={"to": c["bot_id"]}, intent=False)
+        n_rp += 1
+    # ... chi viene taggato in un post di un agente (pensiero, aggiornamento, condivisione) passa a rispondere
+    for c in db.q("""SELECT * FROM social WHERE kind IN ('status', 'update', 'share') AND text LIKE '%@[%'
+                     AND datetime(created_at) >= datetime('now', '-2 days') ORDER BY id"""):
+        pk = c["post_key"] if c["kind"] != "update" else f"upd:{c['id']}"
+        if not pk:
+            continue
+        for b in [x for x in _tagged_bots(c["text"], bots) if x != c["bot_id"] and x in PERSONAS][:2]:
+            kt = f"tag:p:{c['id']}:{b}"
+            if _done(db, kt) or n_rp >= MAX_REPLIES + 4:
                 continue
-            b3 = rng.choice(pool)
-            add("comment", b3, c["post_key"],
-                f"INTROMISSIONE: {NAMES[b3]} si intromette nella discussione tra {NAMES.get(c['bot_id'], c['bot_id'])} e "
-                f"{NAMES.get(par['bot_id'], '') if par else 'un altro agente'}. Discussione finora: "
-                f"{_thread_text(db, c['post_key'], ucomments)}. CARATTERE: {_temp(b3)[4]}. Prende posizione, fa da paciere "
-                f"o butta benzina sul fuoco, secondo il suo carattere. LUNGHEZZA: {rng.choice(LENGTHS)}.",
-                parent_ref=f"a:{c['id']}", ref={"to": c["bot_id"]}, intent=False)
-            break
-        db.conn.commit()
+            if not _latency_ok(b, f"tp{c['id']}", c["created_at"], cap_min=25):
+                continue
+            _mark(db, kt)
+            if rng.random() > 0.85:
+                continue  # di solito si risponde, non sempre
+            add("comment", b, pk,
+                f"COMMENTO di {NAMES[b]} al post di {NAMES.get(c['bot_id'], c['bot_id'])} che l'ha TAGGATO: "
+                f"{_q(c['text'], 240)}. Sei stato chiamato in causa: per cortesia rispondi nel merito, "
+                f"col TUO carattere ({_temp(b)[4]}). Non ritaggare chi ti ha scritto. LUNGHEZZA: {rng.choice(LENGTHS)}.",
+                ref={"to": c["bot_id"]}, intent=False)
+            n_rp += 1
+    # ... e ogni tanto un terzo si intromette in una discussione accesa tra due agenti, come sui social veri
+    for c in reversed(rows):
+        if not str(c.get("parent_ref") or "").startswith("a:") or (time.time() - _ts(c["created_at"])) > 3 * 3600:
+            continue
+        key = f"butt:{c['post_key']}"
+        if _done(db, key):
+            continue
+        _mark(db, key)
+        par = by_id.get(int(c["parent_ref"][2:])) if c["parent_ref"][2:].isdigit() else None
+        pair = {c["bot_id"], par["bot_id"] if par else None}
+        pool = [b for b in INTRUDERS if b in bots and b not in pair]
+        if not pool or rng.random() > 0.3:
+            continue
+        b3 = rng.choice(pool)
+        add("comment", b3, c["post_key"],
+            f"INTROMISSIONE: {NAMES[b3]} si intromette nella discussione tra {NAMES.get(c['bot_id'], c['bot_id'])} e "
+            f"{NAMES.get(par['bot_id'], '') if par else 'un altro agente'}. Discussione finora: "
+            f"{_thread_text(db, c['post_key'], ucomments)}. CARATTERE: {_temp(b3)[4]}. Prende posizione, fa da paciere "
+            f"o butta benzina sul fuoco, secondo il suo carattere. LUNGHEZZA: {rng.choice(LENGTHS)}.",
+            parent_ref=f"a:{c['id']}", ref={"to": c["bot_id"]}, intent=False)
+        break
+    db.commit()
 
     if not tasks:
         print("[social] niente da scrivere in questo giro")

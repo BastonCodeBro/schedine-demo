@@ -7,12 +7,14 @@
 
 Nota: e' un'API pubblica ma non documentata ufficialmente: puo' cambiare senza preavviso.
 """
-import gzip
 import json
 import re
+import threading
 import time
 import urllib.request
-from datetime import datetime, timedelta
+import zlib
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 
 from ..dossier import CORE_LEAGUES
 from ..markets import add_estimated_markets, add_scorer_markets, consensus_probabilities, fit_lambdas
@@ -44,15 +46,19 @@ EXTRA = {"STATUS_FINAL_AET", "STATUS_FINAL_PEN", "STATUS_END_OF_EXTRATIME"}
 DEAD = {"STATUS_POSTPONED", "STATUS_CANCELED", "STATUS_ABANDONED", "STATUS_FORFEIT", "STATUS_SUSPENDED"}
 
 
+_MAX_READ = 15_000_000
+_MAX_DECOMPRESS = 30_000_000
+
+
 def _fetch(url):
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 CombiBet/2.0",
                                                "Accept-Encoding": "gzip"})
     for attempt in range(3):
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
-                raw = r.read()
+                raw = r.read(_MAX_READ)
                 if r.headers.get("Content-Encoding") == "gzip" or raw[:2] == b"\x1f\x8b":
-                    raw = gzip.decompress(raw)
+                    raw = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(raw, _MAX_DECOMPRESS)
                 return json.loads(raw.decode("utf-8"))
         except Exception as e:
             if attempt == 2:
@@ -198,7 +204,8 @@ def parse_score(comp, status_name):
     elif consistent(True):
         flip = True
     if status_name in FINAL:
-        score = {"h": final["home"], "a": final["away"], "hth": None, "hta": None, "scorers": scorers_upto(999)}
+        sc_list = scorers_upto(999) if (flip is not None or (final["home"] + final["away"] == 0)) else None
+        score = {"h": final["home"], "a": final["away"], "hth": None, "hta": None, "scorers": sc_list}
         if flip is not None:
             ht = count(flip, 45)
             score["hth"], score["hta"] = ht["home"], ht["away"]
@@ -222,13 +229,15 @@ class EspnProvider:
         self.catalog_h = cfg.get("catalog_hours", 168)
         self.odds_key = (cfg.get("odds_api") or {}).get("key", "")
         self.last_error = None
+        self._sb_cache = {}
+        self._sb_lock = threading.Lock()
 
     def now(self):
-        return datetime.utcnow()
+        return datetime.now(timezone.utc)
 
     def clock_label(self):
         last = self.db.get_meta("espn_last")
-        when = datetime.utcfromtimestamp(last).strftime("%d/%m %H:%M UTC") if last else "mai"
+        when = datetime.fromtimestamp(last, timezone.utc).strftime("%d/%m %H:%M UTC") if last else "mai"
         rem = self.db.get_meta("api_remaining")
         extra = f" - richieste The Odds API rimaste: {rem}" if rem is not None else ""
         return f"Ultimo aggiornamento: {when}{extra}"
@@ -245,17 +254,27 @@ class EspnProvider:
         return m
 
     def _scoreboard(self, day):
-        data = _fetch(f"{SCOREBOARD}?dates={day:%Y%m%d}&limit=1000")
-        return (data or {}).get("events", []) if data else None
+        key = f"{day:%Y%m%d}"
+        with self._sb_lock:
+            if key in self._sb_cache:
+                return self._sb_cache[key]
+        data = _fetch(f"{SCOREBOARD}?dates={key}&limit=1000")
+        events = (data or {}).get("events", []) if data else None
+        if events is not None:
+            with self._sb_lock:
+                self._sb_cache[key] = events
+        return events
 
     # --- interfaccia provider ---------------------------------------------------
     def prepare(self):
         leagues = self._leagues()
         now = self.now()
-        seen = []
+        days = [now + timedelta(days=d) for d in range(0, 8)]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            day_events = list(pool.map(self._scoreboard, days))
+        seen = {}
         ok = False
-        for d in range(0, 8):
-            events = self._scoreboard(now + timedelta(days=d))
+        for events in day_events:
             if events is None:
                 continue
             ok = True
@@ -265,18 +284,18 @@ class EspnProvider:
                 except Exception as ex:  # un evento strano non blocca gli altri
                     print(f"[espn] evento {e.get('id')} ignorato: {type(ex).__name__}: {ex}")
                     ev = None
-                if ev:
-                    seen.append(ev)
+                if ev and ev["id"] not in seen:
+                    seen[ev["id"]] = ev
         if not ok:
             self.last_error = "ESPN non raggiungibile"
             return False
-        return self._store(seen)
+        return self._store(list(seen.values()))
 
     def _event(self, e, leagues, now):
         comp = e["competitions"][0]
         if e["status"]["type"].get("state") != "pre":
             return None
-        kick = datetime.strptime(e["date"][:16], "%Y-%m-%dT%H:%M")
+        kick = datetime.strptime(e["date"][:16], "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
         if kick <= now or kick > now + timedelta(hours=self.catalog_h):
             return None
         odds = parse_odds(comp)
@@ -286,7 +305,10 @@ class EspnProvider:
         hc = next(t for t in comp["competitors"] if t["homeAway"] == "home")
         ac = next(t for t in comp["competitors"] if t["homeAway"] == "away")
         home, away = hc["team"]["displayName"], ac["team"]["displayName"]
-        rec = lambda c: ((c.get("records") or [{}])[0] or {}).get("summary", "")
+
+        def _rec(c):
+            return ((c.get("records") or [{}])[0] or {}).get("summary", "")
+
         return {
             "id": "espn-" + e["id"], "provider": "real", "league_key": lid,
             "league": lg.get("name") or (e.get("season") or {}).get("slug", "Calcio"),
@@ -299,7 +321,7 @@ class EspnProvider:
                       "venue_city": ((comp.get("venue") or {}).get("address") or {}).get("city", ""),
                       "venue_country": ((comp.get("venue") or {}).get("address") or {}).get("country", ""),
                       "home_form": hc.get("form", ""), "away_form": ac.get("form", ""),
-                      "home_rec": rec(hc), "away_rec": rec(ac), "open_1x2": open_1x2(comp)},
+                      "home_rec": _rec(hc), "away_rec": _rec(ac), "open_1x2": open_1x2(comp)},
         }
 
     def _fetch_team_scorers(self, slug, tid):
@@ -412,6 +434,7 @@ class EspnProvider:
         extra_odds = oddsapi.fetch_daily(self.db, self.odds_key, seen) if self.odds_key else {}
         from ..model import Ratings
         ratings = Ratings(self.db)
+        self._ratings = ratings
         rosters = self._load_scorers_for_events(seen, ratings)
         stored, by_src = 0, {}
         for ev in seen:
@@ -453,7 +476,7 @@ class EspnProvider:
         lo, hi = now + timedelta(minutes=self.min_minutes), now + timedelta(hours=self.horizon_h)
         out = []
         for e in events:
-            k = datetime.strptime(e["kickoff"][:16], "%Y-%m-%dT%H:%M")
+            k = datetime.strptime(e["kickoff"][:16], "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
             if lo < k < hi:
                 out.append(e)
         return out
@@ -464,10 +487,14 @@ class EspnProvider:
         done = set(self.db.get_meta("results_days") or [])
         todo = [today - timedelta(days=d) for d in range(1, days_back + 1)]
         todo = [d for d in todo if d.isoformat() not in done or d >= today - timedelta(days=2)]
-        rows, calls = [], 0
-        for day in todo[:max_calls]:
-            events = self._scoreboard(datetime(day.year, day.month, day.day))
-            calls += 1
+        batch = todo[:max_calls]
+        rows, calls = [], len(batch)
+        if batch:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                fetched = list(pool.map(lambda day: self._scoreboard(datetime(day.year, day.month, day.day)), batch))
+        else:
+            fetched = []
+        for day, events in zip(batch, fetched):
             if events is None:
                 continue
             for e in events:
@@ -502,25 +529,26 @@ class EspnProvider:
             print(f"[espn] archivio risultati non aggiornato: {type(ex).__name__}: {ex}")
         now = self.now()
         due = {}
+        due_days = set()
         for ev in self.db.open_events():
             if ev["provider"] != "real":
                 continue
-            kick = datetime.strptime(ev["kickoff"][:16], "%Y-%m-%dT%H:%M")
+            kick = datetime.strptime(ev["kickoff"][:16], "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
             if kick + timedelta(days=4) < now:
                 self.db.finish_event(ev["id"], None, status="cancelled", commit=False)
             elif kick + timedelta(minutes=110) < now:
                 due[ev["extra"].get("espn_id") or ev["id"].replace("espn-", "")] = ev["id"]
+                k = datetime.strptime(ev["kickoff"][:10], "%Y-%m-%d")
+                due_days.update({k - timedelta(days=1), k, k + timedelta(days=1)})
         self.db.commit()
         if not due:
             return
-        days = set()
-        for ev in self.db.open_events():
-            if ev["id"] in due.values():
-                k = datetime.strptime(ev["kickoff"][:10], "%Y-%m-%d")
-                days.update({k - timedelta(days=1), k, k + timedelta(days=1)})
+        ordered_days = sorted(due_days)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            day_events = list(pool.map(self._scoreboard, ordered_days))
         done = 0
-        for day in sorted(days):
-            for e in self._scoreboard(day) or []:
+        for events in day_events:
+            for e in events or []:
                 if e["id"] not in due:
                     continue
                 st = e["status"]["type"]

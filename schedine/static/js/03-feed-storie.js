@@ -76,16 +76,6 @@ function drawChart(svg, box, tip, series, { W = 1000, Hh = 300, pad = { l: 54, r
   box.ontouchmove = e => { if (e.touches[0]) show(e.touches[0].clientX); };
   box.onmouseleave = () => { xhair.style.display = "none"; tip.hidden = true; };
 }
-function spark(pts, c, start) {
-  if (!pts || pts.length < 2) pts = [start, start];
-  let lo = Math.min(...pts, start), hi = Math.max(...pts, start); const span = (hi - lo) || 10; lo -= span * .15; hi += span * .15;
-  const W = 220, Hh = 46, x = i => W * i / (pts.length - 1), y = v => Hh * (1 - (v - lo) / (hi - lo));
-  const d = pts.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join("");
-  const id = "s" + c.slice(1);
-  return `<svg class="spark" viewBox="0 0 ${W} ${Hh}" preserveAspectRatio="none"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${c}" stop-opacity=".25"/><stop offset="1" stop-color="${c}" stop-opacity="0"/></linearGradient></defs>
-    <line x1="0" x2="${W}" y1="${y(start)}" y2="${y(start)}" stroke="currentColor" stroke-opacity=".2" stroke-dasharray="3 4" vector-effect="non-scaling-stroke"/>
-    <path d="${d}L${W},${Hh}L0,${Hh}Z" fill="url(#${id})"/><path d="${d}" fill="none" stroke="${c}" stroke-width="2.2" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>`;
-}
 
 /* ---------- pagina principale ---------- */
 function renderState(s) {
@@ -180,7 +170,7 @@ function storyPeople() {
     if (ids.has(sl.bot_id)) continue;
     ids.add(sl.bot_id);
     const u = (USERS || []).find(x => x.id === sl.bot_id) || {};
-    out.push({ user: true, b: { id: sl.bot_id, name: u.username || sl.bot_name || "Giocatore", nick: "Giocatore",
+    out.push({ user: true, b: { id: sl.bot_id, name: u.username || sl.bot_name || "Giocatore", nick: "Giocatore", color: u.color,
       equity: Number(u.equity ?? u.bankroll ?? 0), bankroll: Number(u.bankroll ?? 0), profit: Number(u.profit || 0),
       start_bankroll: Number(u.start_bankroll || 1000) } });
   }
@@ -236,7 +226,7 @@ function openStories(botId) {
   if (!order.includes(botId)) { (S?.bots || []).some(b => b.id === botId) ? openDrawer(botId) : openUserDrawer(botId); return; }
   if (!storyState) overlayOpened();
   storyState = { order, bi: order.indexOf(botId), ii: 0, items: [], t0: 0, elapsed: 0, paused: false, raf: 0 };
-  $("storyView").hidden = false; document.body.classList.add("lock");
+  $("storyView").hidden = false; syncBodyLock();
   storyLoadBot();
 }
 function storyLoadBot() {
@@ -253,7 +243,7 @@ function storyShow() {
   if (!it) { closeStories(); return; }
   const p = storyPeople().find(x => x.b.id === st.order[st.bi]);
   const b = p?.b || { id: it.s.bot_id, name: it.s.bot_name, nick: "Giocatore" }, isUser = p ? p.user : true;
-  const c = col(b.id);
+  const c = isUser ? safeColor(b.color || COLORS[b.id]) : col(b.id);
   STORY_SEEN[it.key] = Date.now(); saveStorySeen();
   $("storyFrame").style.setProperty("--c", c);
   $("storyBars").innerHTML = st.items.map((x, i) => `<span class="sb"><i style="width:${i < st.ii ? 100 : 0}%"></i></span>`).join("");
@@ -309,7 +299,7 @@ function closeStories(fromPop = false) {
   cancelAnimationFrame(storyState.raf);
   storyState = null;
   $("storyView").hidden = true;
-  if (!drawerBot && !mmState && $("authModal").hidden) document.body.classList.remove("lock");
+  syncBodyLock();
   if (fromPop !== true) overlayClosed();
   if (S) renderAgents(S);
 }
@@ -350,7 +340,7 @@ function closeStories(fromPop = false) {
 function renderAgents(s) {
   const ranked = storyOrder();
   $("players").innerHTML = ranked.map(({ b, sm, user }) => {
-    const c = user ? safeColor(COLORS[b.id]) : col(b.id), g = profitPct({ profit: b.profit, start: b.start_bankroll }), on = FOLLOW.has(b.id);
+    const c = user ? safeColor(b.color || COLORS[b.id]) : col(b.id), g = profitPct({ profit: b.profit, start: b.start_bankroll }), on = FOLLOW.has(b.id);
     const ring = sm.unseen ? "unseen" : sm.items.length ? "seen" : "";
     return `<article class="agc" style="--c:${c}">
       <button type="button" class="agc-main" data-open-story="${esc(b.id)}" aria-label="${sm.items.length ? `Storie di ${esc(b.name)}${sm.unseen ? `, ${sm.unseen} da vedere` : ""}` : `Profilo e schedine di ${esc(b.name)}`}">
@@ -467,8 +457,6 @@ function renderChart(h) {
 }
 
 function renderRadar() {
-  const badge = $("intelBadge");
-  if (badge) { badge.textContent = INTEL.length; badge.hidden = !INTEL.length; }
   const q = radarSearch.trim().toLowerCase();
   const rows = INTEL.filter(r => {
     if (radarOnlyBets && !(r.bets && r.bets.length)) return false;
@@ -490,7 +478,7 @@ function renderRadar() {
     const wPill = weatherPill(r.weather);
     const tags = (r.notizie_chiave || []).map(plainText).filter(t => t.length > 15).slice(0, 3);
     const rk = (r.rank_home?.rank && r.rank_away?.rank) ? ` · ${r.rank_home.rank}ª contro ${r.rank_away.rank}ª in classifica` : "";
-    return `<article class="rcard" data-open-dos="${esc(r.event_id)}" data-espn="${esc(r.espn_id || "")}">
+    return `<article class="rcard" role="button" tabindex="0" data-open-dos="${esc(r.event_id)}" data-espn="${esc(r.espn_id || "")}">
       <div class="rmeta"><span>${esc(r.country)} · ${esc(r.league)} · ${esc(when(r.kickoff))}${rk}</span>${phaseBadge(r.kickoff, "pending", r.event_id)}${wPill}</div>
       <div class="rmatch"><span>${legCrest(r, "home")}${esc(r.home)} – ${legCrest(r, "away")}${esc(r.away)}</span><span class="dos-btn">${IC_DOC}Apri</span></div>
       ${(r.home_form || r.away_form) ? `<div style="display:flex;gap:8px;align-items:center;font-size:11.5px;color:var(--muted)"><span style="flex:none">Ultime partite</span><span style="margin-left:auto;display:grid;gap:3px;justify-items:end"><span>${esc(r.home)} ${formBoxes(r.home_form)}</span><span>${esc(r.away)} ${formBoxes(r.away_form)}</span></span></div>` : ""}
@@ -500,13 +488,17 @@ function renderRadar() {
       ${r.bets && r.bets.length ? `<div class="rbets">${r.bets.map(b => `<button class="rbet" type="button" data-bot="${esc(b.bot_id)}" style="--c:${col(b.bot_id)}">${avatarHTML(b.bot_id, b.bot_name, col(b.bot_id), { cls: "xs" })}${esc(b.bot_name)}: ${esc(b.market ? pickText({ ...b, home: r.home, away: r.away }) : b.selection)}</button>`).join("")}</div>` : ""}
     </article>`;
   }).join("");
-  $("radar").querySelectorAll(".rcard").forEach(card => card.onclick = e => {
-    const botBtn = e.target.closest(".rbet");
-    if (botBtn) { e.stopPropagation(); openDrawer(botBtn.dataset.bot); return; }
-    openMatchModal(card.dataset.openDos, card.dataset.espn);
+  $("radar").querySelectorAll(".rcard").forEach(card => {
+    const open = e => {
+      const botBtn = e.target.closest(".rbet");
+      if (botBtn) { e.stopPropagation(); openDrawer(botBtn.dataset.bot); return; }
+      openMatchModal(card.dataset.openDos, card.dataset.espn);
+    };
+    card.onclick = open;
+    card.onkeydown = e => { if ((e.key === "Enter" || e.key === " ") && e.target === card) { e.preventDefault(); open(e); } };
   });
 }
-$("radarSearch").oninput = e => { radarSearch = e.target.value; renderRadar(); };
+$("radarSearch").oninput = debounce(e => { radarSearch = e.target.value; renderRadar(); }, 150);
 $("radarOnlyBets").onclick = () => { radarOnlyBets = !radarOnlyBets; $("radarOnlyBets").classList.toggle("on", radarOnlyBets); renderRadar(); };
 
 function lbRows(periodDays = null) {

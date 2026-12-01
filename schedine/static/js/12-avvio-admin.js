@@ -1,6 +1,50 @@
 /* ---------- aggiornamento ---------- */
-let LAST_FULL = 0, LAST_GEN = "";
+let LAST_FULL = 0, LAST_GEN = "", refreshBusy = false;
+let DOSSIERS_GEN = null, dossiersPromise = null;
+let RANK_EXTRAS_GEN = null, rankExtrasPromise = null;
+
+async function ensureDossiers() {
+  if (STATIC === null) return false;
+  if (DOSSIERS_GEN === LAST_GEN && Object.keys(DOSSIERS || {}).length) return false;
+  if (dossiersPromise) return dossiersPromise;
+  const gen = LAST_GEN;
+  dossiersPromise = api("api/dossiers").then(dos => {
+    if (dos && typeof dos === "object") {
+      DOSSIERS = dos;
+      DOSSIERS_GEN = gen;
+      indexTeamLogos();
+      if (activeView === "play") renderSlipBox();
+      if (activeView === "intel") renderRadar();
+      return true;
+    }
+    return false;
+  }).catch(() => false).finally(() => { dossiersPromise = null; });
+  return dossiersPromise;
+}
+
+async function ensureRankExtras() {
+  if (STATIC === null) return false;
+  if (RANK_EXTRAS_GEN === LAST_GEN) return false;
+  if (rankExtrasPromise) return rankExtrasPromise;
+  const gen = LAST_GEN;
+  rankExtrasPromise = Promise.all([
+    api("api/history").catch(() => ({})),
+    api("api/markets").catch(() => []),
+    api("api/leagues").catch(() => []),
+  ]).then(([h, m, l]) => {
+    H = h || {};
+    RANK_EXTRAS_GEN = gen;
+    renderChart(H);
+    renderMarkets(Array.isArray(m) ? m : []);
+    renderLeagues(Array.isArray(l) ? l : []);
+    return true;
+  }).catch(() => false).finally(() => { rankExtrasPromise = null; });
+  return rankExtrasPromise;
+}
+
 async function refresh(full) {
+  if (refreshBusy) return;
+  refreshBusy = true;
   try {
     if (STATIC === null) await detect();
     const st = await api("api/state");
@@ -9,38 +53,34 @@ async function refresh(full) {
     if (full === "auto") full = !LAST_FULL || (st.updated_at || "") !== LAST_GEN || Date.now() - LAST_FULL > 5 * 60000;
     if (full) {
       LAST_FULL = Date.now(); LAST_GEN = st.updated_at || "";
-      const [h, m, l, intel, cat, dos, pod] = await Promise.all([
-        api("api/history"), api("api/markets"), api("api/leagues"),
+      const [intel, cat, pod, slips] = await Promise.all([
         api("api/intel").catch(() => []),
         api("api/events").catch(() => ({ labels: {}, events: [] })),
-        api("api/dossiers").catch(() => ({})),
         api("api/podcast").catch(() => ({})),
+        STATIC ? api("api/slips").catch(() => []) : api("api/slips?limit=150").catch(() => []),
       ]);
-      H = h; INTEL = Array.isArray(intel) ? intel : [];
+      INTEL = Array.isArray(intel) ? intel : [];
       if (cat && Array.isArray(cat.events)) CATALOG = cat;
-      if (dos && typeof dos === "object") DOSSIERS = dos;
       PODCAST = (pod && typeof pod === "object") ? pod : {};
-      indexTeamLogos();
-      renderFeedTabs();
-      renderState(st); renderChart(h); renderRadar(); renderEvents(); renderSlipBox();
-      renderMarkets(m); renderLeagues(l);
-      if (STATIC) ALLSLIPS = await api("api/slips");
-      else ALLSLIPS = await api("api/slips?limit=150").catch(() => []);
+      ALLSLIPS = Array.isArray(slips) ? slips : [];
       SLIPS_GEN = st.updated_at || "";
       indexTeamLogos();
-      if (S) renderAgents(S);
-      renderHot();
+      renderState(st); renderRadar(); renderEvents(); renderSlipBox(); renderHot();
       await Promise.all([loadMe(), loadLeaderboard(), loadReactions(), loadConsensus(), loadSocial()]);
       indexTeamLogos();
       if (S && !storyState) renderAgents(S);
       await loadFeed();
-      if (ME) loadNotifications();
       fetchLiveScoreboard(false);
+      // dossiers, history, markets e leagues vengono caricati subito se il tab li usa, altrimenti in background
+      if (activeView === "rank") ensureRankExtras();
+      if (activeView === "intel" || activeView === "play" || mmState) ensureDossiers();
+      setTimeout(() => { ensureDossiers(); ensureRankExtras(); }, 1800);
     } else {
       renderState(st);
       renderLeaderboard();
     }
   } catch (e) { $("error").hidden = false; $("error").textContent = "Dati non raggiungibili, riprovo tra poco."; }
+  finally { refreshBusy = false; }
 }
 renderAuthBar(); renderSlipBox();
 handleOAuthReturn();
@@ -92,6 +132,22 @@ refresh(true).then(() => {
   ss("cb_sid_t", String(now));
   let vid = allowed() ? (ls("cb_vid") || (() => { const v = rid(); ls("cb_vid", v); return v; })()) : sid;
 
+  const qs = new URLSearchParams(location.search);
+  const refHost = (() => { try { const h = new URL(document.referrer).hostname; return h && h !== location.hostname ? h : ""; } catch (e) { return ""; } })();
+  const initFirstTouch = {
+    referrer: refHost ? document.referrer.slice(0, 300) : "", ref_host: refHost,
+    utm_source: qs.get("utm_source") || qs.get("ref") || "", utm_medium: qs.get("utm_medium") || "",
+    utm_campaign: qs.get("utm_campaign") || "", landing: location.pathname + location.search.slice(0, 120),
+    first_at: new Date().toISOString(),
+  };
+  let firstTouch = {};
+  function ensureFirstTouch() {
+    if (!allowed()) { firstTouch = {}; return; }
+    if (!ls("cb_ft")) ls("cb_ft", JSON.stringify(initFirstTouch));
+    try { firstTouch = JSON.parse(ls("cb_ft") || "{}") || {}; } catch (e) { firstTouch = {}; }
+  }
+  ensureFirstTouch();
+
   function consentBox() {
     if (document.getElementById("consentBox")) return;
     const box = document.createElement("div");
@@ -115,10 +171,11 @@ refresh(true).then(() => {
       if (v === "yes") {
         if (!ls("cb_vid")) ls("cb_vid", rid());
         vid = ls("cb_vid") || sid; base.vid = vid;
-        startGeo(); send(typeof activeView !== "undefined" ? activeView : "");
+        ensureFirstTouch();
+        startHi(); startGeo(); send(typeof activeView !== "undefined" ? activeView : "");
       } else {
         try { ["cb_vid", "cb_ft"].forEach(k => localStorage.removeItem(k)); sessionStorage.removeItem("cb_geo"); } catch (e) {}
-        vid = sid; base.vid = sid; geo = null;
+        vid = sid; base.vid = sid; geo = null; firstTouch = {};
       }
     });
     document.body.appendChild(box);
@@ -126,18 +183,6 @@ refresh(true).then(() => {
   window.cbConsent = consentBox;
   ["footerConsentBtn", "setConsentBtn"].forEach(id => document.getElementById(id)?.addEventListener("click", consentBox));
   if (!ls("cb_consent")) setTimeout(consentBox, 2500);
-
-  const qs = new URLSearchParams(location.search);
-  const refHost = (() => { try { const h = new URL(document.referrer).hostname; return h && h !== location.hostname ? h : ""; } catch (e) { return ""; } })();
-  if (allowed() && !ls("cb_ft")) {
-    ls("cb_ft", JSON.stringify({
-      referrer: refHost ? document.referrer.slice(0, 300) : "", ref_host: refHost,
-      utm_source: qs.get("utm_source") || qs.get("ref") || "", utm_medium: qs.get("utm_medium") || "",
-      utm_campaign: qs.get("utm_campaign") || "", landing: location.pathname + location.search.slice(0, 120),
-      first_at: new Date().toISOString(),
-    }));
-  }
-  let firstTouch = {}; try { firstTouch = JSON.parse(ls("cb_ft") || "{}") || {}; } catch (e) {}
 
   const ua = navigator.userAgent || "";
   const m = (re, i = 1) => { const r = re.exec(ua); return r ? r[i] : ""; };
@@ -167,12 +212,19 @@ refresh(true).then(() => {
     utm_campaign: qs.get("utm_campaign") || "", landing: location.pathname + location.search.slice(0, 120),
   };
 
-  const hi = navigator.userAgentData?.getHighEntropyValues
-    ? navigator.userAgentData.getHighEntropyValues(["model", "platformVersion"]).then(v => {
-        if (v.model) base.model = v.model;
-        if (os === "Windows" && v.platformVersion) base.os_ver = parseInt(v.platformVersion, 10) >= 13 ? "11" : "10";
-      }).catch(() => {})
-    : Promise.resolve();
+  let hiDone = false, hiP = Promise.resolve();
+  function startHi() {
+    if (hiDone || !allowed()) return hiP;
+    hiDone = true;
+    hiP = navigator.userAgentData?.getHighEntropyValues
+      ? navigator.userAgentData.getHighEntropyValues(["model", "platformVersion"]).then(v => {
+          if (v.model) base.model = v.model;
+          if (os === "Windows" && v.platformVersion) base.os_ver = parseInt(v.platformVersion, 10) >= 13 ? "11" : "10";
+        }).catch(() => {})
+      : Promise.resolve();
+    return hiP;
+  }
+  startHi();
   let geo = null; try { geo = allowed() ? JSON.parse(ss("cb_geo") || "null") : null; } catch (e) {}
   let geoP = Promise.resolve();
   function startGeo() {
@@ -183,14 +235,37 @@ refresh(true).then(() => {
   }
   startGeo();
 
+  let banCheckedFor = "";
+  async function checkMyBan() {
+    if (allowed() || !AUTH?.user?.id || banCheckedFor === AUTH.user.id) return;
+    const tok = typeof ensureSession === "function" ? await ensureSession() : AUTH?.access_token;
+    if (!tok) return;
+    banCheckedFor = AUTH.user.id;
+    try {
+      const r = await fetch(`${SB_URL}/rest/v1/rpc/check_my_ban`, {
+        method: "POST",
+        headers: { ...sbHeaders(tok), "Content-Type": "application/json" },
+        body: "{}",
+      });
+      if (!r.ok) return;
+      const d = await r.json().catch(() => null);
+      if ((d === true || (d && d.banned)) && !window.__cbBannedShown) {
+        window.__cbBannedShown = true;
+        showSiteBanner("⛔ Il tuo account è sospeso: non puoi giocare né commentare. Scrivici se pensi sia un errore.", "danger", null);
+      }
+    } catch (e) {}
+  }
+  window.cbCheckBan = checkMyBan;
+
   let last = 0;
   async function send(tab) {
-    if (!allowed() && !AUTH?.access_token) return;  // niente consenso e nessun accesso: non si registra nulla
-    await Promise.all([hi, geoP]);
-    const body = allowed()
-      ? { ...base, tab: tab || "", first_touch: firstTouch,
-          country: geo?.country || "", region: geo?.region || "", city: geo?.city || "", isp: geo?.isp || "" }
-      : { sid, vid: sid, tab: tab || "" };  // solo sessione e controllo dell'account sospeso
+    if (!allowed()) {
+      if (AUTH?.user?.id) checkMyBan();
+      return;
+    }
+    await Promise.all([hiP, geoP]);
+    const body = { ...base, tab: tab || "", first_touch: firstTouch,
+      country: geo?.country || "", region: geo?.region || "", city: geo?.city || "", isp: geo?.isp || "" };
     const post = token => fetch(`${SB_URL}/rest/v1/rpc/track_session`, {
       method: "POST", keepalive: true,
       headers: { ...sbHeaders(token), "Content-Type": "application/json" },
@@ -212,13 +287,16 @@ refresh(true).then(() => {
   window.cbTrack = send;
   if (typeof switchView === "function") {
     const orig = switchView;
-    switchView = function (v, opts) { const r = orig.call(this, v, opts); send(v); return r; };
+    switchView = function (v, opts) { const r = orig.call(this, v, opts); if (allowed()) send(v); return r; };
   }
-  setTimeout(() => send(typeof activeView !== "undefined" ? activeView : "dash"), 1500);
-  // battito ogni 2 minuti con l'app aperta: misura la durata della sessione
-  setInterval(() => { if (document.visibilityState === "visible" && Date.now() - last > 110000) send(""); }, 30000);
+  setTimeout(() => {
+    if (allowed()) send(typeof activeView !== "undefined" ? activeView : "dash");
+    else if (AUTH?.user?.id) checkMyBan();
+  }, 1500);
+  // battito ogni 2 minuti con l'app aperta (solo se l'utente ha acconsentito alle statistiche)
+  setInterval(() => { if (allowed() && document.visibilityState === "visible" && Date.now() - last > 110000) send(""); }, 30000);
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && last && Date.now() - last > 30 * 60000) { sid = rid(); ss("cb_sid", sid); base.sid = sid; send(""); }
+    if (allowed() && document.visibilityState === "visible" && last && Date.now() - last > 30 * 60000) { sid = rid(); ss("cb_sid", sid); base.sid = sid; send(""); }
   });
 })();
 

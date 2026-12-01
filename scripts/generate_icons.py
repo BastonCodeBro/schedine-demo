@@ -45,7 +45,7 @@ def _render_svg_via_browser(size=512):
             f"--screenshot={png_file}",
             html_file.as_uri(),
         ]
-        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(cmd, check=True, timeout=60, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if not png_file.exists():
             return None
         img = Image.open(png_file).convert("RGBA")

@@ -5,7 +5,9 @@
     <UseWindowsForms>true</UseWindowsForms>
     <PlatformTarget>x64</PlatformTarget>
     <AssemblyName>CombiBet</AssemblyName>
+    <Version>1.2.0</Version>
     <ApplicationIcon>combibet.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
     <LangVersion>latest</LangVersion>
   </PropertyGroup>
 

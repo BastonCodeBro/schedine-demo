@@ -1,10 +1,11 @@
 package com.bastoncodebro.combibet;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
-import android.Manifest;
 import android.app.NotificationManager;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
@@ -36,19 +37,28 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
     private static final String HOME_URL = "https://bastoncodebro.github.io/schedine-demo/";
     private static final String HOME_HOST = "bastoncodebro.github.io";
     private static final String HOME_PREFIX = "/schedine-demo";
+    private static final String GITHUB_HOST = "github.com";
+    private static final String GITHUB_REPO_PREFIX = "/BastonCodeBro/schedine-demo";
     private static final String SUPABASE_HOST = "xhlhsiltxykujgsvewlj.supabase.co";
     private static final String AUTH_SCHEME = "combibet";
     private static final String AUTH_HOST = "auth-callback";
     private static final String OPEN_HOST = "open";
+    private static final String JS_BRIDGE_NAME = "CombiBetNative";
     private static final String[] AUTH_PARAMS = {"code", "error", "error_code", "error_description"};
 
     private WebView webView;
     private SwipeRefreshLayout swipeRefresh;
+    private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
     private volatile boolean pullRefreshAllowed = true;
     /** Pagina principale aperta nella WebView: il ponte CombiBetNative risponde solo alle pagine del sito CombiBet. */
     private volatile String currentUrl = HOME_URL;
@@ -70,12 +80,11 @@ public class MainActivity extends Activity {
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
-        settings.setDatabaseEnabled(true);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setSupportMultipleWindows(true);
-        settings.setUserAgentString(settings.getUserAgentString() + " CombiBetApp/1.0");
+        settings.setUserAgentString(settings.getUserAgentString() + " CombiBetApp/" + BuildConfig.VERSION_NAME);
 
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
@@ -112,7 +121,9 @@ public class MainActivity extends Activity {
                             + "<style>body{margin:0;min-height:100vh;display:grid;place-items:center;"
                             + "background:#f4f5f7;color:#11141a;font:16px/1.5 system-ui,sans-serif;text-align:center;padding:24px}"
                             + "a{display:inline-block;margin-top:14px;padding:10px 20px;border-radius:999px;"
-                            + "background:#11141a;color:#fff;text-decoration:none;font-weight:700}</style></head>"
+                            + "background:#11141a;color:#fff;text-decoration:none;font-weight:700}"
+                            + "@media(prefers-color-scheme:dark){body{background:#0e1116;color:#eceff4}"
+                            + "a{background:#047857}}</style></head>"
                             + "<body><div><h2>Connessione assente</h2>"
                             + "<p>Impossibile caricare CombiBet. Controlla la rete e riprova.</p>"
                             + "<a href='" + HOME_URL + "'>Riprova</a></div></body></html>";
@@ -127,89 +138,21 @@ public class MainActivity extends Activity {
                 WebView.HitTestResult res = view.getHitTestResult();
                 String extra = res != null ? res.getExtra() : null;
                 if (extra != null) {
-                    handleUri(Uri.parse(extra));
+                    Uri uri = Uri.parse(extra);
+                    if (!handleUri(uri) && webView != null) {
+                        webView.loadUrl(extra);
+                    }
                 }
                 return false;
             }
         });
 
-        swipeRefresh.setOnRefreshListener(() -> webView.reload());
+        swipeRefresh.setOnRefreshListener(() -> {
+            if (webView != null) webView.reload();
+        });
         // il sito avvisa quando c'e' una finestra aperta: li' il trascinamento scorre la finestra, non ricarica
-        webView.addJavascriptInterface(new Object() {
-            @JavascriptInterface
-            public void setPullRefresh(boolean allowed) {
-                if (!isTrustedPage()) return;
-                pullRefreshAllowed = allowed;
-                runOnUiThread(() -> swipeRefresh.setEnabled(allowed));
-            }
-
-            /** Apre una pagina CombiBet in Chrome (Custom Tab): serve per attivare gli avvisi push,
-             *  che le WebView non supportano. Solo pagine del sito CombiBet. */
-            @JavascriptInterface
-            public void openExternal(String url) {
-                if (!isTrustedPage()) return;
-                if (url == null || url.length() > 2048) return;
-                Uri uri = Uri.parse(url);
-                String path = uri.getPath() != null ? uri.getPath() : "";
-                if (!"https".equals(uri.getScheme()) || !HOME_HOST.equals(uri.getHost()) || !path.startsWith(HOME_PREFIX)) return;
-                runOnUiThread(() -> openInBrowser(uri));
-            }
-
-            /** Condivide la card PNG della schedina con il menu nativo di Android (WhatsApp, Instagram, Telegram...). */
-            @JavascriptInterface
-            public void shareImage(String dataUrl, String fileName) {
-                if (!isTrustedPage()) return;
-                if (dataUrl == null || !dataUrl.startsWith("data:image/png;base64,") || dataUrl.length() > 12_000_000) return;
-                String safeName = (fileName == null ? "combibet-schedina.png" : fileName).replaceAll("[^A-Za-z0-9._-]", "_");
-                if (!safeName.endsWith(".png")) safeName += ".png";
-                final String name = safeName;
-                runOnUiThread(() -> shareImageFile(dataUrl, name));
-            }
-
-            /** Avvisi nativi: "granted" se l'app puo' mostrare notifiche, altrimenti "denied" o "default" (mai chiesto). */
-            @JavascriptInterface
-            public String pushStatus() {
-                if (!isTrustedPage()) return "denied";
-                return notifPermission();
-            }
-
-            /** Chiede il permesso (Android 13+) e poi restituisce il token FCM al sito con window.__cbNativePush({...}). */
-            @JavascriptInterface
-            public void enablePush() {
-                if (!isTrustedPage()) return;
-                runOnUiThread(() -> {
-                    if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                        getSharedPreferences("combibet", MODE_PRIVATE).edit().putBoolean("notif_asked", true).apply();
-                        requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
-                    } else {
-                        sendPushToken(false);
-                    }
-                });
-            }
-
-            /** Token attuale senza chiedere nulla (per ricollegarlo all'account a ogni apertura). */
-            @JavascriptInterface
-            public void refreshPushToken() {
-                if (!isTrustedPage()) return;
-                runOnUiThread(() -> sendPushToken(true));
-            }
-
-            /** Apre le impostazioni di notifica di CombiBet (quando l'utente le ha bloccate). */
-            @JavascriptInterface
-            public void openNotifSettings() {
-                if (!isTrustedPage()) return;
-                runOnUiThread(() -> {
-                    try {
-                        Intent i = new Intent("android.settings.APP_NOTIFICATION_SETTINGS");
-                        i.putExtra("android.provider.extra.APP_PACKAGE", getPackageName());
-                        startActivity(i);
-                    } catch (Exception e) {
-                        Toast.makeText(MainActivity.this, "Apri Impostazioni > App > CombiBet > Notifiche", Toast.LENGTH_LONG).show();
-                    }
-                });
-            }
-        }, "CombiBetNative");
-        swipeRefresh.setOnChildScrollUpCallback((parent, child) -> !pullRefreshAllowed || webView.getScrollY() > 0);
+        webView.addJavascriptInterface(new NativeBridge(), JS_BRIDGE_NAME);
+        swipeRefresh.setOnChildScrollUpCallback((parent, child) -> !pullRefreshAllowed || (webView != null && webView.getScrollY() > 0));
         swipeRefresh.addView(webView);
         setContentView(swipeRefresh);
 
@@ -219,7 +162,7 @@ public class MainActivity extends Activity {
                     new OnBackInvokedCallback() {
                         @Override
                         public void onBackInvoked() {
-                            if (webView.canGoBack()) {
+                            if (webView != null && webView.canGoBack()) {
                                 webView.goBack();
                             } else {
                                 finish();
@@ -236,6 +179,116 @@ public class MainActivity extends Activity {
         } else {
             webView.loadUrl(HOME_URL);
         }
+    }
+
+    /** Funzioni native esposte alle sole pagine del sito CombiBet (window.CombiBetNative). */
+    private final class NativeBridge {
+        @JavascriptInterface
+        public void setPullRefresh(boolean allowed) {
+            if (!isTrustedPage()) return;
+            pullRefreshAllowed = allowed;
+            runOnUiThread(() -> {
+                if (swipeRefresh != null) swipeRefresh.setEnabled(allowed);
+            });
+        }
+
+        /** Apre una pagina CombiBet in Chrome (Custom Tab): serve per attivare gli avvisi push,
+         *  che le WebView non supportano. Solo pagine del sito CombiBet. */
+        @JavascriptInterface
+        public void openExternal(String url) {
+            if (!isTrustedPage()) return;
+            if (url == null || url.length() > 2048) return;
+            Uri uri = Uri.parse(url);
+            if (!isAllowedHomePath(uri)) return;
+            runOnUiThread(() -> openInBrowser(uri));
+        }
+
+        /** Condivide la card PNG della schedina con il menu nativo di Android (WhatsApp, Instagram, Telegram...). */
+        @JavascriptInterface
+        public void shareImage(String dataUrl, String fileName) {
+            if (!isTrustedPage()) return;
+            if (dataUrl == null || !dataUrl.startsWith("data:image/png;base64,") || dataUrl.length() > 12_000_000) return;
+            final String name = sanitizeFileName(fileName, "combibet-schedina.png", ".png");
+            if (!ioExecutor.isShutdown()) {
+                ioExecutor.execute(() -> shareImageFile(dataUrl, name));
+            }
+        }
+
+        /** Avvisi nativi: "granted" se l'app puo' mostrare notifiche, altrimenti "denied" o "default" (mai chiesto). */
+        @JavascriptInterface
+        public String pushStatus() {
+            if (!isTrustedPage()) return "denied";
+            return notifPermission();
+        }
+
+        /** Chiede il permesso (Android 13+) e poi restituisce il token FCM al sito con window.__cbNativePush({...}). */
+        @JavascriptInterface
+        public void enablePush() {
+            if (!isTrustedPage()) return;
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    getSharedPreferences("combibet", MODE_PRIVATE).edit().putBoolean("notif_asked", true).apply();
+                    requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
+                } else {
+                    sendPushToken(false);
+                }
+            });
+        }
+
+        /** Token attuale senza chiedere nulla (per ricollegarlo all'account a ogni apertura). */
+        @JavascriptInterface
+        public void refreshPushToken() {
+            if (!isTrustedPage()) return;
+            runOnUiThread(() -> sendPushToken(true));
+        }
+
+        /** Apre le impostazioni di notifica di CombiBet (quando l'utente le ha bloccate). */
+        @JavascriptInterface
+        public void openNotifSettings() {
+            if (!isTrustedPage()) return;
+            runOnUiThread(() -> {
+                try {
+                    Intent i = new Intent("android.settings.APP_NOTIFICATION_SETTINGS");
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        i.putExtra("android.provider.extra.APP_PACKAGE", getPackageName());
+                    } else {
+                        i.putExtra("app_package", getPackageName());
+                        i.putExtra("app_uid", getApplicationInfo().uid);
+                    }
+                    startActivity(i);
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "Apri Impostazioni > App > CombiBet > Notifiche", Toast.LENGTH_LONG).show();
+                }
+            });
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (webView != null) webView.onResume();
+    }
+
+    @Override
+    protected void onPause() {
+        if (webView != null) webView.onPause();
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        ioExecutor.shutdownNow();
+        if (webView != null) {
+            webView.removeJavascriptInterface(JS_BRIDGE_NAME);
+            ViewGroup parent = (ViewGroup) webView.getParent();
+            if (parent != null) parent.removeView(webView);
+            webView.stopLoading();
+            webView.setWebChromeClient(null);
+            webView.setWebViewClient(new WebViewClient());
+            webView.destroy();
+            webView = null;
+        }
+        super.onDestroy();
     }
 
     @Override
@@ -289,7 +342,6 @@ public class MainActivity extends Activity {
             CombiBetApp.initFirebase(this);
             FirebaseMessaging.getInstance().getToken().addOnCompleteListener(task -> {
                 if (task.isSuccessful() && task.getResult() != null) {
-                    getSharedPreferences("combibet", MODE_PRIVATE).edit().remove("fcm_token_new").apply();
                     pushToJs(true, task.getResult(), "granted", silent);
                 } else {
                     pushToJs(false, null, "error", silent);
@@ -308,7 +360,11 @@ public class MainActivity extends Activity {
             o.put("state", state);
             o.put("silent", silent);
             String js = "window.__cbNativePush && window.__cbNativePush(" + o + ")";
-            runOnUiThread(() -> { if (webView != null) webView.evaluateJavascript(js, null); });
+            runOnUiThread(() -> {
+                if (webView != null && !isFinishing() && !isDestroyed() && isTrustedPage()) {
+                    webView.evaluateJavascript(js, null);
+                }
+            });
         } catch (Exception ignored) {
         }
     }
@@ -317,12 +373,12 @@ public class MainActivity extends Activity {
     private static String openInAppUrl(Intent intent) {
         if (intent == null || intent.getData() == null) return null;
         Uri data = intent.getData();
-        if (!AUTH_SCHEME.equals(data.getScheme()) || !OPEN_HOST.equals(data.getHost())) return null;
+        if (!AUTH_SCHEME.equalsIgnoreCase(data.getScheme()) || !OPEN_HOST.equalsIgnoreCase(data.getHost())) return null;
+        intent.setData(null);
         String u = data.getQueryParameter("u");
-        if (u == null || !u.startsWith(HOME_PREFIX + "/") || u.length() > 2048) return HOME_URL;
+        if (u == null || u.length() > 2048 || !u.startsWith("/")) return HOME_URL;
         Uri target = Uri.parse("https://" + HOME_HOST + u);
-        String path = target.getPath() != null ? target.getPath() : "";
-        if (!HOME_HOST.equals(target.getHost()) || !path.startsWith(HOME_PREFIX + "/")) return HOME_URL;
+        if (!isAllowedHomePath(target)) return HOME_URL;
         return target.toString();
     }
 
@@ -330,7 +386,8 @@ public class MainActivity extends Activity {
     private static String authReturnUrl(Intent intent) {
         if (intent == null || intent.getData() == null) return null;
         Uri data = intent.getData();
-        if (!AUTH_SCHEME.equals(data.getScheme()) || !AUTH_HOST.equals(data.getHost())) return null;
+        if (!AUTH_SCHEME.equalsIgnoreCase(data.getScheme()) || !AUTH_HOST.equalsIgnoreCase(data.getHost())) return null;
+        intent.setData(null);
         Uri.Builder out = Uri.parse(HOME_URL).buildUpon();
         boolean any = false;
         Uri fragment = data.getEncodedFragment() != null ? Uri.parse("x://f?" + data.getEncodedFragment()) : null;
@@ -345,6 +402,22 @@ public class MainActivity extends Activity {
         return any ? out.build().toString() : HOME_URL;
     }
 
+    private static String sanitizeFileName(String raw, String fallback, String ext) {
+        String base = (raw == null || raw.isEmpty() ? fallback : raw)
+                .replaceAll("[^A-Za-z0-9._-]", "_")
+                .replaceAll("^\\.+", "");
+        if (base.isEmpty()) base = fallback;
+        if (!base.toLowerCase(Locale.ROOT).endsWith(ext)) {
+            int maxStem = Math.max(1, 80 - ext.length());
+            if (base.length() > maxStem) base = base.substring(0, maxStem);
+            base = base + ext;
+        } else if (base.length() > 80) {
+            int maxStem = Math.max(1, 80 - ext.length());
+            base = base.substring(0, maxStem) + ext;
+        }
+        return base;
+    }
+
     private void shareImageFile(String dataUrl, String fileName) {
         try {
             byte[] bytes = Base64.decode(dataUrl.substring(dataUrl.indexOf(',') + 1), Base64.DEFAULT);
@@ -353,20 +426,37 @@ public class MainActivity extends Activity {
             File[] old = dir.listFiles();
             if (old != null) for (File f : old) f.delete();
             File out = new File(dir, fileName);
+            String dirCanon = dir.getCanonicalPath();
+            String outCanon = out.getCanonicalPath();
+            if (!outCanon.startsWith(dirCanon + File.separator)) {
+                throw new IOException("percorso file non valido");
+            }
             try (FileOutputStream fos = new FileOutputStream(out)) {
                 fos.write(bytes);
             }
             Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", out);
-            Intent send = new Intent(Intent.ACTION_SEND);
-            send.setType("image/png");
-            send.putExtra(Intent.EXTRA_STREAM, uri);
-            send.putExtra(Intent.EXTRA_TEXT, "La mia schedina su CombiBet: " + HOME_URL);
-            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            Intent chooser = Intent.createChooser(send, "Condividi la schedina");
-            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            startActivity(chooser);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                try {
+                    Intent send = new Intent(Intent.ACTION_SEND);
+                    send.setType("image/png");
+                    send.putExtra(Intent.EXTRA_STREAM, uri);
+                    send.putExtra(Intent.EXTRA_TEXT, "La mia schedina su CombiBet: " + HOME_URL);
+                    send.setClipData(ClipData.newRawUri("Schedina CombiBet", uri));
+                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    Intent chooser = Intent.createChooser(send, "Condividi la schedina");
+                    chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(chooser);
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "Impossibile condividere l'immagine", Toast.LENGTH_SHORT).show();
+                }
+            });
         } catch (Exception e) {
-            Toast.makeText(this, "Impossibile condividere l'immagine", Toast.LENGTH_SHORT).show();
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    Toast.makeText(MainActivity.this, "Impossibile condividere l'immagine", Toast.LENGTH_SHORT).show();
+                }
+            });
         }
     }
 
@@ -382,31 +472,63 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Verifica schema https, host esatto e percorso normalizzato sotto prefix senza sequenze di traversal. */
+    private static boolean hasAllowedPrefix(Uri u, String expectedHost, String prefix) {
+        if (u == null) return false;
+        String scheme = u.getScheme();
+        String host = u.getHost();
+        if (scheme == null || !scheme.equalsIgnoreCase("https")) return false;
+        if (host == null || !host.equalsIgnoreCase(expectedHost)) return false;
+        String rawUri = u.toString();
+        int q = rawUri.indexOf('?');
+        int h = rawUri.indexOf('#');
+        int end = rawUri.length();
+        if (q >= 0 && q < end) end = q;
+        if (h >= 0 && h < end) end = h;
+        String beforeQuery = rawUri.substring(0, end).toLowerCase(Locale.ROOT);
+        if (beforeQuery.contains("\\") || beforeQuery.contains("%2e")
+                || beforeQuery.contains("%2f") || beforeQuery.contains("..")) {
+            return false;
+        }
+        String rawPath = u.getPath();
+        if (rawPath == null || rawPath.isEmpty()) return false;
+        String norm;
+        try {
+            norm = new URI(null, null, rawPath, null).normalize().getPath();
+        } catch (URISyntaxException e) {
+            return false;
+        }
+        if (norm == null) return false;
+        return norm.equals(prefix) || norm.startsWith(prefix + "/");
+    }
+
+    /** Vero solo per pagine del sito CombiBet (https, host e prefisso normalizzato /schedine-demo). */
+    private static boolean isAllowedHomePath(Uri u) {
+        return hasAllowedPrefix(u, HOME_HOST, HOME_PREFIX);
+    }
+
     /** Vero solo se nella WebView c'e' una pagina del sito CombiBet (https, host e percorso giusti). */
     private boolean isTrustedPage() {
-        Uri u = Uri.parse(currentUrl == null ? "" : currentUrl);
-        String path = u.getPath() != null ? u.getPath() : "";
-        return "https".equals(u.getScheme()) && HOME_HOST.equals(u.getHost()) && path.startsWith(HOME_PREFIX);
+        return isAllowedHomePath(Uri.parse(currentUrl == null ? "" : currentUrl));
     }
 
     private boolean handleUri(Uri uri) {
         if (uri == null) return true;
-        String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase() : "";
-        String host = uri.getHost() != null ? uri.getHost().toLowerCase() : "";
-        String path = uri.getPath() != null ? uri.getPath() : "";
-
-        if ("https".equals(scheme) && HOME_HOST.equals(host) && path.startsWith(HOME_PREFIX)) {
+        if (isAllowedHomePath(uri)) {
             return false;
         }
+        String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(Locale.ROOT) : "";
+        String host = uri.getHost() != null ? uri.getHost().toLowerCase(Locale.ROOT) : "";
+
         // Google non consente il login dentro le WebView: lo apriamo nel browser (Custom Tab)
         // e torniamo nell'app tramite combibet://auth-callback.
-        if ("https".equals(scheme) && SUPABASE_HOST.equals(host) && path.startsWith("/auth/v1/authorize")) {
+        if (hasAllowedPrefix(uri, SUPABASE_HOST, "/auth/v1/authorize")) {
             openInBrowser(uri);
             return true;
         }
         if ("whatsapp".equals(scheme)
                 || ("https".equals(scheme) && ("wa.me".equals(host) || "api.whatsapp.com".equals(host)))
-                || ("https".equals(scheme) && "github.com".equals(host) && path.startsWith("/BastonCodeBro/schedine-demo"))) {
+                || hasAllowedPrefix(uri, GITHUB_HOST, GITHUB_REPO_PREFIX)) {
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW, uri));
             } catch (ActivityNotFoundException e) {
@@ -420,7 +542,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
-        webView.saveState(outState);
+        if (webView != null) webView.saveState(outState);
     }
 
     @SuppressWarnings("deprecation")

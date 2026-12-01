@@ -34,7 +34,7 @@ public class PushService extends FirebaseMessagingService {
         Intent open = new Intent(this, MainActivity.class);
         open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         String nid = d.get("nid");
-        open.putExtra(EXTRA_URL, nid != null && nid.matches("[0-9]{1,18}") ? nid : "notif");
+        open.putExtra(EXTRA_URL, nid != null && nid.matches("[0-9]{1,18}") ? nid : "1");
         PendingIntent pi = PendingIntent.getActivity(this, tag.hashCode(), open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
@@ -54,7 +54,6 @@ public class PushService extends FirebaseMessagingService {
 
     @Override
     public void onNewToken(@NonNull String token) {
-        // il sito lo ricollega all'account alla prossima apertura dell'app
-        getSharedPreferences("combibet", MODE_PRIVATE).edit().putString("fcm_token_new", token).apply();
+        // Alla prossima apertura il sito richiede il token aggiornato tramite refreshPushToken().
     }
 }

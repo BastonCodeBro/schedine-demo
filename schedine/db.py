@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS slips (
     stake REAL, total_odds REAL, status TEXT, payout REAL, settled_at TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_slips_bot ON slips(bot_id, status);
+CREATE INDEX IF NOT EXISTS ix_slips_settled ON slips(settled_at);
 CREATE TABLE IF NOT EXISTS legs (
     id INTEGER PRIMARY KEY AUTOINCREMENT, slip_id INTEGER, event_id TEXT,
     market TEXT, selection TEXT, odds REAL, bookmaker TEXT, prob REAL, status TEXT

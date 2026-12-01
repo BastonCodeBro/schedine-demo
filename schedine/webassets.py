@@ -23,7 +23,7 @@ def app_js() -> bytes:
     for p in parts:
         with open(p, "rb") as f:
             out.append(f.read())
-    return b"".join(out)
+    return b"\n".join(out)
 
 
 def write_app_js(path: str) -> None:

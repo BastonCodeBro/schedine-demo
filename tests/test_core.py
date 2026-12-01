@@ -36,6 +36,8 @@ CASES = [
     ("CS", "2-1", S(2, 1), "won"), ("CS", "2-1", S(1, 2), "lost"),
     ("COMBO", "1+Over", S(3, 1), "won"), ("COMBO", "1+Over", S(1, 0), "lost"), ("COMBO", "X+Under", S(1, 1), "won"),
     ("AH-1.5", "1", S(2, 0), "won"), ("AH-1.5", "1", S(1, 0), "lost"), ("AH+0.5", "1", S(0, 0), "won"),
+    ("OU2", "Over", S(1, 1), "void"), ("OU2", "Under", S(1, 1), "void"),
+    ("AH-1", "1", S(1, 0), "void"), ("AH0", "1", S(2, 2), "void"),
     ("HT1X2", "1", S(2, 1, 1, 0), "won"), ("HT1X2", "X", S(2, 1), "void"), ("HTOU0.5", "Over", S(0, 0, 0, 0), "lost"),
     ("SCORER", "Lautaro Martinez", S(1, 0, scorers=["Lautaro Martínez"]), "won"),
     ("SCORER", "L. Martinez", S(1, 0, scorers=["Lautaro Martinez"]), "won"),

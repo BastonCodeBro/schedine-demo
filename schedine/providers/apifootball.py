@@ -11,7 +11,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from .oddsapi import _sim
 
@@ -100,7 +100,7 @@ def fetch_daily(db, key, espn_events, priority_ids=None, log=print):
         return {}
     now_ts = time.time()
     cache = db.get_meta("af_cache") or {}
-    now_dt = datetime.utcnow()
+    now_dt = datetime.now(timezone.utc)
     days = [now_dt.strftime("%Y-%m-%d"), (now_dt + timedelta(days=1)).strftime("%Y-%m-%d")]
     if cache.get("v") == 2 and now_ts - cache.get("t", 0) < 8 * 3600 and cache.get("days") == days:
         return cache.get("data", {})
@@ -172,7 +172,12 @@ def fetch_daily(db, key, espn_events, priority_ids=None, log=print):
             player = (item.get("player") or {}).get("name") or "?"
             reason = (item.get("player") or {}).get("reason") or item.get("type") or "out"
             txt = f"{player} ({reason})"
-            bucket = out[eid]["injuries_home"] if tid == hid else out[eid]["injuries_away"]
+            if tid == hid:
+                bucket = out[eid]["injuries_home"]
+            elif tid == aid:
+                bucket = out[eid]["injuries_away"]
+            else:
+                continue
             if txt not in bucket and len(bucket) < 8:
                 bucket.append(txt)
 
@@ -198,7 +203,8 @@ def fetch_daily(db, key, espn_events, priority_ids=None, log=print):
                     out[eid]["af_advice"] = advice[:180]
                 if rem is not None and rem < 20:
                     break
-            except Exception:
+            except Exception as e:
+                log(f"[api-football] predictions {fid}: {type(e).__name__}: {e}")
                 break
 
     tot_inj = sum(len(v["injuries_home"]) + len(v["injuries_away"]) for v in out.values())

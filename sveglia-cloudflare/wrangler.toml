@@ -15,6 +15,8 @@ crons = ["2,17,32,47 * * * *"]
 GH_REPO = "BastonCodeBro/schedine-demo"
 GH_WORKFLOW = "schedine.yml"
 GH_REF = "main"
+SB_URL = "https://xhlhsiltxykujgsvewlj.supabase.co"
+SB_KEY = "sb_publishable_YZoHJXZPvRPcKqwObOBENA_2LJ0ON5S"
 
 [observability]
 enabled = true

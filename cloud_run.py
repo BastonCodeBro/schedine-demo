@@ -7,7 +7,9 @@ Chiavi facoltative (variabili d'ambiente): GEMINI_API_KEY, ODDS_API_KEY, API_FOO
 OPENROUTER_API_KEY, TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID; CLOUD_SECRET per dashboard admin e stato condiviso.
 """
 import argparse
+import hashlib
 import os
+import re
 import shutil
 import time
 import traceback
@@ -81,11 +83,37 @@ def main():
     api.export_static(engine, os.path.join(args.site, "data"))
     static_dir = os.path.join(ROOT, "schedine", "static")
     webassets.write_app_js(os.path.join(args.site, "app.js"))  # unione dei file in schedine/static/js/
-    for asset in ("index.html", "privacy.html", "guest.js", "theme.js", "sw.js", "manifest.webmanifest", "logo.svg", "logo-full.svg", "og-card.png",
-                  "admin.html", "admin.js"):
+    for asset in ("index.html", "styles.css", "privacy.html", "theme.js", "sw.js", "manifest.webmanifest",
+                  "logo.svg", "og-card.png", "admin.html", "admin.js"):
         src = os.path.join(static_dir, asset)
         if os.path.exists(src):
             shutil.copy(src, os.path.join(args.site, asset))
+    # Cache busting automatico su index.html e admin.html pubblicati in site/
+    def _vhash(fname):
+        fp = os.path.join(args.site, fname)
+        if not os.path.isfile(fp):
+            return ""
+        with open(fp, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()[:8]
+
+    for html_name, refs in (
+        ("index.html", ("styles.css", "app.js", "theme.js")),
+        ("admin.html", ("admin.js",)),
+    ):
+        hp = os.path.join(args.site, html_name)
+        if os.path.isfile(hp):
+            with open(hp, encoding="utf-8") as f:
+                txt = f.read()
+            for rname in refs:
+                vh = _vhash(rname)
+                if vh:
+                    txt = re.sub(
+                        rf'(href|src)="{re.escape(rname)}(?:\?v=[a-f0-9]+)?"',
+                        rf'\1="{rname}?v={vh}"',
+                        txt,
+                    )
+            with open(hp, "w", encoding="utf-8") as f:
+                f.write(txt)
     for sub in ("icons", "avatars"):
         sub_src = os.path.join(static_dir, sub)
         if os.path.isdir(sub_src):
@@ -94,7 +122,8 @@ def main():
         from schedine import telegram_notify
         telegram_notify.notify(engine.db)
     except Exception as e:
-        print(f"[telegram] errore: {type(e).__name__}: {e}")
+        safe_e = re.sub(r"bot[^/\s]+", "bot***", str(e))
+        print(f"[telegram] errore: {type(e).__name__}: {safe_e}")
     s = api.state(engine)
     print("Portafogli:", ", ".join(f"{b['name']} {b['equity']:.2f}" for b in s["bots"]))
     print("Partite aperte:", s["open_events"], "- schedine totali:", s["slips"])

@@ -65,7 +65,7 @@ function renderLeaderboard() {
   $("lbFilters").querySelectorAll("[data-lb]").forEach(b => b.onclick = () => { lbFilter = b.dataset.lb; renderLeaderboard(); });
   if ($("lbSearch") && !$("lbSearch").dataset.wired) {
     $("lbSearch").dataset.wired = "1";
-    $("lbSearch").oninput = e => { lbSearch = e.target.value; renderLeaderboard(); };
+    $("lbSearch").oninput = debounce(e => { lbSearch = e.target.value; renderLeaderboard(); }, 150);
   }
   if ($("lbSort") && !$("lbSort").dataset.wired) {
     $("lbSort").dataset.wired = "1";
@@ -171,27 +171,47 @@ function renderLeaderboard() {
   document.querySelectorAll("#view-rank [data-lb-open]").forEach(b => b.onclick = () => openPlayer(b.dataset.lbOpen, b.dataset.id));
   renderMiniLb();
 }
-/** Saldi delle persone ogni 20 secondi (le loro schedine si refertano ogni minuto su Supabase). */
+/** Saldi delle persone ogni 20 secondi (fuori dalla Classifica aggiorna solo il proprio profilo). */
 async function refreshCredits() {
   if (creditsBusy || document.visibilityState !== "visible") return;
+  if (activeView !== "rank" && !ME?.id) return;
   creditsBusy = true;
   try {
-    const [r] = await Promise.all([
-      fetch(`${SB_URL}/rest/v1/leaderboard_users?select=*&order=equity.desc&limit=1000`, { headers: sbHeaders(), cache: "no-store" }),
-      lbPeriod !== "all" && activeView === "rank" ? loadPeriodLeaderboard(Number(lbPeriod)) : null,
-    ]);
-    if (r.ok) {
-      const rows = await r.json();
-      if (Array.isArray(rows)) {
-        USERS = rows;
-        for (const u of USERS) USER_AV.set(u.id, u.avatar || "");
-        CREDITS_AT = Date.now();
-        const me = ME && rows.find(u => u.id === ME.id);
-        if (me && (me.bankroll !== ME.bankroll || me.equity !== ME.equity || me.pending !== ME.pending)) {
-          const settled = me.pending < (ME.pending || 0);
-          ME = { ...ME, ...me };
-          renderAuthBar();
-          if (settled) loadMyPendingSlips().then(() => renderSlipBox());
+    if (activeView !== "rank") {
+      const r = await fetch(`${SB_URL}/rest/v1/leaderboard_users?id=eq.${encodeURIComponent(ME.id)}&select=${ME_CREDITS_COLS}`, { headers: sbHeaders(), cache: "no-store" });
+      if (r.ok) {
+        const rows = await r.json();
+        const me = Array.isArray(rows) ? rows[0] : null;
+        if (me) {
+          CREDITS_AT = Date.now();
+          const idx = USERS.findIndex(u => u.id === me.id);
+          if (idx >= 0) USERS[idx] = { ...USERS[idx], ...me };
+          if (me.bankroll !== ME.bankroll || me.equity !== ME.equity || me.pending !== ME.pending) {
+            const settled = me.pending < (ME.pending || 0);
+            ME = { ...ME, ...me };
+            renderAuthBar();
+            if (settled) loadMyPendingSlips().then(() => renderSlipBox());
+          }
+        }
+      }
+    } else {
+      const [r] = await Promise.all([
+        fetch(`${SB_URL}/rest/v1/leaderboard_users?select=${LB_LIST_COLS}&order=equity.desc&limit=1000`, { headers: sbHeaders(), cache: "no-store" }),
+        lbPeriod !== "all" ? loadPeriodLeaderboard(Number(lbPeriod)) : null,
+      ]);
+      if (r.ok) {
+        const rows = await r.json();
+        if (Array.isArray(rows)) {
+          USERS = rows;
+          for (const u of USERS) USER_AV.set(u.id, u.avatar || "");
+          CREDITS_AT = Date.now();
+          const me = ME && rows.find(u => u.id === ME.id);
+          if (me && (me.bankroll !== ME.bankroll || me.equity !== ME.equity || me.pending !== ME.pending)) {
+            const settled = me.pending < (ME.pending || 0);
+            ME = { ...ME, ...me };
+            renderAuthBar();
+            if (settled) loadMyPendingSlips().then(() => renderSlipBox());
+          }
         }
       }
     }
@@ -355,17 +375,19 @@ function parseEspnEvent(e) {
     isTop: TOP_SET.has(lid),
   };
 }
-let liveLoading = false;
+let liveLoading = false, liveReqSeq = 0;
 async function fetchLiveScoreboard(manual = false) {
   if (liveLoading && !manual) return;
+  const mySeq = ++liveReqSeq;
   liveLoading = true;
   try {
     await loadLeagueMeta();
     const day = yyyymmdd(liveDayOffset), off = liveDayOffset;
     if (manual && activeView === "live" && !LIVE_MATCHES.length) $("liveList").innerHTML = `<div class="lv-empty">Carico le partite…</div>`;
     const r = await fetch(`${ESPN_SB}?dates=${day}&limit=1000`, { cache: "no-store" });
-    if (!r.ok || off !== liveDayOffset) return;
+    if (!r.ok || off !== liveDayOffset || mySeq !== liveReqSeq) return;
     const data = await r.json();
+    if (off !== liveDayOffset || mySeq !== liveReqSeq) return;
     const list = (data.events || []).map(parseEspnEvent);
     const now = Date.now();
     if (liveDayOffset === 0) {
@@ -413,14 +435,14 @@ async function fetchLiveScoreboard(manual = false) {
     const st = $("liveStamp");
     if (st) st.textContent = `Aggiornato alle ${new Date().toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit", second: "2-digit" })} · si aggiorna da solo ogni 30 secondi`;
     if (activeView === "live" || manual) renderLive();
-    if (activeView === "dash") { loadFeed(); renderHot(); if (S && !storyState) renderAgents(S); }
+    if (activeView === "dash") { loadFeed({ auto: true }); renderHot(); if (S && !storyState) renderAgents(S); }
     // risultato finale appena arrivato: i saldi degli agenti in classifica si aggiornano subito
     if (activeView === "rank") { renderLeaderboard(); if (H) renderChart(H); }
     else if (activeView === "dash" && $("miniLb")) renderMiniLb();
     if (mmState && liveDayOffset === 0 && LIVE_BY_ID[mmState.eventId]) renderMatchModal();
   } catch (e) {
     if (manual && activeView === "live" && !LIVE_MATCHES.length) $("liveList").innerHTML = `<div class="lv-empty">Risultati non raggiungibili, riprovo tra poco.</div>`;
-  } finally { liveLoading = false; }
+  } finally { if (mySeq === liveReqSeq) liveLoading = false; }
 }
 function toggleFavMatch(id) {
   FAV_MATCHES.has(id) ? FAV_MATCHES.delete(id) : FAV_MATCHES.add(id);
@@ -595,11 +617,15 @@ function renderLive() {
     };
     hd.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } };
   });
-  $("liveList").querySelectorAll(".m-row").forEach(row => row.onclick = e => {
-    const favBtn = e.target.closest("[data-fav]");
-    if (favBtn) { e.stopPropagation(); toggleFavMatch(favBtn.dataset.fav); return; }
-    const m = LIVE_MATCHES.find(x => x.id === row.dataset.mid);
-    openMatchModal(row.dataset.mid, row.dataset.espn, m);
+  $("liveList").querySelectorAll(".m-row").forEach(row => {
+    const open = e => {
+      const favBtn = e.target.closest("[data-fav]");
+      if (favBtn) { e.stopPropagation(); toggleFavMatch(favBtn.dataset.fav); return; }
+      const m = LIVE_MATCHES.find(x => x.id === row.dataset.mid);
+      openMatchModal(row.dataset.mid, row.dataset.espn, m);
+    };
+    row.onclick = open;
+    row.onkeydown = e => { if ((e.key === "Enter" || e.key === " ") && e.target === row) { e.preventDefault(); open(e); } };
   });
 }
 function liveRowHTML(m, betsMap, now, grp = null) {
@@ -620,7 +646,7 @@ function liveRowHTML(m, betsMap, now, grp = null) {
   }).join("");
   const hasDos = Boolean(DOSSIERS[m.id]);
   const sc = v => v == null || m.state === "pre" ? "" : esc(v);
-  return `<div class="m-row ${isIn ? "is-live" : ""} ${flash ? "goal-flash" : ""} ${favTeam ? "fav-team" : ""}" data-mid="${esc(m.id)}" data-espn="${esc(m.espn_id)}">
+  return `<div class="m-row ${isIn ? "is-live" : ""} ${flash ? "goal-flash" : ""} ${favTeam ? "fav-team" : ""}" role="button" tabindex="0" data-mid="${esc(m.id)}" data-espn="${esc(m.espn_id)}">
     <button type="button" class="star-btn ${fav ? "on" : ""}" data-fav="${esc(m.id)}" aria-label="${fav ? "Togli dai preferiti" : "Aggiungi ai preferiti"}" aria-pressed="${fav}">${fav ? "★" : "☆"}</button>
     <div class="m-time ${timeCls}">${timeTxt}</div>
     <div class="m-teams">
@@ -632,7 +658,7 @@ function liveRowHTML(m, betsMap, now, grp = null) {
     <div class="m-side">${faces ? `<span class="lv-faces">${faces}</span>` : ""}${hasDos ? `<span class="lv-doc" title="Analisi e notizie disponibili">${IC_DOC}</span>` : ""}</div>
   </div>`;
 }
-$("liveSearch").oninput = e => { liveSearch = e.target.value; renderLive(); };
+$("liveSearch").oninput = debounce(e => { liveSearch = e.target.value; renderLive(); }, 150);
 $("liveFavBtn").onclick = () => { liveOnlyFav = !liveOnlyFav; renderLive(); };
 $("liveBetsBtn").onclick = () => { liveOnlyBets = !liveOnlyBets; renderLive(); };
 function updateNotifyBtn() {

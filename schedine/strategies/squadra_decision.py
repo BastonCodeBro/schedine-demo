@@ -206,5 +206,6 @@ class Irene(Bot):
             if res:
                 pool.append((res[0] + gap, res[1], res[2], res[3]))
         pool.sort(key=lambda x: x[0], reverse=True)
-        return _dec_compose(bankroll, pool[:3], ctx, pct=0.010, cap=0.015, label="Eretica", sys_min_odds=2.5,
+        unique_pool = _unique_by_event(pool, lambda x: x[3])[:3]
+        return _dec_compose(bankroll, unique_pool, ctx, pct=0.010, cap=0.015, label="Eretica", sys_min_odds=2.5,
                             reason="Il Decision Model e i bookmaker la vedono in modo opposto: sto col modello")

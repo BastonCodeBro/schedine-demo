@@ -2,7 +2,9 @@
 // 1) gol in diretta nelle partite delle schedine delle persone -> notifica "gol"
 // 2) refertazione delle partite finite (inclusi Marcatori SCORER) -> vincite accreditate subito sul saldo
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { corsHeaders, jsonFor, sha256Hex } from "../_shared/http.ts";
+import { corsHeaders, installApiLog, jsonFor, sha256Hex } from "../_shared/http.ts";
+
+installApiLog("settle-slips");
 
 const json = jsonFor("x-cron-secret");
 
@@ -100,7 +102,7 @@ function parseEspnSummary(d: any): { dead?: boolean; score?: Score | null } | nu
         a: finalScore.away,
         hth: ht ? ht.home : null,
         hta: ht ? ht.away : null,
-        scorers: scorersUpto(999),
+        scorers: (flip !== null || (finalScore.home === 0 && finalScore.away === 0)) ? scorersUpto(999) : undefined,
       },
     };
   }
@@ -144,7 +146,10 @@ function settleOutcome(market: string, sel: string, sc: Score | null): "won" | "
     res = sel === "1" ? h > a : sel === "2" ? a > h : null;
   } else if (market.startsWith("OU") || market.startsWith("HTOU")) {
     const line = Number(market.replace(/^H?T?OU/, ""));
-    if (Number.isFinite(line)) res = sel === "Over" ? h + a > line : sel === "Under" ? h + a < line : null;
+    if (Number.isFinite(line)) {
+      if (h + a === line) return "void";
+      res = sel === "Over" ? h + a > line : sel === "Under" ? h + a < line : null;
+    }
   } else if (market === "GGNG") {
     const gg = h > 0 && a > 0;
     res = sel === "GG" ? gg : sel === "NG" ? !gg : null;
@@ -153,7 +158,10 @@ function settleOutcome(market: string, sel: string, sc: Score | null): "won" | "
   } else if (market.startsWith("HOU") || market.startsWith("AOU")) {
     const line = Number(market.slice(3));
     const val = market.startsWith("H") ? h : a;
-    if (Number.isFinite(line)) res = sel === "Over" ? val > line : sel === "Under" ? val < line : null;
+    if (Number.isFinite(line)) {
+      if (val === line) return "void";
+      res = sel === "Over" ? val > line : sel === "Under" ? val < line : null;
+    }
   } else if (market === "MG") {
     const m = /^(\d+)-(\d+)$/.exec(sel);
     if (m) res = h + a >= Number(m[1]) && h + a <= Number(m[2]);
@@ -170,7 +178,10 @@ function settleOutcome(market: string, sel: string, sc: Score | null): "won" | "
     res = rOk && oOk;
   } else if (market.startsWith("AH")) {
     const line = Number(market.slice(2));
-    if (Number.isFinite(line)) res = sel === "1" ? h + line > a : sel === "2" ? h + line < a : null;
+    if (Number.isFinite(line)) {
+      if (h + line === a) return "void";
+      res = sel === "1" ? h + line > a : sel === "2" ? h + line < a : null;
+    }
   }
   if (res === null) return "void";
   return res ? "won" : "lost";
@@ -187,6 +198,7 @@ async function liveGoals(admin: any): Promise<number> {
     .eq("status", "pending")
     .gt("kickoff", new Date(now - 150 * 60_000).toISOString())
     .lt("kickoff", new Date(now + 2 * 60_000).toISOString())
+    .order("kickoff", { ascending: true })
     .limit(500);
   const fullId = new Map<string, string>();
   for (const l of legs || []) fullId.set(String(l.event_id).replace(/^espn-/, ""), String(l.event_id));
@@ -197,7 +209,10 @@ async function liveGoals(admin: any): Promise<number> {
   for (const day of days) {
     let data: any = null;
     try {
-      const r = await fetch(`${ESPN}/scoreboard?dates=${day}&limit=1000`, { headers: ESPN_HEADERS });
+      const r = await fetch(`${ESPN}/scoreboard?dates=${day}&limit=1000`, {
+        headers: ESPN_HEADERS,
+        signal: AbortSignal.timeout(8000),
+      });
       if (r.ok) data = await r.json();
     } catch { continue; }
     for (const ev of data?.events || []) {
@@ -248,6 +263,7 @@ Deno.serve(async (req: Request) => {
     .select("id, event_id, kickoff, market, selection")
     .eq("status", "pending")
     .lt("kickoff", cutoff)
+    .order("kickoff", { ascending: true })
     .limit(1000);
 
   if (qErr) {
@@ -268,38 +284,70 @@ Deno.serve(async (req: Request) => {
   const staleCutoff = Date.now() - 4 * 86_400_000;
   // nei giorni pieni si referta il piu' possibile entro ~45 secondi (il resto al controllo del minuto dopo)
   const deadline = Date.now() + 45_000;
+  const entries = Array.from(byEvent.entries()).slice(0, 150);
+  const CONCURRENCY = 6;
 
-  for (const [eventId, legs] of Array.from(byEvent.entries()).slice(0, 150)) {
+  for (let i = 0; i < entries.length; i += CONCURRENCY) {
     if (Date.now() > deadline) break;
-    eventsChecked += 1;
-    const kickMs = Date.parse(legs[0].kickoff);
-    if (Number.isFinite(kickMs) && kickMs < staleCutoff) {
-      const ids = legs.map((l) => l.id);
-      await admin.from("user_legs").update({ status: "void", score_json: null }).in("id", ids);
-      legsSettled += ids.length;
-      continue;
-    }
-    const espnId = eventId.replace(/^espn-/, "");
-    let parsed: { dead?: boolean; score?: Score | null } | null = null;
-    try {
-      const r = await fetch(`${ESPN}/summary?event=${encodeURIComponent(espnId)}`, { headers: ESPN_HEADERS });
-      if (r.ok) {
-        const d = await r.json();
-        parsed = parseEspnSummary(d);
-        if (!parsed && diag.length < 5) diag.push(`${espnId}:${d?.header?.competitions?.[0]?.status?.type?.name || "?"}`);
-      } else if (diag.length < 5) diag.push(`${espnId}:http${r.status}`);
-    } catch (e) {
-      if (diag.length < 5) diag.push(`${espnId}:err ${String(e).slice(0, 60)}`);
-      continue;
-    }
-    if (!parsed) continue;
-    for (const leg of legs) {
-      const status = parsed.dead ? "void" : settleOutcome(leg.market, leg.selection, parsed.score ?? null);
-      await admin.from("user_legs").update({ status, score_json: parsed.score ?? null }).eq("id", leg.id);
-      legsSettled += 1;
-    }
+    const batch = entries.slice(i, i + CONCURRENCY);
+    await Promise.all(batch.map(async ([eventId, legs]) => {
+      if (Date.now() > deadline) return;
+      eventsChecked += 1;
+      const kickMs = Date.parse(legs[0].kickoff);
+      if (Number.isFinite(kickMs) && kickMs < staleCutoff) {
+        const ids = legs.map((l) => l.id);
+        const { error: uErr } = await admin.from("user_legs")
+          .update({ status: "void", score_json: null })
+          .in("id", ids)
+          .eq("status", "pending");
+        if (uErr) console.error("settle-slips stale update error:", eventId, uErr.message);
+        else legsSettled += ids.length;
+        return;
+      }
+      const espnId = eventId.replace(/^espn-/, "");
+      let parsed: { dead?: boolean; score?: Score | null } | null = null;
+      try {
+        const r = await fetch(`${ESPN}/summary?event=${encodeURIComponent(espnId)}`, {
+          headers: ESPN_HEADERS,
+          signal: AbortSignal.timeout(8000),
+        });
+        if (r.ok) {
+          const d = await r.json();
+          parsed = parseEspnSummary(d);
+          if (!parsed && diag.length < 5) diag.push(`${espnId}:${d?.header?.competitions?.[0]?.status?.type?.name || "?"}`);
+        } else if (diag.length < 5) diag.push(`${espnId}:http${r.status}`);
+      } catch (e) {
+        if (diag.length < 5) diag.push(`${espnId}:err ${String(e).slice(0, 60)}`);
+        return;
+      }
+      if (!parsed) return;
+
+      // Raggruppa gli aggiornamenti per stato (won/lost/void): al massimo 3 query per evento invece di N
+      const grouped: Record<"won" | "lost" | "void", number[]> = { won: [], lost: [], void: [] };
+      for (const leg of legs) {
+        const status = parsed.dead ? "void" : settleOutcome(leg.market, leg.selection, parsed.score ?? null);
+        grouped[status].push(leg.id);
+      }
+      for (const st of ["won", "lost", "void"] as const) {
+        const ids = grouped[st];
+        if (!ids.length) continue;
+        const { error: uErr } = await admin.from("user_legs")
+          .update({ status: st, score_json: parsed.score ?? null })
+          .in("id", ids)
+          .eq("status", "pending");
+        if (uErr) console.error("settle-slips update error:", eventId, st, uErr.message);
+        else legsSettled += ids.length;
+      }
+    }));
   }
 
-  const { data: slipsSettled } = await admin.rpc("settle_ready_slips");
+  const { data: slipsSettled, error: settleErr } = await admin.rpc("settle_ready_slips");
+  if (settleErr) {
+    console.error("settle-slips settle_ready_slips error:", settleErr.message);
+    return json(req, {
+      ok: false, error: "Errore refertazione schedine", goals,
+      events_checked: eventsChecked, legs_settled: legsSettled, slips_settled: 0, diag,
+    }, 500);
+  }
   return json(req, { ok: true, goals, events_checked: eventsChecked, legs_settled: legsSettled, slips_settled: slipsSettled || 0, diag });
 });

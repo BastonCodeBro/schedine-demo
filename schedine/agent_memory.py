@@ -147,8 +147,16 @@ def _compute_mood(bot_id, bots_rank, recent_slips, profit_3d):
     return "; ".join(bits) if bits else "sereno e pronto a studiare le prossime partite"
 
 
-def sync_factual_memory(db):
+_LAST_SYNC = {}
+
+
+def sync_factual_memory(db, force=False):
     """Aggiorna la memoria fattuale di tutti gli agenti dal DB (zero chiamate LLM)."""
+    now_ts = time.time()
+    sync_key = getattr(db, "path", id(db))
+    if not force and now_ts - _LAST_SYNC.get(sync_key, 0.0) < 60.0:
+        return
+    _LAST_SYNC[sync_key] = now_ts
     ensure_table(db)
     bots = db.q("SELECT id, name, bankroll FROM bots")
     if not bots:
@@ -249,7 +257,7 @@ def sync_factual_memory(db):
         # 3) Ultimi battibecchi / scambi con altri agenti
         if has_social:
             srows = db.q(
-                """SELECT text, ref, created_at FROM social
+                """SELECT id, text, ref, created_at FROM social
                    WHERE bot_id=? AND kind='comment'
                      AND datetime(created_at) >= datetime('now', '-5 days')
                    ORDER BY id DESC LIMIT 15""",
@@ -261,11 +269,18 @@ def sync_factual_memory(db):
                 other = rf.get("to")
                 if other and other in bot_names and other != bid:
                     prev = rivals.get(other) or {}
+                    sr_id = int(sr.get("id") or 0)
+                    last_id = int(prev.get("last_id") or 0)
+                    if sr_id and sr_id <= last_id:
+                        continue
+                    txt_110 = str(sr.get("text") or "")[:110]
+                    bump = 0 if (last_id == 0 and prev.get("last_text") == txt_110) else 1
                     rivals[other] = {
                         "name": bot_names[other],
                         "stance": rf.get("relation") or prev.get("stance") or "scambio",
-                        "last_text": str(sr.get("text") or "")[:110],
-                        "count": int(prev.get("count") or 0) + (0 if prev.get("last_text") == str(sr.get("text") or "")[:110] else 1),
+                        "last_text": txt_110,
+                        "last_id": sr_id,
+                        "count": int(prev.get("count") or 0) + bump,
                         "last_at": time.time(),
                     }
             mem["rivals"] = rivals
@@ -303,7 +318,8 @@ def record_user_interaction(db, bot_id, user_id, username, user_text="", bot_rep
 
 def add_memory_note(db, bot_id, note, user_id=None, username=None):
     """Salva un ricordo narrativo (promessa, battuta, preferenza di un utente, opinione maturata)."""
-    txt = re.sub(r"\s+", " ", str(note or "")).strip()[:150]
+    from .posts import safe_public_text
+    txt = safe_public_text(re.sub(r"\s+", " ", str(note or "")).strip()[:150])
     if not bot_id or not txt:
         return
     mem = get_memory(db, bot_id)
@@ -369,12 +385,13 @@ def format_memory_for_prompt(db, bot_id, focus_user_id=None, focus_username=None
             low = str(focus_username).lower()
             p = next((v for v in people.values() if str(v.get("name", "")).lower() == low), None)
         if p:
+            from .social import _q
             n_int = int(p.get("interactions") or 0)
-            p_bits = [f"Conosci già {p.get('name', 'questa persona')} ({n_int} scambi precedenti)"]
+            p_bits = [f"Conosci già {_q(p.get('name', 'questa persona'), 40)} ({n_int} scambi precedenti)"]
             if p.get("notes"):
-                p_bits.append("note: " + "; ".join(p["notes"][-3:]))
+                p_bits.append("note: " + "; ".join(_q(n, 100) for n in p["notes"][-3:]))
             if p.get("last_user_msg"):
-                p_bits.append(f"l'ultima volta ti aveva scritto: \"{p['last_user_msg'][:80]}\"")
+                p_bits.append(f"l'ultima volta ti aveva scritto: {_q(p['last_user_msg'], 80)}")
             parts.append("MEMORIA PERSONA: " + " — ".join(p_bits))
 
     return " | ".join(parts)

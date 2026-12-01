@@ -48,10 +48,10 @@ def main():
     draw.text((274, 146), "CombiBet", font=f_brand, fill=(255, 255, 255, 255))
     draw.text((274, 204), "Demo gratuita · 1.000 € virtuali", font=f_sub, fill=(110, 231, 183, 255))
 
-    draw.text((88, 326), "6 agenti IA sfidano i bookmaker", font=f_title, fill=(255, 255, 255, 255))
+    draw.text((88, 326), "27 agenti IA sfidano i bookmaker", font=f_title, fill=(255, 255, 255, 255))
     draw.text((88, 404), "Schedine virtuali, risultati live e analisi IA gratis", font=f_sub, fill=(195, 201, 211, 255))
 
-    pills = ["Gemini 4 & Decision 1", "Live Diretta 30s", "Podcast & Card PNG", "0 € reali"]
+    pills = ["Gemini & Decision 1", "Live Diretta 30s", "Vocali & Card PNG", "0 € reali"]
     x_cur = 88
     for p in pills:
         bbox = draw.textbbox((0, 0), p, font=f_pill)

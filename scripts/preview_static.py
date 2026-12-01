@@ -7,6 +7,7 @@ cosi' si prova la grafica senza far girare il motore ne' toccare il database.
 """
 import http.server
 import os
+import posixpath
 import sys
 import urllib.request
 
@@ -16,6 +17,7 @@ from schedine.webassets import app_js  # noqa: E402
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "schedine", "static")
 REMOTE = "https://bastoncodebro.github.io/schedine-demo/"
 CACHE = {}
+CACHE_MAX = 100
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -23,20 +25,23 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         super().__init__(*a, directory=ROOT, **kw)
 
     def do_GET(self):
-        path = self.path.split("?")[0].lstrip("/")
-        if path.startswith("data/"):
+        raw_path = self.path.split("?")[0]
+        path = posixpath.normpath("/" + raw_path).lstrip("/")
+        if path.startswith("data/") and ".." not in path.split("/"):
             try:
                 if path not in CACHE:
                     with urllib.request.urlopen(REMOTE + path, timeout=30) as r:
-                        CACHE[path] = (r.headers.get("Content-Type", "application/json"), r.read())
+                        if len(CACHE) >= CACHE_MAX:
+                            CACHE.pop(next(iter(CACHE)))
+                        CACHE[path] = (r.headers.get("Content-Type", "application/json"), r.read(15_000_000))
                 ctype, body = CACHE[path]
                 self.send_response(200)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
-            except Exception as e:
-                self.send_error(404, str(e))
+            except Exception:
+                self.send_error(404, "Not Found")
             return
         if path.startswith("api/"):
             self.send_error(404)

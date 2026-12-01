@@ -13,11 +13,13 @@ const SERVICE_NAMES = { espn: "ESPN (partite, quote, risultati)", gemini: "Googl
   apifootball: "API-Football", openmeteo: "Open-Meteo (meteo)", googlenews: "Google News", bluesky: "Bluesky", telegram: "Telegram",
   groq: "Groq (IA gratuita)", openrouter: "OpenRouter (IA gratuita)", nvidia: "NVIDIA (IA gratuita)", artificialanalysis: "Artificial Analysis (classifica IA)", rss: "Feed RSS testate", supabase: "Supabase",
   "github-pages": "Dati pubblicati (Pages)", hibp: "HaveIBeenPwned (password)", altro: "Altro" };
-const TAB_NAMES = { dash: "Per te", live: "Live", play: "Gioca", rank: "Classifica", bots: "Agenti", search: "Cerca", me: "Profilo" };
+const TAB_NAMES = { dash: "Per te", live: "Live", play: "Gioca", rank: "Classifica", chat: "Chat IA", intel: "Notizie" };
 const PLATFORM_NAMES = { "app-android": "App Android", "app-windows": "App Windows", app: "App", pwa: "App installata (PWA)", web: "Sito web" };
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const escTip = s => esc(s).replace(/\n/g, "&#10;");
+const debounce = (fn, ms = 150) => { let t = 0; return function (...args) { clearTimeout(t); t = setTimeout(() => fn.apply(this, args), ms); }; };
 const num = (v, d = 0) => Number(v || 0).toLocaleString("it-IT", { minimumFractionDigits: d, maximumFractionDigits: d });
 const eur = v => "€ " + num(v, 2);
 const eur0 = v => "€ " + num(v, 0);
@@ -47,25 +49,73 @@ function avatar(u, size = 28) {
   const a = String(u.avatar || "");
   let src = "";
   if (a.startsWith("preset:")) src = `avatars/${a.slice(7).replace(/[^a-z0-9]/gi, "")}.svg`;
-  else if (a.startsWith(AV_PREFIX)) src = a;
+  else if (a.startsWith(AV_PREFIX) && /^[A-Za-z0-9_./?=-]+$/.test(a.slice(AV_PREFIX.length))) src = a;
   if (src) return `<img class="av" style="width:${size}px;height:${size}px" src="${esc(src)}" alt="">`;
   return `<span class="av" style="width:${size}px;height:${size}px;background:${safeColor(u.color)}">${esc(String(u.username || "?").slice(0, 1).toUpperCase())}</span>`;
 }
 
 // ------------------------------------------------------------------ accesso
+const ADMIN_AUTH_KEY = "combibet_admin_auth";
+const ADMIN_LOGOUT_KEY = "combibet_admin_logged_out";
+const ADMIN_IDLE_MS = 60 * 60000;
 let AUTH = null;
-try { AUTH = JSON.parse(localStorage.getItem("schedine_auth") || "null"); } catch (e) {}
+let refreshPromise = null;
+let pollTimer = null;
+let lastAdminActivity = Date.now();
+function touchAdminActivity() { lastAdminActivity = Date.now(); }
+["pointerdown", "keydown"].forEach(ev => document.addEventListener(ev, touchAdminActivity, { passive: true }));
+try {
+  AUTH = JSON.parse(sessionStorage.getItem(ADMIN_AUTH_KEY) || "null");
+  if (!AUTH && !sessionStorage.getItem(ADMIN_LOGOUT_KEY)) {
+    const legacy = JSON.parse(localStorage.getItem("schedine_auth") || "null");
+    if (legacy && legacy.refresh_token) {
+      AUTH = legacy;
+      sessionStorage.setItem(ADMIN_AUTH_KEY, JSON.stringify(legacy));
+    }
+  }
+} catch (e) {}
 const sbHeaders = tok => tok ? { apikey: SB_KEY, Authorization: "Bearer " + tok } : { apikey: SB_KEY };
-function saveAuth(a) { AUTH = a; try { localStorage.setItem("schedine_auth", JSON.stringify(a)); } catch (e) {} }
+function saveAuth(a) {
+  AUTH = a;
+  touchAdminActivity();
+  try {
+    sessionStorage.removeItem(ADMIN_LOGOUT_KEY);
+    sessionStorage.setItem(ADMIN_AUTH_KEY, JSON.stringify(a));
+  } catch (e) {}
+}
+function clearAdminSession(msg) {
+  AUTH = null;
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  try {
+    sessionStorage.removeItem(ADMIN_AUTH_KEY);
+    sessionStorage.setItem(ADMIN_LOGOUT_KEY, "1");
+  } catch (e) {}
+  if (msg) showLogin(msg);
+}
 async function token() {
   if (!AUTH || !AUTH.refresh_token) return null;
+  if (Date.now() - lastAdminActivity > ADMIN_IDLE_MS) {
+    clearAdminSession("Sessione scaduta per inattività. Accedi di nuovo.");
+    return null;
+  }
   if (!AUTH.expires_at || Date.now() / 1000 > AUTH.expires_at - 60) {
-    const r = await fetch(`${SB_URL}/auth/v1/token?grant_type=refresh_token`, {
-      method: "POST", headers: { ...sbHeaders(), "Content-Type": "application/json" }, body: JSON.stringify({ refresh_token: AUTH.refresh_token }),
-    });
-    if (!r.ok) { AUTH = null; try { localStorage.removeItem("schedine_auth"); } catch (e) {} return null; }
-    const d = await r.json();
-    saveAuth({ access_token: d.access_token, refresh_token: d.refresh_token, expires_at: Math.floor(Date.now() / 1000) + (d.expires_in || 3600), user: d.user });
+    if (!refreshPromise) {
+      refreshPromise = (async () => {
+        try {
+          const r = await fetch(`${SB_URL}/auth/v1/token?grant_type=refresh_token`, {
+            method: "POST", headers: { ...sbHeaders(), "Content-Type": "application/json" },
+            body: JSON.stringify({ refresh_token: AUTH.refresh_token }),
+          });
+          if (!r.ok) { clearAdminSession(); return null; }
+          const d = await r.json();
+          saveAuth({ access_token: d.access_token, refresh_token: d.refresh_token, expires_at: Math.floor(Date.now() / 1000) + (d.expires_in || 3600), user: d.user });
+          return AUTH.access_token;
+        } catch (e) {
+          return (AUTH && AUTH.expires_at && Date.now() / 1000 < AUTH.expires_at) ? AUTH.access_token : null;
+        }
+      })().finally(() => { refreshPromise = null; });
+    }
+    return refreshPromise;
   }
   return AUTH.access_token;
 }
@@ -82,6 +132,7 @@ async function rpc(name, args = {}) {
 }
 async function worker(path, opts = {}) {
   const tok = await token();
+  if (!tok) throw new Error("Sessione scaduta");
   const r = await fetch(WORKER + path, { ...opts, headers: { Authorization: "Bearer " + tok, "Content-Type": "application/json" }, cache: "no-store" });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(d.error || `Errore ${r.status}`);
@@ -104,10 +155,9 @@ $("loginForm").onsubmit = async e => {
   } catch (err) { $("lErr").textContent = err.message; $("lErr").hidden = false; }
 };
 $("logout").onclick = () => {
-  if (!confirm("Uscire dall'account anche nell'app su questo dispositivo?")) return;
-  if (AUTH?.access_token) fetch(`${SB_URL}/auth/v1/logout`, { method: "POST", headers: sbHeaders(AUTH.access_token) }).catch(() => {});
-  AUTH = null; try { localStorage.removeItem("schedine_auth"); } catch (e) {}
-  showLogin("Sei uscito.");
+  if (!confirm("Uscire dalla dashboard admin?")) return;
+  if (AUTH?.access_token) fetch(`${SB_URL}/auth/v1/logout?scope=local`, { method: "POST", headers: sbHeaders(AUTH.access_token) }).catch(() => {});
+  clearAdminSession("Sei uscito.");
 };
 function showLogin(msg) { $("app").hidden = true; $("login").hidden = false; if (msg) $("loginMsg").textContent = msg; }
 
@@ -180,10 +230,27 @@ async function act(btn, fn, okMsg) {
   finally { if (btn) btn.disabled = false; }
 }
 const tip = $("tip");
+function renderTip(tipEl, raw) {
+  tipEl.textContent = "";
+  const lines = String(raw || "").split("\n");
+  lines.forEach((line, idx) => {
+    if (idx > 0) tipEl.appendChild(document.createElement("br"));
+    const re = /\*\*([^*]+)\*\*/g;
+    let last = 0, m;
+    while ((m = re.exec(line))) {
+      if (m.index > last) tipEl.appendChild(document.createTextNode(line.slice(last, m.index)));
+      const b = document.createElement("b");
+      b.textContent = m[1];
+      tipEl.appendChild(b);
+      last = re.lastIndex;
+    }
+    if (last < line.length) tipEl.appendChild(document.createTextNode(line.slice(last)));
+  });
+}
 document.addEventListener("mousemove", e => {
   const el = e.target.closest?.("[data-tip]");
   if (!el) { tip.style.display = "none"; return; }
-  tip.innerHTML = el.getAttribute("data-tip");
+  renderTip(tip, el.getAttribute("data-tip"));
   tip.style.display = "block";
   const w = tip.offsetWidth, h = tip.offsetHeight;
   let x = e.clientX + 14, y = e.clientY - h - 10;
@@ -199,7 +266,7 @@ document.addEventListener("click", e => {
   const touch = matchMedia("(hover: none)").matches;
   if (!el || (!touch && !el.classList.contains("info"))) return;
   if (el.classList.contains("info")) e.stopPropagation();
-  tip.innerHTML = el.getAttribute("data-tip"); tip.style.display = "block";
+  renderTip(tip, el.getAttribute("data-tip")); tip.style.display = "block";
   const r = el.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
   const x = Math.min(Math.max(8, r.left + r.width / 2 - w / 2), innerWidth - w - 8);
   let y = r.top - h - 8;
@@ -223,10 +290,10 @@ function colChart(rows, { fmt = v => num(v), label = r => r.x, tipFn } = {}) {
   const every = Math.ceil(rows.length / 10);
   rows.forEach((r, i) => {
     const h = max ? ih * r.v / max : 0, x = L + i * slot + 1, y = T + ih - h;
-    const t = tipFn ? tipFn(r) : `${esc(label(r))}<br><b>${esc(fmt(r.v))}</b>`;
+    const t = tipFn ? tipFn(r) : `${label(r)}\n**${fmt(r.v)}**`;
     const rad = Math.min(4, bw / 2, h);
     const path = h > 0 ? `M${x},${T + ih} V${y + rad} Q${x},${y} ${x + rad},${y} H${x + bw - rad} Q${x + bw},${y} ${x + bw},${y + rad} V${T + ih} Z` : "";
-    g += `<rect class="hit" x="${L + i * slot}" y="${T}" width="${slot}" height="${ih}" data-tip="${esc(t)}"/>` + (path ? `<path class="bar" d="${path}"/>` : "");
+    g += `<rect class="hit" x="${L + i * slot}" y="${T}" width="${slot}" height="${ih}" data-tip="${escTip(t)}"/>` + (path ? `<path class="bar" d="${path}"/>` : "");
     if (i % every === 0) g += `<text x="${x + bw / 2}" y="${H - 6}" text-anchor="middle">${esc(label(r))}</text>`;
   });
   return `<svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Grafico">${g}</svg>`;
@@ -243,7 +310,7 @@ function lineChart(points, { fmt = v => num(v) } = {}) {
   const d = points.map((p, i) => `${i ? "L" : "M"}${X(p.t).toFixed(1)},${Y(p.v).toFixed(1)}`).join(" ");
   g += `<path class="ar" d="${d} L${X(x1)},${H - B} L${X(x0)},${H - B} Z"/><path class="ln" d="${d}"/>`;
   const step = Math.max(1, Math.floor(points.length / 60));
-  points.forEach((p, i) => { if (i % step === 0 || i === points.length - 1) g += `<circle cx="${X(p.t)}" cy="${Y(p.v)}" r="7" fill="transparent" data-tip="${esc(dt(p.t))}<br><b>${esc(fmt(p.v))}</b>"/>`; });
+  points.forEach((p, i) => { if (i % step === 0 || i === points.length - 1) g += `<circle cx="${X(p.t)}" cy="${Y(p.v)}" r="7" fill="transparent" data-tip="${escTip(`${dt(p.t)}\n**${fmt(p.v)}**`)}"/>`; });
   g += `<text x="${L}" y="${H - 4}">${esc(dshort(x0))}</text><text x="${W - R}" y="${H - 4}" text-anchor="end">${esc(dshort(x1))}</text>`;
   return `<svg class="chart" style="height:160px" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Andamento">${g}</svg>`;
 }
@@ -251,12 +318,12 @@ function hbars(rows, { label = r => r.k, max = 12, fmt = num } = {}) {
   rows = (rows || []).filter(r => r.n > 0);
   if (!rows.length) return `<div class="empty">Ancora nessun dato</div>`;
   const tot = rows.reduce((a, r) => a + Number(r.n), 0), top = Math.max(...rows.map(r => Number(r.n)));
-  return `<div class="hb">${rows.slice(0, max).map(r => `<div class="hb-row" data-tip="${esc(label(r))}<br><b>${esc(fmt(r.n))}</b> (${pctf(100 * r.n / tot)})">
+  return `<div class="hb">${rows.slice(0, max).map(r => `<div class="hb-row" data-tip="${escTip(`${label(r)}\n**${fmt(r.n)}** (${pctf(100 * r.n / tot)})`)}">
     <span class="hb-k">${esc(label(r))}</span><span class="hb-t"><span class="hb-f" style="display:block;width:${(100 * r.n / top).toFixed(1)}%"></span></span>
     <span class="hb-v">${esc(fmt(r.n))} <small>${pctf(100 * r.n / tot, 0)}</small></span></div>`).join("")}</div>`;
 }
 const card = (title, body, sub = "") => `<div class="card"><h3>${esc(title)}${sub ? ` <span class="sub">${esc(sub)}</span>` : ""}</h3>${body}</div>`;
-const info = t => t ? `<button class="info" type="button" aria-label="Cosa significa" data-tip="${esc(t)}">i</button>` : "";
+const info = t => t ? `<button class="info" type="button" aria-label="Cosa significa" data-tip="${escTip(t)}">i</button>` : "";
 const kpi = (l, v, s = "", t = "", o = {}) => `<div class="kpi"><div class="l">${esc(l)}${info(t)}</div>
   <div class="vr"><div class="v">${v}</div>${o.delta || ""}</div>${s ? `<div class="s">${s}</div>` : ""}${o.spark ? `<div class="spark">${o.spark}</div>` : ""}</div>`;
 // variazione rispetto al periodo precedente: verde se migliora, rosso se peggiora (invert dove "meno" e' meglio)
@@ -264,12 +331,12 @@ function delta(cur, prev, { invert = false, fmt = v => num(v) } = {}) {
   cur = Number(cur); prev = prev == null ? null : Number(prev);
   if (prev == null || !isFinite(cur) || !isFinite(prev)) return "";
   const per = `nei ${D.days} giorni prima`;
-  if (prev === 0 && cur === 0) return `<span class="delta" data-tip="Uguale a ${esc(per)}">= uguale</span>`;
-  if (prev === 0) return `<span class="delta up" data-tip="${esc(per[0].toUpperCase() + per.slice(1))} era zero">▲ nuovo</span>`;
+  if (prev === 0 && cur === 0) return `<span class="delta" data-tip="${escTip(`Uguale a ${per}`)}">= uguale</span>`;
+  if (prev === 0) return `<span class="delta up" data-tip="${escTip(`${per[0].toUpperCase() + per.slice(1)} era zero`)}">▲ nuovo</span>`;
   const p = 100 * (cur - prev) / Math.abs(prev);
-  if (Math.abs(p) < 1) return `<span class="delta" data-tip="Quasi uguale a ${esc(per)}">= stabile</span>`;
+  if (Math.abs(p) < 1) return `<span class="delta" data-tip="${escTip(`Quasi uguale a ${per}`)}">= stabile</span>`;
   const good = (p > 0) !== invert;
-  return `<span class="delta ${good ? "up" : "down"}" data-tip="${esc(per[0].toUpperCase() + per.slice(1))}: <b>${esc(fmt(prev))}</b>">${p > 0 ? "▲" : "▼"} ${num(Math.abs(p), Math.abs(p) < 10 ? 1 : 0)}%</span>`;
+  return `<span class="delta ${good ? "up" : "down"}" data-tip="${escTip(`${per[0].toUpperCase() + per.slice(1)}: **${fmt(prev)}**`)}">${p > 0 ? "▲" : "▼"} ${num(Math.abs(p), Math.abs(p) < 10 ? 1 : 0)}%</span>`;
 }
 function spark(vals) {
   vals = (vals || []).map(Number).filter(v => isFinite(v));
@@ -303,9 +370,9 @@ function stackChart(rows, series, { label = r => r.x } = {}) {
   const every = Math.ceil(rows.length / 10);
   rows.forEach((r, i) => {
     const x = L + i * slot + 1; let y = T + ih;
-    const t = `${esc(label(r))}<br>` + series.map(s => `${esc(s.label)}: <b>${esc(num(r[s.k] || 0))}</b>`).join("<br>");
+    const t = `${label(r)}\n` + series.map(s => `${s.label}: **${num(r[s.k] || 0)}**`).join("\n");
     series.forEach(s => { const h = max ? ih * Number(r[s.k] || 0) / max : 0; if (h > 0) { y -= h; g += `<rect class="${s.cls}" x="${x}" y="${y}" width="${bw}" height="${h}" rx="1.5"/>`; } });
-    g += `<rect class="hit" x="${L + i * slot}" y="${T}" width="${slot}" height="${ih}" data-tip="${esc(t)}"/>`;
+    g += `<rect class="hit" x="${L + i * slot}" y="${T}" width="${slot}" height="${ih}" data-tip="${escTip(t)}"/>`;
     if (i % every === 0) g += `<text x="${x + bw / 2}" y="${H - 6}" text-anchor="middle">${esc(label(r))}</text>`;
   });
   return `<div class="legend">${series.map(s => `<span><i class="${s.leg}"></i>${esc(s.label)}</span>`).join("")}</div><svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Grafico">${g}</svg>`;
@@ -322,10 +389,16 @@ function heatmap(cells) {
     h += `<span class="dl">${DAYS_IT[w - 1]}</span>`;
     for (let hr = 0; hr < 24; hr++) {
       const n = m[w + "-" + hr] || 0, a = n ? 18 + 82 * n / max : 0;
-      h += `<span class="c"${n ? ` style="background:color-mix(in srgb, var(--series) ${a.toFixed(0)}%, var(--chip))"` : ""} data-tip="${esc(DAYS_LONG[w - 1])}, ore ${hr}:00–${hr}:59<br><b>${esc(num(n))}</b> ${n === 1 ? "visita" : "visite"}"></span>`;
+      h += `<span class="c"${n ? ` style="background:color-mix(in srgb, var(--series) ${a.toFixed(0)}%, var(--chip))"` : ""} data-tip="${escTip(`${DAYS_LONG[w - 1]}, ore ${hr}:00–${hr}:59\n**${num(n)}** ${n === 1 ? "visita" : "visite"}`)}"></span>`;
     }
   }
   return h + `</div><div class="heat-scale">meno <span style="background:var(--chip)"></span><span style="background:color-mix(in srgb, var(--series) 35%, var(--chip))"></span><span style="background:color-mix(in srgb, var(--series) 70%, var(--chip))"></span><span style="background:var(--series)"></span> più</div>`;
+}
+function wireClickRow(tr, handler) {
+  tr.setAttribute("role", "button");
+  tr.setAttribute("tabindex", "0");
+  tr.onclick = handler;
+  tr.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); handler(e); } };
 }
 function sortable(tableEl, rows, cols, rowHtml, onClick) {
   let key = null, dir = -1;
@@ -336,7 +409,7 @@ function sortable(tableEl, rows, cols, rowHtml, onClick) {
       return (va > vb ? 1 : va < vb ? -1 : 0) * dir;
     }) : rows;
     body.innerHTML = list.map(rowHtml).join("") || `<tr><td colspan="${cols.length}" class="empty">Nessun risultato</td></tr>`;
-    if (onClick) body.querySelectorAll("tr[data-id]").forEach(tr => tr.onclick = () => onClick(tr.dataset.id));
+    if (onClick) body.querySelectorAll("tr[data-id]").forEach(tr => wireClickRow(tr, () => onClick(tr.dataset.id)));
   };
   tableEl.querySelectorAll("th[data-sort]").forEach(th => th.onclick = () => {
     const k = th.dataset.sort; dir = key === k ? -dir : -1; key = k; draw();
@@ -527,9 +600,9 @@ function renderOverview() {
     loyalty += `<div class="grid g2" style="margin-top:12px">
       <div class="card"><h3>Stato degli iscritti ${info("Attivi: aperta l'app negli ultimi 7 giorni. A rischio: l'ultima volta 8-30 giorni fa. Dormienti: più di 30 giorni fa.")}</h3>
         <div class="stackbar" role="img" aria-label="Attivi ${L.active}, a rischio ${L.at_risk}, dormienti ${L.dormant}">
-          <div class="c-good" style="width:${100 * L.active / tot}%" data-tip="Attivi: <b>${num(L.active)}</b>"></div>
-          <div class="c-warn" style="width:${100 * L.at_risk / tot}%" data-tip="A rischio: <b>${num(L.at_risk)}</b>"></div>
-          <div class="c-mute" style="width:${100 * L.dormant / tot}%" data-tip="Dormienti: <b>${num(L.dormant)}</b>"></div></div>
+          <div class="c-good" style="width:${100 * L.active / tot}%" data-tip="${escTip(`Attivi: **${num(L.active)}**`)}"></div>
+          <div class="c-warn" style="width:${100 * L.at_risk / tot}%" data-tip="${escTip(`A rischio: **${num(L.at_risk)}**`)}"></div>
+          <div class="c-mute" style="width:${100 * L.dormant / tot}%" data-tip="${escTip(`Dormienti: **${num(L.dormant)}**`)}"></div></div>
         <div class="legend"><span><i class="c-good"></i>Attivi <b>${num(L.active)}</b> (${pctf(100 * L.active / tot, 0)})</span><span><i class="c-warn"></i>A rischio <b>${num(L.at_risk)}</b></span><span><i class="c-mute"></i>Dormienti <b>${num(L.dormant)}</b></span></div>
         <div class="callout">${L.at_risk ? `<b>${num(L.at_risk)}</b> ${L.at_risk === 1 ? "persona non apre" : "persone non aprono"} l'app da 1-4 settimane: una notifica può riportarle.` : "Nessuno a rischio di abbandono in questo momento."}
           ${I.economy ? ` Intanto <b>${num(I.economy.in_profit)}</b> iscritti sono sopra il saldo iniziale, <b>${num(I.economy.broke)}</b> sono a zero.` : ""}</div></div>
@@ -568,8 +641,8 @@ function renderOverview() {
     `<div class="card"><div class="toolbar" style="justify-content:space-between"><div class="seg" id="ovMetric" role="group" aria-label="Misura del grafico" style="flex-wrap:wrap">${Object.entries(METRICS).map(([k, [l]]) =>
       `<button type="button" data-m="${k}" class="${k === ovMetric ? "on" : ""}">${esc(l)}</button>`).join("")}</div>
       <span class="sub">${best && best[ovMetric] ? `media <b>${num(tot / (byDay.length || 1), 1)}</b> al giorno · record <b>${num(best[ovMetric])}</b> il ${esc(dshort(best.d))}` : "nessun dato nel periodo"}</span></div>
-      ${colChart(byDay.map(r => ({ ...r, v: r[ovMetric] || 0 })), { label: dayLbl, tipFn: r => `${esc(dshort(r.d))}<br><b>${esc(num(r[ovMetric] || 0))}</b> ${esc(METRICS[ovMetric][1])}` })}
-      <div style="margin-top:10px">${card("A che ora", colChart(Array.from({ length: 24 }, (_, h) => ({ x: String(h).padStart(2, "0"), v: (o.hours.find(x => x.h === h) || {}).n || 0 })), { label: r => r.x, tipFn: r => `ore ${r.x}:00<br><b>${num(r.v)}</b> visite` }), "visite per ora, tutto il periodo").replace('class="card"', 'class="card" style="border:0;padding:0;box-shadow:none"')}</div></div>`;
+      ${colChart(byDay.map(r => ({ ...r, v: r[ovMetric] || 0 })), { label: dayLbl, tipFn: r => `${dshort(r.d)}\n**${num(r[ovMetric] || 0)}** ${METRICS[ovMetric][1]}` })}
+      <div style="margin-top:10px">${card("A che ora", colChart(Array.from({ length: 24 }, (_, h) => ({ x: String(h).padStart(2, "0"), v: (o.hours.find(x => x.h === h) || {}).n || 0 })), { label: r => r.x, tipFn: r => `ore ${r.x}:00\n**${num(r.v)}** visite` }), "visite per ora, tutto il periodo").replace('class="card"', 'class="card" style="border:0;padding:0;box-shadow:none"')}</div></div>`;
 
   // ---- gioco e social
   const game = sec("Gioco e community", "Come giocano le persone (soldi virtuali) e quanto partecipano alla parte social.") +
@@ -619,7 +692,7 @@ function renderOverview() {
 
   $("tab-overview").innerHTML = hero + main + funnel + loyalty + when + trend + game + agents + where + top;
   const root = $("tab-overview");
-  root.querySelectorAll("tr.click[data-id]").forEach(tr => tr.onclick = e => { if (!e.target.closest("button")) openUser(tr.dataset.id); });
+  root.querySelectorAll("tr.click[data-id]").forEach(tr => wireClickRow(tr, e => { if (!e.target.closest("button")) openUser(tr.dataset.id); }));
   root.querySelectorAll("[data-go]").forEach(b => b.onclick = e => { e.preventDefault(); showTab(b.dataset.go); scrollTo(0, 0); });
   root.querySelectorAll("[data-notify]").forEach(b => b.onclick = e => {
     e.stopPropagation();
@@ -710,7 +783,7 @@ function renderUsers() {
         <td class="n">${num(u.followers)}</td></tr>`;
     }, openUser);
   };
-  $("uQ").oninput = e => { userFilter.q = e.target.value; apply(); };
+  $("uQ").oninput = debounce(e => { userFilter.q = e.target.value; apply(); }, 150);
   $("uF").onchange = e => { userFilter.f = e.target.value; apply(); };
   $("uCsv").onclick = () => exportUsersCsv();
   $("uNotifyAll").onclick = () => notifyDialog(null);
@@ -723,11 +796,15 @@ function exportUsersCsv() {
     u.last_device?.platform, [u.last_device?.os, u.last_device?.os_ver].filter(Boolean).join(" "), u.last_device?.browser, u.last_device?.model,
     u.last_device?.country, u.last_device?.city, sourceLine(u.signup), u.signup?.landing, u.bankroll, u.equity, u.n, u.won, u.lost, u.staked, u.returned,
     u.comments, u.followers, u.banned_at ? "si" : ""]);
-  const csv = [head, ...rows].map(r => r.map(v => { const s = String(v ?? ""); return /[",;\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }).join(";")).join("\n");
+  const csv = [head, ...rows].map(r => r.map(v => {
+    let s = String(v ?? "");
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return /[",;\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  }).join(";")).join("\n");
   const fileName = `combibet-iscritti-${romeDay()}.csv`;
-  if (window.CombiBetAdminNative?.saveFile) { window.CombiBetAdminNative.saveFile(fileName, "﻿" + csv); return; }
+  if (window.CombiBetAdminNative?.saveFile) { window.CombiBetAdminNative.saveFile(fileName, "\uFEFF" + csv); return; }
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8" }));
+  a.href = URL.createObjectURL(new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" }));
   a.download = fileName; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
@@ -860,7 +937,7 @@ function slipsTable(slips, u) {
     const legs = (s.legs || []).map(l => `<div>${esc(l.home)} - ${esc(l.away)} <span class="dim">${esc(l.market)}: ${esc(l.selection)} @${num(l.odds, 2)}</span> ${l.status !== "pending" ? `<span class="pill ${(ST[l.status] || [""])[0]}">${esc(l.status)}</span>` : ""}</div>`).join("");
     return `<tr><td class="nw dim">${s.id}</td><td class="nw">${esc(dt(s.created_at))}${s.system ? ' <span class="pill">sistema</span>' : ""}</td><td>${legs}</td>
       <td class="n">${eur(s.stake)}</td><td class="n">${num(s.total_odds, 2)}</td><td class="n">${s.status === "pending" ? "—" : eur(s.payout)}</td>
-      <td><span class="pill ${st[0]}">${st[1]}</span></td>
+      <td><span class="pill ${st[0]}">${esc(st[1])}</span></td>
       <td class="nw">${s.status === "pending" ? slipButtons(s.id) : ""}</td></tr>`;
   }).join("")}</tbody></table></div>`;
 }
@@ -936,7 +1013,7 @@ function renderTraffic() {
     $("sTbl").innerHTML = sessionsTable(rows.slice(0, 300));
     $("sTbl").querySelectorAll("[data-user]").forEach(a => a.onclick = e => { e.preventDefault(); openUser(a.dataset.user); });
   };
-  $("sQ").oninput = draw; $("sF").onchange = draw; draw();
+  $("sQ").oninput = debounce(draw, 150); $("sF").onchange = draw; draw();
 }
 
 // ------------------------------------------------------------------ Agenti IA
@@ -983,7 +1060,7 @@ function perDayU(list, days = 14) {
   }
   return out;
 }
-const statusLine = t => esc(String(t || "—").replace(/�/g, "·"));
+const statusLine = t => esc(String(t || "—").replace(/\uFFFD/g, "·"));
 function renderAgents() {
   const el = $("tab-agents");
   if (!D.bots.length) { el.innerHTML = `<div class="card empty">Dati degli agenti non disponibili (data/state.json)</div>`; return; }
@@ -1136,12 +1213,12 @@ async function openAgent(id) {
     <div class="card"><h3>Schedine <span class="sub">${slips.length}</span></h3>${slips.length ? `<div class="tw"><table><thead><tr><th>#</th><th>Quando</th><th>Giocata</th><th class="n">Puntata</th><th class="n">Quota</th><th class="n">Vincita</th><th>Stato</th></tr></thead><tbody>${slips.slice(0, 60).map(s => {
       const stt = ST[s.status] || ["", s.status];
       const legs = (s.legs || []).map(l => `${l.home || ""}-${l.away || ""} ${l.market || ""}:${l.selection || ""}`).join(" · ");
-      return `<tr><td class="dim">${s.id}</td><td class="nw">${esc(dt(tsU(s.created_at)))}</td><td>${esc(legs || "")}${s.note ? `<div class="dim">${esc(String(s.note).replace(/�/g, "·").slice(0, 220))}${String(s.note).length > 220 ? "…" : ""}</div>` : ""}</td>
-        <td class="n">${eur(s.stake)}</td><td class="n">${num(s.total_odds, 2)}</td><td class="n">${s.status === "pending" ? "—" : eur(s.payout)}</td><td><span class="pill ${stt[0]}">${stt[1]}</span></td></tr>`;
+      return `<tr><td class="dim">${s.id}</td><td class="nw">${esc(dt(tsU(s.created_at)))}</td><td>${esc(legs || "")}${s.note ? `<div class="dim">${esc(String(s.note).replace(/\uFFFD/g, "·").slice(0, 220))}${String(s.note).length > 220 ? "…" : ""}</div>` : ""}</td>
+        <td class="n">${eur(s.stake)}</td><td class="n">${num(s.total_odds, 2)}</td><td class="n">${s.status === "pending" ? "—" : eur(s.payout)}</td><td><span class="pill ${stt[0]}">${esc(stt[1])}</span></td></tr>`;
     }).join("")}</tbody></table></div>` : `<div class="empty">Nessuna schedina</div>`}</div>
     <div class="card"><h3>Ultimi post e commenti</h3>${posts.length ? `<div class="grid" style="gap:8px">${posts.map(p => `
       <div><span class="pill">${esc({ update: "post", status: "stato", comment: isUuid(p.post_key) || p.ref?.to_user ? "risposta a una persona" : "commento", share: "condivisione" }[p.kind] || p.kind)}</span>
-      <span class="dim">${esc(ago(tsU(p.created_at)))}</span><div>${esc(String(p.text || "").replace(/�/g, "·"))}</div></div>`).join("")}</div>` : `<div class="empty">Nessuna attività social</div>`}</div>`;
+      <span class="dim">${esc(ago(tsU(p.created_at)))}</span><div>${esc(String(p.text || "").replace(/\uFFFD/g, "·"))}</div></div>`).join("")}</div>` : `<div class="empty">Nessuna attività social</div>`}</div>`;
   $("agToggle").onclick = async () => { if (await setBotPaused(id, !a.paused)) { renderAgents(); renderSettings(); openAgent(id); } };
 }
 
@@ -1200,7 +1277,8 @@ function renderApi() {
       ${card("Esecuzioni su GitHub", gh.length ? `<div class="tw"><table><thead><tr><th>#</th><th>Avvio</th><th>Origine</th><th>Stato</th><th class="n">Durata</th></tr></thead><tbody>${gh.slice(0, 15).map(r => {
           const okk = r.conclusion === "success", run = r.status !== "completed";
           const d = (ts(r.updated_at) - ts(r.run_started_at || r.created_at)) / 1000;
-          return `<tr><td><a href="${esc(r.url)}" target="_blank" rel="noopener">${num(r.number)}</a></td><td class="nw">${esc(dt(r.created_at))}</td>
+          const safeUrl = /^https:\/\//i.test(String(r.url || "")) ? r.url : "";
+          return `<tr><td>${safeUrl ? `<a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${num(r.number)}</a>` : num(r.number)}</td><td class="nw">${esc(dt(r.created_at))}</td>
             <td>${esc({ workflow_dispatch: "Sveglia / a mano", schedule: "Orario GitHub", push: "Push" }[r.event] || r.event)}</td>
             <td><span class="pill ${run ? "warn" : okk ? "good" : "bad"}">${run ? "⏳ " + esc(r.status) : okk ? "✓ ok" : "⛔ " + esc(r.conclusion || "?")}</span></td>
             <td class="n">${run ? "—" : esc(dur(d))}</td></tr>`;
@@ -1253,7 +1331,7 @@ function renderApi() {
             <td>${ro.length ? esc(ro.join(", ")) : '<span class="dim">solo come riserva (lento)</span>'}</td>
             <td>${c ? `<span class="pill warn">⏸ ${esc(c.reason || "in pausa")}</span>` : '<span class="pill good">✓ pronto</span>'}</td></tr>`;
         }).join("")}</tbody></table></div>
-        <p class="sub">Punteggi: <a href="https://artificialanalysis.ai/leaderboards/models" target="_blank" rel="noopener">Artificial Analysis Intelligence Index</a>. "~" = stima per i Gemini Flash non in classifica.</p>`;
+        <p class="sub">Punteggi: <a href="https://artificialanalysis.ai/leaderboards/models" target="_blank" rel="noopener noreferrer">Artificial Analysis Intelligence Index</a>. "~" = stima per i Gemini Flash non in classifica.</p>`;
     })()}
     <h2>Pause dei modelli IA <small>condivise tra giro nel cloud e chat: un modello lento o senza quota viene saltato da tutti</small></h2>
     ${(() => {
@@ -1334,7 +1412,7 @@ function renderGame() {
       return `<tr><td class="dim">${s.id}</td><td class="nw">${esc(dt(s.created_at))}</td><td class="nw"><a href="#" data-user="${esc(s.user_id)}">${esc(s.username)}</a></td>
         <td>${esc(s.summary || "")}<div class="dim">${num(s.legs)} partite${s.legs_pending ? ` · ${num(s.legs_pending)} da giocare` : ""} · prima ${esc(dt(s.first_kickoff))}</div></td>
         <td class="n">${eur(s.stake)}</td><td class="n">${num(s.total_odds, 2)}</td><td class="n">${s.status === "pending" ? "—" : eur(s.payout)}</td>
-        <td><span class="pill ${st[0]}">${st[1]}</span></td><td class="nw">${s.status === "pending" ? slipButtons(s.id) : ""}</td></tr>`;
+        <td><span class="pill ${st[0]}">${esc(st[1])}</span></td><td class="nw">${s.status === "pending" ? slipButtons(s.id) : ""}</td></tr>`;
     }).join("")}</tbody></table></div>` : `<div class="card empty">Nessuna schedina</div>`;
     wireSlipActions($("gSl"));
     $("gSl").querySelectorAll("[data-user]").forEach(a => a.onclick = e => { e.preventDefault(); openUser(a.dataset.user); });
@@ -1346,7 +1424,7 @@ function renderGame() {
   };
   wireCommentActions($("gPosts"));
   $("gPosts").querySelectorAll("[data-user]").forEach(a => a.onclick = e => { e.preventDefault(); openUser(a.dataset.user); });
-  $("gF").onchange = drawSlips; $("cQ").oninput = drawComments;
+  $("gF").onchange = drawSlips; $("cQ").oninput = debounce(drawComments, 150);
   drawSlips(); drawComments();
   wireCommentActions($("tab-game").querySelector("h2:last-of-type").nextElementSibling || $("tab-game"));
 }
@@ -1438,7 +1516,7 @@ function auditTable(list) {
   const name = id => (D.users.find(u => u.id === id) || {}).username;
   return `<div class="tw"><table><thead><tr><th>Quando</th><th>Azione</th><th>Su</th><th>Dettagli</th></tr></thead><tbody>${list.map(a => `
     <tr><td class="nw">${esc(dt(a.ts))}</td><td>${esc(AUDIT_NAMES[a.action] || a.action)}</td><td>${esc(name(a.target) || a.target || "")}</td>
-    <td class="mono dim">${esc(JSON.stringify(a.details || {})).slice(0, 300)}</td></tr>`).join("")}</tbody></table></div>`;
+    <td class="mono dim">${esc(JSON.stringify(a.details || {}).slice(0, 300))}</td></tr>`).join("")}</tbody></table></div>`;
 }
 function renderAudit() {
   $("tab-audit").innerHTML = `<h2>Registro delle azioni fatte dalla dashboard</h2>${auditTable(D.content?.audit || [])}`;
@@ -1473,6 +1551,13 @@ async function boot() {
   let t = location.hash.slice(1); try { t = t || sessionStorage.getItem("cb_admin_tab") || "overview"; } catch (e) {}
   showTab($("tab-" + t) ? t : "overview");
   await loadAll();
-  setInterval(() => { if (document.visibilityState === "visible" && !document.querySelector(".drawer")) loadAll(); }, 120000);
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(() => {
+    if (Date.now() - lastAdminActivity > ADMIN_IDLE_MS) {
+      clearAdminSession("Sessione scaduta per inattività. Accedi di nuovo.");
+      return;
+    }
+    if (document.visibilityState === "visible" && !document.querySelector(".drawer")) loadAll();
+  }, 120000);
 }
 handleOAuthReturn().then(done => { if (!done) boot(); });

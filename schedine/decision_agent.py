@@ -34,7 +34,7 @@ import os
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from .dossier import CORE_LEAGUES
 from .markets import consensus_probabilities, power_novig
@@ -59,7 +59,6 @@ VIEW_LABEL = {"full": "completa", "stats": "solo numeri", "news": "solo notizie"
 BIN_MARKETS = {
     "OU1.5": ("Over", "Under"), "OU2.5": ("Over", "Under"), "OU3.5": ("Over", "Under"),
     "GGNG": ("GG", "NG"), "HOU0.5": ("Over", "Under"), "AOU0.5": ("Over", "Under"),
-    "HTOU0.5": ("Over", "Under"),
 }
 BIN_QUESTIONS = {  # domanda -> mercato
     "over_15": "OU1.5", "over_25": "OU2.5", "over_35": "OU3.5", "btts": "GGNG",
@@ -82,7 +81,7 @@ def _pt_day():
         from zoneinfo import ZoneInfo
         return datetime.now(ZoneInfo("America/Los_Angeles")).strftime("%Y-%m-%d")
     except Exception:
-        return (datetime.utcnow() - timedelta(hours=8)).strftime("%Y-%m-%d")
+        return (datetime.now(timezone.utc) - timedelta(hours=8)).strftime("%Y-%m-%d")
 
 
 def calls_today(db):
@@ -128,6 +127,9 @@ def _post_decision(key, body, timeout=45):
 
 def gemini_decide(input_text, questions, db, cfg=None, label="decision", timeout=45, cap=SOCIAL_CAP):
     """Chiama POST /v1beta/decisions. Restituisce (resp_dict, None) oppure (None, error_msg)."""
+    from . import usage
+    if usage.flag("ai_paused"):
+        return None, "IA in pausa dalla dashboard admin"
     key = decision_key(cfg)
     if not key:
         return None, "chiave GEMINI_API_KEY mancante"
@@ -498,7 +500,7 @@ def _parse_answers(resp):
     p1 = float(pr.get("home_win") or 0.0)
     px = float(pr.get("draw") or 0.0)
     p2 = float(pr.get("away_win") or 0.0)
-    defaults = {"OU1.5": 0.72, "OU2.5": 0.5, "OU3.5": 0.28, "GGNG": 0.5, "HOU0.5": 0.75, "AOU0.5": 0.66, "HTOU0.5": 0.70}
+    defaults = {"OU1.5": 0.72, "OU2.5": 0.5, "OU3.5": 0.28, "GGNG": 0.5, "HOU0.5": 0.75, "AOU0.5": 0.66}
     binaries, conf = {}, {}
     for q, mkt in BIN_QUESTIONS.items():
         a = ans.get(q)

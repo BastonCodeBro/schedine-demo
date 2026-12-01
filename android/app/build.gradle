@@ -12,6 +12,7 @@ android {
         targetSdk 35
         versionCode 11
         versionName "1.5.3"
+        resourceConfigurations += ["it"]
         // chiave Firebase dal secret di GitHub Actions (mai nel codice)
         buildConfigField "String", "FIREBASE_API_KEY", "\"${System.getenv('FIREBASE_ANDROID_API_KEY') ?: ''}\""
     }

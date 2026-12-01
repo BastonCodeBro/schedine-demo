@@ -1,5 +1,11 @@
 """Gli stravaganti: El Loco, Nonna Pina, Il Conte e Bastian Contrario."""
-import time
+from datetime import datetime, timezone
+
+try:
+    from zoneinfo import ZoneInfo
+    _ROME_TZ = ZoneInfo("Europe/Rome")
+except Exception:
+    _ROME_TZ = timezone.utc
 
 from .base import Bot, _build_combo_slip, _multi_label, _unique_by_event
 
@@ -12,16 +18,10 @@ ALL_BOTS: list = []
 # Portafogli che giocano col carattere invece che coi numeri: le loro schedine sono strane quanto loro,
 # su qualsiasi partita di qualsiasi campionato (anche con quote stimate, marcatori compresi). Puntate piccole.
 
-def _quirky_ok(ev, ctx):
-    """Gli stravaganti hanno copertura globale: giocano il carattere, non i numeri, quindi vanno bene tutte le
-    partite di tutti i campionati, anche quelle con sole quote stimate e senza Dossier ne' notizie."""
-    return True
-
-
 def _quirky_pool(cands, used, ctx, odds=(1.30, 13.0), markets=None):
     out = []
     for c in cands:
-        if c.event["id"] in used or not _quirky_ok(c.event, ctx):
+        if c.event["id"] in used:
             continue
         if markets and c.market not in markets:
             continue
@@ -104,10 +104,10 @@ class NonnaPina(Bot):
     daily_max = 2
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
-        now = time.gmtime()
-        if now.tm_wday == 4 and now.tm_mday == 17:
-            return []  # venerdi' 17: oggi non si gioca
-        lucky = (now.tm_mday + now.tm_mon) % 9 + 1
+        now = datetime.now(_ROME_TZ)
+        if now.weekday() == 4 and now.day == 17:
+            return []  # venerdi' 17 (ora italiana): oggi non si gioca
+        lucky = (now.day + now.month) % 9 + 1
         pool = _quirky_pool(cands, used, ctx, odds=(1.40, 3.90), markets=("1X2", "DC", "GGNG", "OU2.5"))
         scored = []
         for c in pool:
@@ -229,7 +229,7 @@ class BastianContrario(Bot):
         names = {b.id: b.name for b in ALL_BOTS}
         scored = []
         for eid, dirs in votes.items():
-            if eid in used or eid not in by_event or not _quirky_ok(by_event[eid][0].event, ctx):
+            if eid in used or eid not in by_event:
                 continue
             d, who = max(dirs.items(), key=lambda kv: len(kv[1]))
             opts = [c for c in by_event[eid] if (c.market, c.sel) in AGAINST[d] and 1.50 <= c.odds <= 4.50]

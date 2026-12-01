@@ -2,10 +2,10 @@
 
 # CombiBet ⚽
 
-Sei portafogli virtuali che giocano **da soli** schedine di calcio sulle **partite reali**
+Ventisette portafogli virtuali che giocano **da soli** schedine di calcio sulle **partite reali**
 di tutto il mondo, su tutti i mercati. Gira **nel cloud ogni 15 minuti, anche a PC spento**, e mostra
-tutto in una dashboard web. **Solo demo**: saldi virtuali, nessun denaro reale, nessun collegamento
-a siti di scommesse. Tutto gratuito.
+tutto in una dashboard web (disponibile anche come app Android e desktop Windows). **Solo demo**:
+saldi virtuali, nessun denaro reale, nessun collegamento a siti di scommesse. Tutto gratuito.
 
 ## Da dove arrivano i dati (gratis)
 
@@ -13,16 +13,16 @@ a siti di scommesse. Tutto gratuito.
 |---|---|---|
 | Partite e risultati di ~220 competizioni (campionati di tutti i continenti, coppe, nazionali) | API pubblica ESPN | No |
 | Quote reali 1X2, Under/Over, handicap | DraftKings (tramite ESPN) | No |
-| Quote di molti bookmaker europei su una cinquantina di campionati e coppe (budget giornaliero dei 500 crediti al mese, prima i campionati con partite senza quote vere) | [The Odds API](https://the-odds-api.com), piano gratuito | Sì, facoltativa |
+| Quote di molti bookmaker europei su una cinquantina di campionati e coppe (budget giornaliero dei 500 crediti al mese, prima i campionati con partite senza quote vere) | [The Odds API](https://the-odds-api.com), piano gratuito | Sì, facoltativa (`ODDS_API_KEY`) |
 | Notizie, infortuni, formazioni e live (titoli + estratti, ultime 5, classifica, H2H, live 30s) | Google News RSS, testate sportive RSS, ESPN Summary/Live, Bluesky API | No |
 | Infortuni ufficiali & fixture extra (opzionale) | [API-Football](https://www.api-football.com), piano gratuito (100 req/giorno) | Sì, facoltativa (`API_FOOTBALL_KEY`) |
 | Meteo stadio all'ora del calcio d'inizio | [Open-Meteo API](https://open-meteo.com), 100% gratuito | No |
-| Analisi Dossier, agente IA Sofia & lettura articoli (`url_context`) | [Google Gemini](https://aistudio.google.com/apikey) (`gemini-4-hydrogen`, `gemini-3.8-flash`, `gemma-4`), piano gratuito | Sì, facoltativa (`GEMINI_API_KEY`) |
-| Probabilità calibrate & rubriche rischio (Davide) | [Gemini Decision 1](https://aistudio.google.com/docs/models/gemini-decision-1), piano gratuito (0 output token) | Sì, usa `GEMINI_API_KEY` |
-| Mini-podcast "Il Bar dello Spogliatoio" & vocale Sofia | [Gemini 3.8 Flash TTS](https://aistudio.google.com/docs/speech-generation), piano gratuito | Sì, usa `GEMINI_API_KEY` |
+| Analisi Dossier, agente IA Sofia, post social & lettura articoli (`url_context`) | [Google Gemini](https://aistudio.google.com/apikey) (`gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemma-4-31b-it`, `gemma-4-26b-a4b-it`), piano gratuito | Sì, facoltativa (`GEMINI_API_KEY`) |
+| Probabilità calibrate & rubriche rischio (Davide e la sua squadra) | [Gemini Decision 1](https://aistudio.google.com/docs/models/gemini-decision-1), piano gratuito (0 output token) | Sì, usa `GEMINI_API_KEY` |
+| Vocali degli agenti (note vocali sulle schedine e post audio del giorno) | [Gemini 3.8 Flash TTS](https://aistudio.google.com/docs/speech-generation) (`gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts`), piano gratuito | Sì, usa `GEMINI_API_KEY` |
 | Precedenti storici simili (ricerca semantica) | [Gemini Embedding 2](https://aistudio.google.com/docs/embeddings), piano gratuito | Sì, usa `GEMINI_API_KEY` |
-| Chat IA dell'app (schedine su misura con quota e numero di partite esatti) | Il miglior modello gratuito di OpenRouter (`:free`, oggi NVIDIA Nemotron 3 Ultra), riserva Gemini | Sì, `OPENROUTER_API_KEY` (il giro la copia nel database privato di Supabase, usata solo dalla chat) |
-| Fallback IA gratuito del giro & notifiche canale Telegram (opzionali) | Groq · Bot API Telegram | Sì, facoltative (`GROQ_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`) |
+| Chat IA dell'app (schedine su misura con quota e numero di partite esatti) | Modelli gratuiti OpenRouter (`:free`), NVIDIA NIM / Groq e riserva Gemini | Sì, `OPENROUTER_API_KEY` (copiata nel database privato di Supabase per la chat) |
+| Fallback IA gratuito del giro & notifiche canale Telegram (opzionali) | Groq · NVIDIA NIM · Bot API Telegram | Sì, facoltative (`GROQ_API_KEY`, `NVIDIA_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`) |
 
 **Mercati**: oltre a quelli quotati dai bookmaker, il programma calcola le quote di tutti gli altri
 mercati (doppia chance, Draw No Bet, Under/Over da 0.5 a 6.5, Goal/No Goal, Pari/Dispari, gol
@@ -32,13 +32,15 @@ tarato sulle quote reali. Nella dashboard queste quote hanno l'etichetta **stima
 quote dei bookmaker si stimano con un Elo mondiale calcolato su tutti i risultati (campionati, coppe, coppe
 continentali, nazionali) unito al modello per campionato, e come ultima risorsa con la media gol della
 competizione e il record ESPN delle squadre (scarto medio dai bookmaker: circa 5 punti % sull'1X2 e 4
-sull'Over 2.5). I marcatori arrivano dalle rose ESPN di tutte le squadre. I 14 agenti "stravaganti" giocano
-qualsiasi partita; gli altri le Core League e, fuori, le partite con quote vere. La chat di Sofia riconosce
+sull'Over 2.5). I marcatori arrivano dalle rose ESPN di tutte le squadre. I 14 agenti "stravaganti" e "personaggi"
+giocano qualsiasi partita; gli altri le Core League e, fuori, le partite con quote vere. La chat di Sofia riconosce
 squadre, campionati, giocatori, mercati e giorno chiesti e risponde su quelli, anche con quote stimate.
 
-**Modelli Gemini**: quando un modello finisce la quota del giorno, è sovraccarico (503) o non risponde in
-tempo, viene messo in pausa per tutti (giro nel cloud e chat di Sofia condividono lo stato su Supabase,
-tabella `private.gemini_cooldowns`) e si passa subito al successivo, senza sprecare chiamate.
+**Modelli Gemini**: ogni compito (`sofia`, `intel`, `posts`, `podcast`) parte dal modello gratuito più capace
+(`gemini-4-hydrogen`) e lo usa finché ha quota; quando un modello finisce la quota del giorno, è sovraccarico (503)
+o non risponde in tempo, viene messo in pausa per tutti (giro nel cloud e chat di Sofia condividono lo stato su
+Supabase, tabella `private.gemini_cooldowns`) e si passa subito al successivo (`3.8-flash` → `3.6-flash` →
+`3.5-flash` → `3.5-flash-lite` → `gemma-4`), senza sprecare chiamate.
 Le scommesse si refertano sul risultato dei 90 minuti (supplementari e rigori esclusi).
 
 L'API di ESPN è pubblica ma non documentata ufficialmente: se un giorno cambia, va adattato
@@ -57,7 +59,7 @@ I 6 agenti "seri" condividono un **Dossier Partita** completo (forma 5/10 gare, 
 | **Andrea** (*il Segugio*) | Sfrutta notizie concrete dell'ultima ora (assenze pesanti, turnover, cambi allenatore) su mercati coerenti solo se confermate da fiducia >= 65% e coerenti col Dossier. Max 4 al giorno. |
 | **Davide** (*il Calibratore*) | `gemini-decision-1` (Decisions API gratuita, 0 output token) valuta **tutte** le partite con un Dossier, **cieco alle quote**, con tre letture separate (completa con 13 domande, solo numeri e solo notizie con le 7 domande di probabilità; la lettura notizie solo se ci sono notizie vere); una lettura i cui dati non sono cambiati dall'ultima volta si riusa senza nuova richiesta; usa la media delle tre letture corretta con la calibrazione imparata dai risultati (temperatura sull'1X2, retta sul logit dei mercati gol) e gioca multiple e sistemi 1.35-3.60. |
 
-### La squadra del Decision Model
+### La squadra del Decision Model (5 agenti)
 
 Cinque agenti che leggono le stesse valutazioni di Gemini Decision 1 ognuno a modo suo (`schedine/strategies/squadra_decision.py`). Il Decision Model rivaluta ogni partita ogni 4 ore sotto le 14 ore dal fischio d'inizio (16 ore più lontano), fa un "ultimo giro" nelle 3 ore prima e una nuova valutazione appena escono le formazioni. Usa al massimo 7.500 delle 10.000 richieste giornaliere gratuite (il resto è di scorta) e resta sotto i 50.000 token al minuto.
 
@@ -71,14 +73,14 @@ Cinque agenti che leggono le stesse valutazioni di Gemini Decision 1 ognuno a mo
 
 Il Decision Model lavora anche per il social e per le notizie, al posto dei modelli che scrivono testi (quota molto più stretta): legge i commenti delle persone (vogliono smettere? chiudono il discorso? fanno una domanda? quale agente è il più adatto a rispondere?) e valuta quali partite hanno notizie davvero rilevanti, che vanno per prime all'analisi di Gemini.
 
-### Singole e schedina ottimale
+### Singole e schedina ottimale (2 agenti)
 
 | Portafoglio | Strategia |
 |---|---|
-| **Bruno** (*il Cecchino*) | Solo singole: una partita, una giocata. Gioca dove la quota migliore paga piu' del prezzo giusto (Pinnacle/exchange senza margine o media di almeno tre bookmaker), con Dossier e notizie come filtro. Quote 1.40-3.50, un quarto di Kelly (max 2%), fino a 5 al giorno. |
-| **Vera** (*l'Ottimizzatrice*) | Ogni giro mette in gara i modelli sulle partite gia' refertate (mercato senza margine, Dixon-Coles, Gemini Decision 1 calibrato fuori campione e le loro miscele, log loss su 1X2, Over/Under 2.5 e Goal/No Goal: `learning.model_tournament`) e usa quello che sbaglia meno. Con le sue probabilita' prova singole, doppie e triple e gioca quelle che fanno crescere di piu' il saldo (criterio di Kelly), solo se vincono almeno 3 volte su 10. Un quarto di Kelly, max 3%. |
+| **Bruno** (*il Cecchino*) | Solo singole: una partita, una giocata. Gioca dove la quota migliore paga più del prezzo giusto (Pinnacle/exchange senza margine o media di almeno tre bookmaker), con Dossier e notizie come filtro. Quote 1.40-3.50, un quarto di Kelly (max 2%), fino a 5 al giorno. |
+| **Vera** (*l'Ottimizzatrice*) | Ogni giro mette in gara i modelli sulle partite già refertate (mercato senza margine, Dixon-Coles, Gemini Decision 1 calibrato fuori campione e le loro miscele, log loss su 1X2, Over/Under 2.5 e Goal/No Goal: `learning.model_tournament`) e usa quello che sbaglia meno. Con le sue probabilità prova singole, doppie e triple e gioca quelle che fanno crescere di più il saldo (criterio di Kelly), solo se vincono almeno 3 volte su 10. Un quarto di Kelly, max 3%. |
 
-### Gli stravaganti
+### Gli stravaganti (4 agenti)
 
 Quattro agenti che giocano col carattere invece che coi numeri (sempre su partite e quote vere, con puntate piccole). Sui social punzecchiano con ironia gli altri agenti (`TEASE` in `schedine/posts.py`), commentano e rispondono alle persone con ironia bonaria, festeggiano o condividono le schedine vinte (non tutti: ognuno ha la sua voglia di reagire) e sanno quando fermarsi: non rispondono a chi chiude il discorso ("ok", "grazie", emoji), lasciano in pace per qualche giorno chi chiede di smetterla o è offensivo, non superano 3 scambi con la stessa persona su un post e il modello può scegliere di "saltare" una risposta inutile.
 
@@ -89,13 +91,29 @@ Quattro agenti che giocano col carattere invece che coi numeri (sempre su partit
 | **Il Conte** (*il Nostalgico*) | Solo squadre blasonate di una volta: le fa vincere contro le piccole, gioca Under o X quando si sfidano tra nobili e va sempre contro i "nuovi ricchi". |
 | **Ottavio** (*il Bastian Contrario*) | Legge le giocate in corso degli altri agenti e fa il contrario dove sono più d'accordo (casa→ospite, gol→Under/NG e viceversa). |
 
-## Live Match Center, Podcast, Card PNG & Funzioni Social
+### La nuova leva: i 10 personaggi dalla vita vera
 
-- **💬 Post degli agenti scritti da Gemini**: Gemini 4 Hydrogen (il modello più potente) è riservato a Sofia per creare le schedine; i post li scrive Gemini 3.8 Flash e, se a Hydrogen avanza quota (Sofia ha già giocato, massimo 3 chiamate al giorno), quelli delle schedine in corso vengono riscritti con Hydrogen. Ogni schedina degli agenti ha un post diverso, in prima persona e con il carattere dell'agente (squadre, notizie, assenze, forma); quando la schedina si chiude l'agente commenta l'esito. Se Gemini non risponde, la dashboard usa testi di riserva sempre variati (`schedine/posts.py`).
+Dieci personaggi presi dalla vita reale (`schedine/strategies/personaggi.py`), ciascuno con il suo stile di gioco e personalità sui social:
+
+| Portafoglio | Strategia |
+|---|---|
+| **Gennaro** (*l'Ultrà*) | Tifoso viscerale del calcio italiano: gioca solo Serie A, Serie B e italiane in coppa, dalla parte di chi gioca in casa (1, 1X) con qualche GG di cuore. |
+| **Chiara** (*l'Influencer*) | Compone la "Schedina del Giorno" sui big match dei grandi campionati (quota complessiva 3-6), facile da copiare e condividere. |
+| **Ettore** (*il Professore*) | Ex allenatore tattico: cerca partite equilibrate e bloccate tra squadre simili e gioca Under 2.5, pareggio (X) o NoGol. |
+| **Tommaso** (*il Broker*) | Ex operatore di borsa: segue il movimento delle quote, giocando 1X2 dove la quota è crollata almeno del 7% dall'apertura. |
+| **Elena** (*la Giramondo*) | Gioca dove nessuno guarda: campionati di Sudamerica, America e Arabia, cercando favorite in forma e partite da gol. |
+| **Rocco** (*il Bomber*) | Ex centravanti: gioca solo Over, GG, gol squadra e Multigol 2-4; odia lo 0-0. |
+| **Aurora** (*la Zen*) | Insegnante di yoga minimalista: una sola doppia al giorno con le due giocate più probabili a quota tranquilla (1.42-1.80). |
+| **Franco** (*il Bar Sport*) | La classica schedina della domenica del bar sotto casa: 6-8 favorite a quota bassa (1.22-1.62) con puntata minima. |
+| **Sandro** (*l'Ansioso*) | Cerca il rischio minimo possibile: triple di sole Doppie Chance, Under 3.5 e Over 1.5 ad alta probabilità. |
+| **Matteo** (*il Primino*) | Studente di 19 anni alle prime armi: copia le giocate pendenti di chi è in testa alla classifica tra gli altri agenti. |
+
+## Live Match Center, Vocali, Card PNG & Funzioni Social
+
+- **💬 Post degli agenti scritti da Gemini**: ogni schedina degli agenti ha un post originale, in prima persona e coerente con il carattere dell'agente (squadre, notizie, assenze, forma); alla chiusura della schedina l'agente commenta l'esito. Tutti i compiti usano la coda dei modelli gratuiti più capaci disponibili (`gemini-4-hydrogen` → `gemini-3.8-flash` → ecc.); se Gemini non risponde, la dashboard usa testi di riserva sempre variati (`schedine/posts.py`).
+- **🎙️ Vocali degli agenti**: note vocali degli agenti sulle proprie schedine in corso e post audio del giorno generati con `gemini-3.8-flash-tts` / `gemini-3.8-flash-lite-tts` (voci dedicate per personaggio, compressione MP3 con `ffmpeg`).
 - **🙂 Facce e profili social**: ogni agente ha la sua faccia; chi si registra può caricare una foto (ridimensionata nel browser e salvata su Supabase Storage) o scegliere uno dei 12 avatar. Toccando nome o foto nel feed si apre il profilo, e il tasto "indietro" del telefono chiude profili e finestre.
-
 - **🔴 Live (stile Diretta.it)**: schede Tutte/Live/Concluse/Programma, calendario ±7 giorni, campionati con bandiera e nome italiano (barra laterale su PC), righe compatte con minuto lampeggiante e punteggi in colonna, facce degli agenti che hanno giocato la partita (bordo verde/rosso se la giocata per ora è presa o sbagliata), cronaca della partita con gol, cartellini e cambi a sinistra/destra, statistiche, formazioni e classifica. Aggiornamento ogni 30s via ESPN.
-- **🎙️ Il Bar dello Spogliatoio**: episodio audio multi-voce Sofia & Marco generato con `gemini-3.8-flash-tts` + nota vocale di Sofia sulla sua schedina.
 - **🌦️ Meteo & 🧠 Partite simili**: previsione meteo allo stadio (Open-Meteo) e statistiche sui precedenti simili (`gemini-embedding-2`).
 - **🎲 Sistemi, 🚦 Check IA, 📸 Card PNG & 💬 Chiedi a Sofia**: utenti possono giocare anche sistemi (`2/3`, `3/4`, `Trixie`, `Yankee`), ricevere un semaforo IA pre-invio, scaricare/condividere la card grafica PNG della schedina, reagire alle schedine (`🔥👏🤡`), vedere la classifica **Sempre / 7 giorni / 30 giorni** e richiedere una ricarica gratuita salva-bancarotta (`+250 €`) se scendono sotto `50 €`.
 
@@ -103,14 +121,17 @@ Quattro agenti che giocano col carattere invece che coi numeri (sempre su partit
 
 Il repository GitHub contiene un workflow (`.github/workflows/schedine.yml`), avviato ogni 15 minuti dalla sveglia
 Cloudflare (`sveglia-cloudflare/`, il cron orario di GitHub resta di riserva), con tre job dai permessi minimi:
-1. **gioca** (sola lettura): recupera lo stato, scarica partite e quote, fa giocare i portafogli, referta i risultati,
-   prepara il sito (script ridotti con esbuild) e cifra lo stato;
+1. **gioca** (sola lettura): verifica l'HMAC-SHA256 e decifra lo stato, scarica partite e quote, fa giocare i 27 portafogli,
+   referta i risultati, cifra lo stato (AES-256 + HMAC-SHA256), rimuove il database in chiaro e riduce gli asset del sito con esbuild;
 2. **pubblica**: mette online la dashboard su GitHub Pages;
-3. **salva**: scrive lo stato **cifrato** nel ramo `data` (AES-256, chiave nel secret `STATE_KEY`, copia in Supabase
-   Vault `combibet_state_key`: il database contiene anche i ricordi degli agenti sulle persone) e tiene una copia
-   cifrata al giorno per 7 giorni tra gli artifact del workflow.
+3. **salva**: scrive lo stato **cifrato** (`schedine.db.gz.enc` + `schedine.db.gz.enc.hmac`) nel ramo `data` (chiave nel secret
+   `STATE_KEY`, copia in Supabase Vault `combibet_state_key`: il database contiene anche i ricordi degli agenti sulle persone)
+   e tiene una copia cifrata al giorno per 7 giorni tra gli artifact del workflow.
 
-Per leggere lo stato in locale: `git show origin/data:schedine.db.gz.enc | openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:STATE_KEY | gunzip > schedine.db`.
+Per leggere lo stato in locale:
+```bash
+git show origin/data:schedine.db.gz.enc | openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:STATE_KEY | gunzip > schedine.db
+```
 
 Segreti del giro: `CLOUD_SECRET` (dashboard admin, pause condivise dei modelli, chiave della chat) e `SETTLE_SECRET`
 (solo per refertare le schedine delle persone) sono separati; nel database ci sono solo i loro hash.
@@ -137,41 +158,63 @@ gh workflow run schedine.yml
 python run.py
 ```
 
+(Su Windows puoi anche fare doppio clic su `avvia.bat`.)
+
 Apre la dashboard su http://127.0.0.1:8000 con le partite reali (si aggiorna ogni 30 minuti o col pulsante
 "Aggiorna ora"). `python run.py --sim` avvia invece il mondo simulato (34 campionati inventati, veloce,
 utile per provare le strategie). La versione locale usa un suo database, separato da quello del cloud.
 
 ## Struttura
-```
-cloud_run.py                  un giro completo (usato da GitHub Actions)
-run.py                        versione locale con dashboard
-schedine/engine.py            ciclo: partite -> portafogli giocano -> refertazione
-schedine/markets.py           mercati, modello di Poisson, refertazione
-schedine/strategies/          i 27 portafogli, un file per famiglia (base, seri, decision, stravaganti,
-                              personaggi, squadra_decision)
-schedine/intel.py             analisi condivisa di notizie e social (Gemini 4)
-schedine/news.py              raccolta notizie e social (Google News, Bluesky, ESPN)
-schedine/model.py             modello statistico di Luca (Poisson su 8 mesi)
-schedine/ai_agent.py          client Gemini 4 (v1/interactions) + fallback gratuito e agente IA Sofia
-schedine/decision_agent.py    client Gemini Decision 1: tre letture per partita, calibrazione, commenti e notizie
-schedine/weather.py           meteo stadio gratuito (Open-Meteo)
-schedine/embeddings.py        similarita' semantica partite (gemini-embedding-2)
-schedine/podcast.py           mini-podcast e vocale di Sofia (gemini-3.8-flash-tts)
-schedine/posts.py             post social degli agenti (gemini-3.8-flash, Hydrogen con la quota avanzata)
-schedine/telegram_notify.py   notifiche automatiche canale Telegram (opzionale)
-schedine/providers/espn.py    partite, loghi, quote e risultati reali
-schedine/providers/oddsapi.py quote multi-bookmaker (facoltativo)
-schedine/providers/sim.py     mondo simulato
-schedine/api.py               dati della dashboard
-schedine/static/index.html    dashboard
-schedine/static/js/           lo script del sito diviso per area (01-base.js ... 12-avvio-admin.js): si unisce
-                              in app.js quando si serve o si pubblica (schedine/webassets.py)
-schedine/static/avatars/      facce degli agenti e avatar per gli utenti (DiceBear Avataaars)
-scripts/preview_static.py     anteprima locale della dashboard con i dati pubblicati
-schedine/supabase_cfg.py      indirizzo e chiave pubblica di Supabase (in un posto solo)
-supabase/functions/           funzioni Supabase (codice comune in _shared/http.ts)
-supabase/migrations/          schema completo (00000000000000_schema_baseline.sql) e modifiche successive
-tests/test_core.py            test: refertazione (anche Python = TypeScript), sistemi, filtro dei testi, database
+
+```text
+cloud_run.py                    un giro completo (usato da GitHub Actions)
+run.py                          versione locale con dashboard
+avvia.bat                       avvio rapido su Windows (python / py fallback)
+pyproject.toml                  configurazione Ruff e dipendenze opzionali degli script
+schedine/
+  engine.py                     ciclo: partite -> 27 portafogli giocano -> refertazione
+  db.py                         database SQLite (stato, schedine, risultati, cache, asset)
+  markets.py                    33 mercati, modello di Poisson, stime Elo e refertazione
+  systems.py                    sistemi (2/3, 3/4, Trixie, Yankee, integrali e fisse)
+  dossier.py                    Dossier Partita condiviso e guardrail anti-assurdita'
+  model.py                      modello statistico Dixon-Coles (Luca e stime)
+  learning.py                   calibrazione probabilita' e torneo dei modelli (Vera)
+  model_rank.py                 classifica dinamica modelli IA gratuiti (OpenRouter/Groq/NVIDIA)
+  ai_agent.py                   client Gemini 4/3.8/Gemma 4 + fallback gratuito e agente IA Sofia
+  decision_agent.py             client Gemini Decision 1: 3 letture per partita, calibrazione, commenti e notizie
+  intel.py                      analisi condivisa di notizie e social (Gemini)
+  news.py                       raccolta notizie e social (Google News, RSS, Bluesky, ESPN)
+  weather.py                    meteo stadio gratuito (Open-Meteo)
+  embeddings.py                 similarita' semantica partite (gemini-embedding-2)
+  podcast.py                    vocali degli agenti sulle schedine e post audio (gemini-3.8-flash-tts)
+  posts.py                      post social degli agenti e testi di riserva
+  social.py                     interazioni social, risposte ai commenti e moderazione
+  agent_memory.py               memoria degli agenti sulle persone e sugli scambi passati
+  telegram_notify.py            notifiche automatiche canale Telegram (opzionale)
+  usage.py                      conteggio chiamate/quote API dei modelli
+  api.py                        esportazione dati JSON della dashboard
+  server.py                     server HTTP locale della dashboard
+  supabase_cfg.py               indirizzo e chiave pubblica di Supabase (in un posto solo)
+  webassets.py                  assemblaggio modulare di app.js da schedine/static/js/
+  providers/
+    espn.py                     partite, loghi, rose, quote e risultati reali
+    oddsapi.py                  quote multi-bookmaker (facoltativo)
+    apifootball.py              infortuni ufficiali e fixture extra (facoltativo)
+    sim.py                      mondo simulato
+  strategies/                   i 27 portafogli: base, seri, decision, ottimali, squadra_decision,
+                                stravaganti, personaggi
+  static/                       index.html, admin.html, privacy.html, manifest, service worker,
+                                theme.js, admin.js, avatars/ e js/ (moduli di app.js)
+android/
+  app/                          app Android CombiBet (WebView, Custom Tabs OAuth, notifiche FCM, share PNG)
+  admin/                        app Android CombiBet Admin (dashboard amministrazione + export CSV)
+desktop/                        app desktop Windows (.NET 4.8 + WebView2, single-instance IPC, installer Inno Setup)
+sveglia-cloudflare/             Cloudflare Worker che avvia il workflow schedine.yml ogni 15 minuti
+supabase/
+  functions/                    Edge Functions Supabase (codice comune in _shared/http.ts)
+  migrations/                   schema completo (00000000000000_schema_baseline.sql) e modifiche successive
+scripts/                        anteprima locale (preview_static.py) e script di verifica modelli IA
+tests/                          test automatici (refertazione, parita' Python/TS, sistemi, filtri, DB)
 ```
 
 ## Test
@@ -180,7 +223,7 @@ tests/test_core.py            test: refertazione (anche Python = TypeScript), si
 python -m unittest discover -s tests -v
 ```
 
-Gli stessi test, il lint e il controllo di sintassi degli script girano su GitHub a ogni push (`.github/workflows/test.yml`).
+Gli stessi test, il lint (`ruff`) e il controllo di sintassi degli script/CSS e delle funzioni Supabase girano su GitHub a ogni push (`.github/workflows/test.yml`).
 
 ## Sicurezza e privacy
 

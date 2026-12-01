@@ -44,9 +44,14 @@ class Engine:
         marks = ",".join("?" * len(ids))
         old = [r["id"] for r in self.db.q(f"SELECT id FROM bots WHERE id NOT IN ({marks})", ids)]
         for oid in old:
+            self.db.x("DELETE FROM slip_posts WHERE slip_id IN (SELECT id FROM slips WHERE bot_id=?)", (oid,))
             self.db.x("DELETE FROM legs WHERE slip_id IN (SELECT id FROM slips WHERE bot_id=?)", (oid,))
             self.db.x("DELETE FROM slips WHERE bot_id=?", (oid,))
             self.db.x("DELETE FROM history WHERE bot_id=?", (oid,))
+            try:
+                self.db.x("DELETE FROM agent_memory WHERE bot_id=?", (oid,))
+            except sqlite3.OperationalError:
+                pass
             self.db.x("DELETE FROM bots WHERE id=?", (oid,))
         for b in ALL_BOTS:
             if not self.db.one("SELECT 1 FROM bots WHERE id=?", (b.id,)):
@@ -65,8 +70,9 @@ class Engine:
         with self.lock:
             changed = False
             if self.provider.prepare():
-                self._update_closing_lines()
-                changed |= self._place_bets()
+                open_evs = self.db.open_events()
+                self._update_closing_lines(open_evs)
+                changed |= self._place_bets(open_evs)
             self.provider.resolve()
             self._sync_decision_scores()
             changed |= self._settle()
@@ -75,14 +81,15 @@ class Engine:
                 self._snapshot()
             self.ticks += 1
 
-    def _place_bets(self):
-        events = self.provider.bettable(self.db.open_events())
+    def _place_bets(self, open_evs=None):
+        all_open = open_evs if open_evs is not None else self.db.open_events()
+        events = self.provider.bettable(all_open)
         if not events:
             return False
         cands = build_candidates(events)
         now = self._now()
         placed = False
-        shared = self._shared_context(events, cands)
+        shared = self._shared_context(events, cands, open_evs=all_open)
         try:
             from . import usage
             paused = usage.bots_paused()
@@ -144,7 +151,7 @@ class Engine:
                     used.add(c.event["id"])
         return placed
 
-    def _update_closing_lines(self):
+    def _update_closing_lines(self, open_evs=None):
         """Aggiorna quote e probabilita' piu' recenti sulle giocate aperte prima del fischio d'inizio (CLV)."""
         if self.provider.name != "real":
             return
@@ -157,7 +164,7 @@ class Engine:
         wanted = {r["event_id"] for r in rows}
         now = self.provider.now()
         events = []
-        for ev in self.db.open_events():
+        for ev in (open_evs if open_evs is not None else self.db.open_events()):
             if ev["id"] not in wanted:
                 continue
             k = datetime.strptime(ev["kickoff"][:16], "%Y-%m-%dT%H:%M")
@@ -176,15 +183,27 @@ class Engine:
                 self.db.conn.executemany("UPDATE legs SET close_odds=?, close_prob=? WHERE id=?", updates)
                 self.db.conn.commit()
 
-    def _shared_context(self, events, cands=None):
+    def _shared_context(self, events, cands=None, open_evs=None):
         """Informazioni comuni a tutti i portafogli: modello statistico, dossier completo, notizie, apprendimento."""
         from . import learning
+
+        class _LazyProfiles(dict):
+            def __init__(self, db_ref):
+                super().__init__()
+                self._db = db_ref
+
+            def get(self, bot_id, default=None):
+                if bot_id not in self:
+                    self[bot_id] = learning.BotProfile(self._db, bot_id)
+                return self[bot_id]
+
         has_gem = bool(os.environ.get("GEMINI_API_KEY") or (self.cfg or {}).get("gemini_api_key"))
         ctx = {"db": self.db, "cfg": self.cfg, "ratings": None, "intel": {}, "dossiers": {},
                "decisions": {}, "has_gemini": has_gem, "oa_age_h": 0.0, "news_cache": {},
+               "_real_odds": {}, "_view_cache": {},
                "intel_cal": learning.intel_calibration(self.db),
                "decision_cal": learning.decision_calibration(self.db),
-               "profiles": {b.id: learning.BotProfile(self.db, b.id) for b in ALL_BOTS}}
+               "profiles": _LazyProfiles(self.db)}
         by_event = {}
         for c in cands or ():
             by_event.setdefault(c.event["id"], []).append(c)
@@ -194,12 +213,16 @@ class Engine:
         cache = self.db.get_meta("oa_cache") or {}
         ctx["oa_age_h"] = (time.time() - cache["t"]) / 3600 if cache.get("t") else 99.0
         try:
-            from .model import Ratings
-            ctx["ratings"] = Ratings(self.db)
+            cached_r = getattr(self.provider, "_ratings", None)
+            if cached_r is not None:
+                ctx["ratings"] = cached_r
+            else:
+                from .model import Ratings
+                ctx["ratings"] = Ratings(self.db)
             print(f"[modello] campionati con abbastanza dati: {len(ctx['ratings'].leagues)}")
         except Exception as e:
             print(f"[modello] non disponibile: {type(e).__name__}: {e}")
-        open_evs = self.db.open_events()
+        open_evs = open_evs if open_evs is not None else self.db.open_events()
         af_data = {}
         af_key = os.environ.get("API_FOOTBALL_KEY") or ((self.cfg or {}).get("api_football") or {}).get("key", "")
         if af_key:
@@ -214,11 +237,13 @@ class Engine:
             weather_map = weather.batch_weather(self.db, open_evs)
         except Exception as e:
             print(f"[weather] non disponibile: {type(e).__name__}: {e}")
+        hist_idx = None
         try:
             from . import dossier
+            hist_idx = dossier.TeamHistoryIndex(self.db)
             ctx["dossiers"] = dossier.build_dossiers(
                 self.db, open_evs, ratings=ctx["ratings"], cfg=self.cfg,
-                af_data=af_data, weather_map=weather_map,
+                af_data=af_data, weather_map=weather_map, history_index=hist_idx,
             )
             print(f"[dossier] partite profilate: {len(ctx['dossiers'])}")
         except Exception as e:
@@ -262,11 +287,15 @@ class Engine:
             ctx["intel"], summaries, af_data_upd = res
             if summaries or af_data_upd:
                 from . import dossier
-                ctx["dossiers"] = dossier.build_dossiers(
-                    self.db, open_evs, ratings=ctx["ratings"], cfg=self.cfg,
-                    summaries=summaries, af_data=af_data_upd or af_data,
-                    weather_map=weather_map, similar_map=similar_map,
-                )
+                dirty_ids = set(summaries or ()) | set(af_data_upd or ())
+                dirty_evs = [ev for ev in open_evs if ev["id"] in dirty_ids]
+                if dirty_evs:
+                    upd_dos = dossier.build_dossiers(
+                        self.db, dirty_evs, ratings=ctx["ratings"], cfg=self.cfg,
+                        summaries=summaries, af_data=af_data_upd or af_data,
+                        weather_map=weather_map, similar_map=similar_map, history_index=hist_idx,
+                    )
+                    ctx["dossiers"].update(upd_dos)
         except Exception as e:
             traceback.print_exc()
             print(f"[intel] non disponibile: {type(e).__name__}: {e}")

@@ -126,7 +126,6 @@ function notifCopy(n) {
   if (n.kind === "won") return { ic: "🏆", html: `<b>${esc(n.title || "Schedina vinta!")}</b>`, sub: n.body || "" };
   if (n.kind === "lost") return { ic: "❌", html: `<b>${esc(n.title || "Schedina persa")}</b>`, sub: n.body || "" };
   if (n.kind === "system") return { ic: "📣", html: `<b>${esc(n.title || "CombiBet")}</b>`, sub: n.body || "" };
-  if (n.kind === "follow") return { ic: "👋", html: `<b>${esc(n.actorName || "Qualcuno")}</b> ha iniziato a seguirti`, sub: "" };
   const who = `<b>${esc(n.actorName || "Qualcuno")}</b>`;
   if (n.kind === "comment") return { ic: "💬", html: `${who} ha commentato il tuo post`, sub: n.preview || "" };
   if (n.kind === "reply") return { ic: "↪️", html: `${who} ha risposto al tuo commento`, sub: n.preview || "" };
@@ -456,12 +455,12 @@ async function ensurePostLoaded(key) {
   if (!resolvePost(k)) {
     let m;
     if ((m = k.match(/^([0-9a-f-]{36}):p(\d+)$/))) {
-      jobs.push(getJ(`user_posts?id=eq.${m[2]}&select=*,profiles(username,avatar,color)`).then(rows => {
+      jobs.push(getJ(`user_posts?id=eq.${m[2]}&select=id,user_id,body,created_at,profiles(username,avatar,color)`).then(rows => {
         const p = (rows || []).find(x => x.profiles);
         if (p && !UPOSTS.some(x => x.id === p.id)) { rememberUser(p.user_id, p.profiles.color, p.profiles.avatar); UPOSTS.push(p); }
       }));
     } else if ((m = k.match(/^([0-9a-f-]{36}):(\d+)$/))) {
-      jobs.push(getJ(`user_slips?id=eq.${m[2]}&select=*,user_legs(*),profiles(username,avatar,color)`).then(rows => {
+      jobs.push(getJ(`user_slips?id=eq.${m[2]}&select=id,user_id,created_at,stake,total_odds,status,payout,settled_at,note,system_json,user_legs(*),profiles(username,avatar,color)`).then(rows => {
         const x = (rows || []).find(r => r.profiles);
         if (x) { rememberUser(x.user_id, x.profiles.color, x.profiles.avatar); USER_SLIPS.push(normUserSlip(x, { id: x.user_id, username: x.profiles.username })); }
       }));
@@ -475,7 +474,7 @@ async function ensurePostLoaded(key) {
     }
   }
   // tutta la discussione, anche i commenti piu' vecchi di quelli caricati nel feed
-  jobs.push(getJ(`social_comments?post_key=eq.${encodeURIComponent(k)}&select=*&order=id.asc&limit=300`).then(rows => {
+  jobs.push(getJ(`social_comments?post_key=eq.${encodeURIComponent(k)}&select=id,post_key,parent_ref,user_id,body,created_at,username,avatar,color&order=id.asc&limit=300`).then(rows => {
     if (!Array.isArray(rows)) return;
     const have = new Set(UCOMMENTS.map(c => String(c.id)));
     for (const c of rows) {
@@ -521,7 +520,7 @@ async function openPostModal(key, ref = "", { hl = "" } = {}) {
   OPEN_THREADS.add(k);
   if ($("postModal").hidden) overlayOpened();
   $("postModal").hidden = false;
-  document.body.classList.add("lock");
+  syncBodyLock();
   if (resolvePost(k)) renderPostModal(false); else $("postBody").innerHTML = `<div class="card empty">Carico il post…</div>`;
   await ensurePostLoaded(k);
   if ($("postModal").hidden || POST_MODAL_KEY !== k) return;
@@ -531,9 +530,7 @@ function closePostModal(fromPop = false) {
   if (!$("postModal") || $("postModal").hidden) return;
   $("postModal").hidden = true;
   POST_MODAL_KEY = ""; POST_MODAL_REF = ""; POST_MODAL_HL = "";
-  if (!drawerBot && !mmState && $("authModal").hidden && $("appModal").hidden && (!$("notifModal") || $("notifModal").hidden) && (!$("peopleModal") || $("peopleModal").hidden)) {
-    document.body.classList.remove("lock");
-  }
+  syncBodyLock();
   if (fromPop !== true) overlayClosed();
 }
 if ($("postClose")) $("postClose").onclick = () => closePostModal();
@@ -550,7 +547,7 @@ async function loadNotifications() {
   const tok = await ensureSession();
   if (!tok) return;
   try {
-    const r = await fetch(`${SB_URL}/rest/v1/user_notifications?select=*&order=id.desc&limit=60`,
+    const r = await fetch(`${SB_URL}/rest/v1/user_notifications?select=id,kind,actor_id,actor_name,actor_avatar,actor_color,post_key,ref,emoji,preview,read_at,created_at&order=id.desc&limit=60`,
       { headers: sbHeaders(tok), cache: "no-store" });
     if (r.ok) {
       const rows = await r.json();
@@ -581,7 +578,7 @@ function openNotifModal() {
   if (!$("notifModal")) return;
   if ($("notifModal").hidden) overlayOpened();
   $("notifModal").hidden = false;
-  document.body.classList.add("lock");
+  syncBodyLock();
   markBellSeen();
   renderNotifModal();
   if (ME) loadNotifications();
@@ -589,9 +586,7 @@ function openNotifModal() {
 function closeNotifModal(fromPop = false) {
   if (!$("notifModal") || $("notifModal").hidden) return;
   $("notifModal").hidden = true;
-  if (!drawerBot && !mmState && $("authModal").hidden && $("appModal").hidden && (!$("postModal") || $("postModal").hidden) && (!$("peopleModal") || $("peopleModal").hidden)) {
-    document.body.classList.remove("lock");
-  }
+  syncBodyLock();
   if (fromPop !== true) overlayClosed();
 }
 if ($("openNotifModal")) $("openNotifModal").onclick = openNotifModal;
@@ -677,7 +672,7 @@ async function searchPeopleRemote(q) {
   if (clean.length < 2) { peopleRemote = []; renderPeopleResults(); return; }
   const seq = ++peopleSeq;
   try {
-    const r = await fetch(`${SB_URL}/rest/v1/leaderboard_users?username=ilike.*${encodeURIComponent(clean)}*&select=*&order=equity.desc&limit=30`,
+    const r = await fetch(`${SB_URL}/rest/v1/leaderboard_users?username=ilike.*${encodeURIComponent(clean)}*&select=${LB_LIST_COLS}&order=equity.desc&limit=30`,
       { headers: sbHeaders(), cache: "no-store" });
     if (!r.ok || seq !== peopleSeq) return;
     const data = await r.json();
@@ -688,7 +683,7 @@ function openPeopleModal() {
   if (!$("peopleModal")) return;
   if ($("peopleModal").hidden) overlayOpened();
   $("peopleModal").hidden = false;
-  document.body.classList.add("lock");
+  syncBodyLock();
   if ($("peopleInput")) $("peopleInput").value = peopleQuery;
   renderPeopleResults();
   if (!USERS.length) loadLeaderboard().then(renderPeopleResults);
@@ -697,9 +692,7 @@ function openPeopleModal() {
 function closePeopleModal(fromPop = false) {
   if (!$("peopleModal") || $("peopleModal").hidden) return;
   $("peopleModal").hidden = true;
-  if (!drawerBot && !mmState && $("authModal").hidden && $("appModal").hidden && (!$("postModal") || $("postModal").hidden)) {
-    document.body.classList.remove("lock");
-  }
+  syncBodyLock();
   if (fromPop !== true) overlayClosed();
 }
 if ($("openPeopleModal")) $("openPeopleModal").onclick = openPeopleModal;

@@ -1,1 +1,3 @@
--keep class com.bastoncodebro.combibet.MainActivity { *; }
+-keepclassmembers class com.bastoncodebro.combibet.MainActivity$NativeBridge {
+    @android.webkit.JavascriptInterface <methods>;
+}

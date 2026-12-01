@@ -7,12 +7,13 @@ per le partite dei campionati principali entro 72 ore, usando:
 3. previsioni orarie Open-Meteo cachate 6 ore (`meta["weather_cache"]`).
 """
 import json
+import re
 import threading
 import time
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from .dossier import CORE_LEAGUES
 
@@ -128,26 +129,72 @@ def _describe_wmo(code, rain, wind):
     return "Sereno", "☀️", False
 
 
-def resolve_coords(city, country, home_team, db):
+# Disambiguazione esplicita citta'/squadre ambigue per paese
+_DISAMBIG = {
+    ("monaco", "francia"): (43.728, 7.416),
+    ("monaco", "france"): (43.728, 7.416),
+    ("monaco", "monaco"): (43.728, 7.416),
+    ("monaco", "germania"): (48.135, 11.582),
+    ("monaco", "germany"): (48.135, 11.582),
+}
+# Chiavi squadra valide solo se il paese coincide (evita Inter Miami->Milano, Sporting Gijon->Lisbona, QPR->Glasgow, Wigan Athletic->Bilbao)
+_COUNTRY_GUARD = {
+    "inter": ("italia", "italy", ""),
+    "sporting": ("portogallo", "portugal", ""),
+    "rangers": ("scozia", "scotland", "uk", ""),
+    "athletic": ("spagna", "spain", ""),
+}
+
+
+def _word_in(key, text):
+    return bool(re.search(rf"(?<![a-z0-9]){re.escape(key)}(?![a-z0-9])", text))
+
+
+def resolve_coords(city, country, home_team, db, geo_cache=None):
     """Restituisce (lat, lon, city_label) dalla mappa integrata o dal geocoding Open-Meteo."""
-    candidates = [str(city or "").strip(), str(home_team or "").strip()]
-    for raw in candidates:
+    ctry = str(country or "").strip().lower()
+    city_s = str(city or "").strip()
+    home_s = str(home_team or "").strip()
+
+    # Controlla prima casi noti di omonimia (es. AS Monaco vs Monaco di Baviera)
+    for raw in (city_s, home_s):
+        low = raw.lower()
+        if not low:
+            continue
+        if "as monaco" in low or (low == "monaco" and ctry in ("francia", "france", "monaco")):
+            return 43.728, 7.416, city_s or "Monaco"
+        if (low, ctry) in _DISAMBIG:
+            lat, lon = _DISAMBIG[(low, ctry)]
+            return lat, lon, raw
+
+    # Ordine: prima citta' esatta/parola intera, poi nome squadra (con chiavi piu' lunghe prima e guardia paese)
+    keys_sorted = sorted(CITY_COORDS.items(), key=lambda kv: len(kv[0]), reverse=True)
+    for is_team, raw in ((False, city_s), (True, home_s)):
         if not raw:
             continue
         low = raw.lower()
         if low in CITY_COORDS:
-            lat, lon = CITY_COORDS[low]
-            return lat, lon, raw
-        for key, (lat, lon) in CITY_COORDS.items():
-            if len(key) >= 4 and key in low:
-                return lat, lon, city or raw
+            guard = _COUNTRY_GUARD.get(low)
+            if not (is_team and guard and ctry and ctry not in guard):
+                lat, lon = CITY_COORDS[low]
+                return lat, lon, raw
+        for key, (lat, lon) in keys_sorted:
+            if len(key) < 4 or key == "monaco_fr":
+                continue
+            if key == "monaco" and ctry in ("francia", "france", "monaco"):
+                continue
+            guard = _COUNTRY_GUARD.get(key)
+            if is_team and guard and ctry and ctry not in guard:
+                continue
+            if _word_in(key, low):
+                return lat, lon, city_s or raw
 
-    query = str(city or "").strip()
+    query = city_s
     if not query:
         return None
-    cache_key = f"{query.lower()}|{str(country or '').lower()}"
+    cache_key = f"{query.lower()}|{ctry}"
     with _GEO_LOCK:
-        gcache = db.get_meta("geo_cache") or {}
+        gcache = geo_cache if geo_cache is not None else (db.get_meta("geo_cache") or {})
         if cache_key in gcache:
             hit = gcache[cache_key]
             return (hit[0], hit[1], hit[2]) if hit else None
@@ -157,22 +204,26 @@ def resolve_coords(city, country, home_team, db):
         data = _http_json(f"https://geocoding-api.open-meteo.com/v1/search?name={q}&count=1&language=it&format=json", timeout=5)
         res = (data.get("results") or [None])[0]
         val = (round(float(res["latitude"]), 3), round(float(res["longitude"]), 3), res.get("name") or query) if res else None
-    except Exception:
+    except Exception as e:
+        print(f"[meteo] geocoding {query}: {type(e).__name__}: {e}")
         val = None
 
     with _GEO_LOCK:
-        gcache = db.get_meta("geo_cache") or {}
-        if len(gcache) > 500:
-            gcache = dict(list(gcache.items())[-300:])
-        gcache[cache_key] = list(val) if val else None
-        db.set_meta("geo_cache", gcache)
+        if geo_cache is not None:
+            geo_cache[cache_key] = list(val) if val else None
+        else:
+            gcache = db.get_meta("geo_cache") or {}
+            if len(gcache) > 500:
+                gcache = dict(list(gcache.items())[-300:])
+            gcache[cache_key] = list(val) if val else None
+            db.set_meta("geo_cache", gcache)
     return val
 
 
-def fetch_match_weather(ev, db):
+def fetch_match_weather(ev, db, geo_cache=None, weather_cache=None):
     """Restituisce il meteo previsto all'orario di inizio della partita, oppure None."""
     ex = ev.get("extra") or {}
-    coords = resolve_coords(ex.get("venue_city"), ex.get("venue_country") or ev.get("country"), ev.get("home"), db)
+    coords = resolve_coords(ex.get("venue_city"), ex.get("venue_country") or ev.get("country"), ev.get("home"), db, geo_cache=geo_cache)
     if not coords:
         return None
     lat, lon, city_lbl = coords
@@ -183,7 +234,7 @@ def fetch_match_weather(ev, db):
     wkey = f"{round(lat, 1)},{round(lon, 1)}"
     now = time.time()
     with _GEO_LOCK:
-        wcache = db.get_meta("weather_cache") or {}
+        wcache = weather_cache if weather_cache is not None else (db.get_meta("weather_cache") or {})
         entry = wcache.get(wkey)
     forecast = entry.get("data") if entry and now - entry.get("t", 0) < CACHE_TTL else None
 
@@ -209,11 +260,15 @@ def fetch_match_weather(ev, db):
                     int(codes[i]) if i < len(codes) and codes[i] is not None else 0,
                 ]
             with _GEO_LOCK:
-                wcache = db.get_meta("weather_cache") or {}
-                wcache = {k: v for k, v in wcache.items() if now - v.get("t", 0) < CACHE_TTL}
-                wcache[wkey] = {"t": now, "data": forecast}
-                db.set_meta("weather_cache", wcache)
-        except Exception:
+                if weather_cache is not None:
+                    weather_cache[wkey] = {"t": now, "data": forecast}
+                else:
+                    wcache = db.get_meta("weather_cache") or {}
+                    wcache = {k: v for k, v in wcache.items() if now - v.get("t", 0) < CACHE_TTL}
+                    wcache[wkey] = {"t": now, "data": forecast}
+                    db.set_meta("weather_cache", wcache)
+        except Exception as e:
+            print(f"[meteo] forecast {wkey}: {type(e).__name__}: {e}")
             return None
 
     row = forecast.get(kick_str)
@@ -235,18 +290,23 @@ def fetch_match_weather(ev, db):
 
 def batch_weather(db, events, limit=40, horizon_h=72):
     """Recupera il meteo per le partite Core League imminenti. Fallimento silenzioso."""
-    now = datetime.utcnow()
-    lo = (now - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M")
-    hi = (now + timedelta(hours=horizon_h)).strftime("%Y-%m-%dT%H:%M")
+    now_dt = datetime.now(timezone.utc)
+    lo = (now_dt - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M")
+    hi = (now_dt + timedelta(hours=horizon_h)).strftime("%Y-%m-%dT%H:%M")
     targets = [
         ev for ev in events
         if ev.get("league_key") in CORE_LEAGUES and lo < (ev.get("kickoff") or "")[:16] <= hi
     ][:limit]
     if not targets:
         return {}
+    geo_cache = dict(db.get_meta("geo_cache") or {})
+    geo_orig = len(geo_cache)
+    now = time.time()
+    weather_cache = {k: v for k, v in (db.get_meta("weather_cache") or {}).items() if now - v.get("t", 0) < CACHE_TTL}
+    w_orig = set(weather_cache)
     out = {}
     with ThreadPoolExecutor(max_workers=4) as pool:
-        futs = {pool.submit(fetch_match_weather, ev, db): ev["id"] for ev in targets}
+        futs = {pool.submit(fetch_match_weather, ev, db, geo_cache, weather_cache): ev["id"] for ev in targets}
         for fut in as_completed(futs):
             eid = futs[fut]
             try:
@@ -255,4 +315,11 @@ def batch_weather(db, events, limit=40, horizon_h=72):
                     out[eid] = w
             except Exception as e:
                 print(f"[meteo] previsione non riuscita: {type(e).__name__}: {e}")
+    # Un solo salvataggio per cache alla fine del batch invece di scritture ad ogni partita
+    if len(geo_cache) != geo_orig:
+        if len(geo_cache) > 500:
+            geo_cache = dict(list(geo_cache.items())[-300:])
+        db.set_meta("geo_cache", geo_cache)
+    if set(weather_cache) != w_orig:
+        db.set_meta("weather_cache", weather_cache)
     return out

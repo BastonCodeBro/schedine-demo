@@ -162,7 +162,7 @@ class Davide(Bot):
 
             ev = p_final * c.odds - 1
             if ev >= 0.022 + ev_pen + g_pen and p_final >= 0.30:
-                c, p_final, _, sm = _express(self.id, c, p_final, ev, sm, ctx, mcache, odds_rng=(1.35, 3.60),
+                c, p_final, ev, sm = _express(self.id, c, p_final, ev, sm, ctx, mcache, odds_rng=(1.35, 3.60),
                                               p_rng=(0.30, 0.88), min_ev=0.022)
                 is_banker = trap_prob <= 0.35 and data_clarity >= 2.0 and p_final >= 0.56
                 pool.append((ev, data_clarity, p_final, trap_prob, is_banker, sm, c))

@@ -299,7 +299,7 @@ def _family_penalty(ctx, bot_id, market):
         if db is not None:
             try:
                 for r in db.q("""SELECT l.market FROM legs l JOIN slips s ON s.id=l.slip_id
-                                 WHERE s.bot_id=? AND s.created_at >= datetime('now', '-5 days')""", (bot_id,)):
+                                 WHERE s.bot_id=? AND datetime(s.created_at) >= datetime('now', '-5 days')""", (bot_id,)):
                     f = mkt_family(r["market"])
                     cnt[f] = cnt.get(f, 0) + 1
             except Exception:

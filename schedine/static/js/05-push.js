@@ -1,6 +1,5 @@
 /* ---------- Avvisi push (Web Push gratuito) su Android, iPhone e PC: arrivano anche ad app chiusa ---------- */
 const VAPID_PUBLIC = "BPBND0rghMS_hJXklUZuCDWlXkx0tPTujjdotK5l92VAwdiLkO0Ye9z6i7J1vecRriuspVLonJMCJg-cNbumVOI";
-const SITE_URL = "https://bastoncodebro.github.io/schedine-demo/";
 function pushSupported() {
   return "serviceWorker" in navigator && "PushManager" in window && "Notification" in window && window.isSecureContext;
 }
@@ -132,7 +131,7 @@ async function toggleDeviceNotify() {
       const tok = await ensureSession();
       const code = await sbRpc("create_push_link_code", {}, tok);
       try { localStorage.setItem("combibet_app_push", "1"); } catch (e) {}
-      window.CombiBetNative.openExternal(`${SITE_URL}?pushlink=${encodeURIComponent(code)}`);
+      window.CombiBetNative.openExternal(`${PUBLIC_URL}?pushlink=${encodeURIComponent(code)}`);
     } catch (err) { alert(err.message || "Non riesco ad attivare gli avvisi, riprova."); }
     return;
   }
@@ -168,10 +167,18 @@ if (PUSH_LINK_CODE) {
   const u = new URL(location.href); u.searchParams.delete("pushlink");
   history.replaceState(history.state, "", u.pathname + u.search + u.hash);
 }
+function closePushLinkModal(fromPop = false) {
+  const m = $("pushLinkModal");
+  if (!m || m.hidden) return;
+  m.hidden = true;
+  syncBodyLock();
+  if (fromPop !== true) overlayClosed();
+}
 function renderPushLink(state = "ask", err = "") {
   const m = $("pushLinkModal"), body = $("pushLinkBody");
   if (!m || !body) return;
-  m.hidden = false; document.body.classList.add("lock");
+  if (m.hidden) overlayOpened();
+  m.hidden = false; syncBodyLock();
   if (state === "done") {
     body.innerHTML = `<p class="pl-txt">✅ Fatto! Gli avvisi di CombiBet arriveranno su questo telefono anche ad app chiusa.</p>
       <div class="app-actions"><a class="btn primary" id="pushLinkBack" href="${esc(openAppIntentUrl())}">Torna all'app</a></div>`;
@@ -206,7 +213,8 @@ if ("serviceWorker" in navigator) {
     else if (e.data?.type === "push" && ME) { loadNotifications(); if (/won|lost/.test(e.data.kind || "")) refreshCredits(); }
   });
 }
-if ($("pushLinkClose")) $("pushLinkClose").onclick = () => { $("pushLinkModal").hidden = true; document.body.classList.remove("lock"); };
+if ($("pushLinkClose")) $("pushLinkClose").onclick = () => closePushLinkModal();
+if ($("pushLinkModal")) $("pushLinkModal").onclick = e => { if (e.target === $("pushLinkModal")) closePushLinkModal(); };
 if (PUSH_LINK_CODE) renderPushLink();
 if ($("liveNotifyBtn")) {
   updateNotifyBtn();

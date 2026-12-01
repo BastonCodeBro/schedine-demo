@@ -32,6 +32,7 @@ public class CombiBetApp extends Application {
     }
 
     static void initFirebase(android.content.Context ctx) {
+        if (FB_API_KEY == null || FB_API_KEY.isEmpty()) return;
         if (!FirebaseApp.getApps(ctx).isEmpty()) return;
         FirebaseApp.initializeApp(ctx, new FirebaseOptions.Builder()
                 .setProjectId(FB_PROJECT_ID)

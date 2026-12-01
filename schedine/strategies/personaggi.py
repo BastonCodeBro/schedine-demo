@@ -1,16 +1,19 @@
 """La nuova leva: dieci personaggi presi dalla vita vera."""
 from .base import Bot, _multi_label, _unique_by_event
-from .stravaganti import BLASONATE, NUOVI_RICCHI, _quirky_ok, _quirky_pool, _quirky_slip, _team_has
+from .stravaganti import BLASONATE, NUOVI_RICCHI, _quirky_pool, _quirky_slip, _team_has
 
 
 # --- La nuova leva: dieci personaggi presi dalla vita vera ----------------------------------
 # Ognuno ha un modo suo di giocare (sempre su partite e quote vere) e un obiettivo comune:
 # fare piu' soldi degli altri e avere piu' seguaci di tutti.
 
-ITALIAN_CLUBS = (" inter", " internazionale", " ac milan", " juventus", " napoli", " roma", " lazio", " atalanta",
-                 " fiorentina", " bologna", " torino", " genoa", " udinese", " lecce", " cagliari", " parma",
-                 " como", " verona", " sassuolo", " pisa", " cremonese", " monza", " empoli", " palermo", " sampdoria",
-                 " bari", " venezia")
+ITALIAN_CLUBS = (" inter milan ", " fc internazionale ", " internazionale ", " ac milan ", " juventus ", " napoli ",
+                 " as roma ", " roma ", " lazio ", " atalanta ", " fiorentina ", " bologna ", " torino ", " genoa ",
+                 " udinese ", " lecce ", " cagliari ", " parma ", " como ", " hellas verona ", " verona ",
+                 " sassuolo ", " pisa ", " cremonese ", " monza ", " empoli ", " palermo ", " sampdoria ",
+                 " ssc bari ", " bari ", " venezia ")
+NON_ITALIAN_CLUBS = (" inter miami ", " internacional ", " inter turku ", " inter zapresic ", " inter escaldes ",
+                     " roma city ")
 ITALIAN_LEAGUES = ("730", "3931", "3956")
 TOP_SHOW = ("700", "730", "740", "720", "710", "775", "776")
 FAR_LEAGUES = ("630", "745", "770", "760", "21231", "783")
@@ -31,8 +34,12 @@ class Gennaro(Bot):
         picks = []
         for c in pool:
             ev = c.event
-            italian = ev.get("league_key") in ITALIAN_LEAGUES or _team_has(ev.get("home"), ITALIAN_CLUBS) \
-                or _team_has(ev.get("away"), ITALIAN_CLUBS)
+            def _is_it_club(team):
+                return bool(team) and not _team_has(team, NON_ITALIAN_CLUBS) and (
+                    _team_has(team, ITALIAN_CLUBS) or str(team).strip().lower() == "inter"
+                )
+            italian = ev.get("league_key") in ITALIAN_LEAGUES or _is_it_club(ev.get("home")) \
+                or _is_it_club(ev.get("away"))
             if not italian:
                 continue
             if c.market == "1X2" and c.sel == "1" and _prob(c) >= 0.42:
@@ -91,7 +98,7 @@ class Ettore(Bot):
         by_event = ctx.get("by_event") or {}
         scored = []
         for eid, cs in by_event.items():
-            if eid in used or not cs or not _quirky_ok(cs[0].event, ctx):
+            if eid in used or not cs:
                 continue
             p = {c.sel: _prob(c) for c in cs if c.market == "1X2"}
             if not p.get("1") or not p.get("2") or abs(p["1"] - p["2"]) > 0.12:
@@ -246,7 +253,12 @@ class Matteo(Bot):
         db = ctx.get("db")
         if not db:
             return []
-        board = db.q("SELECT id, name, bankroll FROM bots WHERE id != ? ORDER BY bankroll DESC", (self.id,))
+        board = db.q(
+            """SELECT b.id, b.name,
+                      b.bankroll + COALESCE((SELECT SUM(s.stake) FROM slips s WHERE s.bot_id=b.id AND s.status='pending'), 0) AS equity
+               FROM bots b WHERE b.id != ? ORDER BY equity DESC""",
+            (self.id,),
+        )
         by_event = ctx.get("by_event") or {}
         for leader in board[:3]:
             legs = []
@@ -255,7 +267,7 @@ class Matteo(Bot):
                 if r["event_id"] in used or r["event_id"] not in by_event:
                     continue
                 c = next((x for x in by_event[r["event_id"]] if x.market == r["market"] and x.sel == r["selection"]), None)
-                if c and _quirky_ok(c.event, ctx) and all(l.event["id"] != c.event["id"] for l in legs):
+                if c and all(leg.event["id"] != c.event["id"] for leg in legs):
                     legs.append(c)
                 if len(legs) >= 3:
                     break

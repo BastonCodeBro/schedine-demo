@@ -105,20 +105,22 @@ def history(engine):
     return out
 
 
-def slips(engine, bot="", status="", limit=40):
+def slips(engine, bot="", status="", limit=40, logos_map=None):
     db = engine.db
     where, args = [], []
     if bot:
-        where.append("s.bot_id=?"); args.append(bot)
+        where.append("s.bot_id=?")
+        args.append(bot)
     if status:
-        where.append("s.status=?"); args.append(status)
+        where.append("s.status=?")
+        args.append(status)
     sql = ("SELECT s.*, b.name AS bot_name, p.post, p.reaction FROM slips s JOIN bots b ON b.id=s.bot_id "
            "LEFT JOIN slip_posts p ON p.slip_id=s.id "
            + ("WHERE " + " AND ".join(where) if where else "")
            + " ORDER BY s.id DESC LIMIT ?")
     rows = db.q(sql, args + [int(limit)])
     if rows:
-        logos_map = _team_logos_map(db)
+        logos_map = logos_map if logos_map is not None else _team_logos_map(db)
         id_list = [r["id"] for r in rows]
         marks = ",".join("?" * len(id_list))
         dos_join = "LEFT JOIN dossiers d ON d.event_id=l.event_id" if _has(db, "dossiers") else ""
@@ -176,13 +178,13 @@ def leagues(engine):
     return engine.db.q("""SELECT e.country, e.league, COUNT(DISTINCT l.slip_id) AS slips,
                           SUM(l.status='won') AS won, SUM(l.status='lost') AS lost
                    FROM legs l JOIN events e ON e.id=l.event_id
-                   GROUP BY e.league ORDER BY slips DESC""")
+                   GROUP BY e.country, e.league ORDER BY slips DESC""")
 
 
-def bot_detail(engine, bot_id):
+def bot_detail(engine, bot_id, bot_state=None, logos_map=None):
     """Storico completo di un portafoglio."""
     db = engine.db
-    st = next((b for b in state(engine)["bots"] if b["id"] == bot_id), None)
+    st = bot_state if bot_state is not None else next((b for b in state(engine)["bots"] if b["id"] == bot_id), None)
     if not st:
         return {"error": "portafoglio non trovato"}
     rows = db.q("SELECT ts, equity FROM history WHERE bot_id=? ORDER BY rowid", (bot_id,))
@@ -217,10 +219,10 @@ def bot_detail(engine, bot_id):
             "learning": learning.BotProfile(db, bot_id).report(),
             "decision_cal": learning.decision_calibration(db) if bot_id == "decision" else None,
             "tournament": learning.model_tournament(db) if bot_id == "ottimizza" else None,
-            "slips": slips(engine, bot=bot_id, limit=500)}
+            "slips": slips(engine, bot=bot_id, limit=500, logos_map=logos_map)}
 
 
-def intel_feed(engine, limit=40):
+def intel_feed(engine, limit=40, logos_map=None):
     """Notizie, social e Dossier analizzati per le partite ancora aperte, con eventuali giocate collegate."""
     db = engine.db
     if not _has(db, "intel"):
@@ -235,7 +237,7 @@ def intel_feed(engine, limit=40):
             WHERE e.status='open'""")
     if not rows:
         return []
-    logos_map = _team_logos_map(db)
+    logos_map = logos_map if logos_map is not None else _team_logos_map(db)
     marks = ",".join("?" * len(rows))
     bets_rows = db.q(
         f"""SELECT l.event_id, s.bot_id, s.id AS slip_id, b.name AS bot_name, l.market, l.selection, l.odds
@@ -319,9 +321,9 @@ TOP_LEAGUES = {"700", "740", "730", "720", "710", "775", "776", "20296", "715", 
                "770", "760", "630", "3931", "3914", "3921", "3927", "3918", "3954", "3901", "3955"}
 
 
-def events_catalog(engine):
+def events_catalog(engine, logos_map=None):
     """Palinsesto delle partite future giocabili con migliore quota per esito."""
-    from datetime import datetime, timedelta
+    from datetime import datetime, timedelta, timezone
     db = engine.db
     intel_ids = {r["event_id"] for r in db.q("SELECT event_id FROM intel")} if _has(db, "intel") else set()
     dec_ids = {r["event_id"] for r in db.q("SELECT event_id FROM decisions")} if _has(db, "decisions") else set()
@@ -329,10 +331,10 @@ def events_catalog(engine):
     if _has(db, "dossiers"):
         for r in db.q("SELECT event_id, data FROM dossiers"):
             dos_map[r["event_id"]] = json.loads(r["data"] or "{}")
-    cutoff = (datetime.utcnow() + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M")
+    cutoff = (datetime.now(timezone.utc) + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M")
     events = [ev for ev in db.open_events() if (ev.get("kickoff") or "")[:16] > cutoff and "1X2" in (ev.get("odds") or {})]
     events.sort(key=lambda ev: ((ev.get("kickoff") or "")[:10], 0 if ev.get("league_key") in TOP_LEAGUES else 1, ev.get("kickoff") or ""))
-    logos_map = _team_logos_map(db)
+    logos_map = logos_map if logos_map is not None else _team_logos_map(db)
     out = []
     all_mkts = _catalog_markets()
     for ev in events:
@@ -376,8 +378,9 @@ def events_catalog(engine):
     return {"labels": {m: market_label(m) for m in all_mkts}, "events": out}
 
 
-def dossiers_map(engine):
+def dossiers_map(engine, logos_map=None):
     """Mappa completa {event_id: dossier + intel + giocate} per modale Dossier e vista Live."""
+    from . import decision_agent
     db = engine.db
     intel_rows = {r["event_id"]: json.loads(r["data"] or "{}") for r in db.q("SELECT event_id, data FROM intel")} if _has(db, "intel") else {}
     dos_rows = {r["event_id"]: json.loads(r["data"] or "{}") for r in db.q("SELECT event_id, data FROM dossiers")} if _has(db, "dossiers") else {}
@@ -385,7 +388,8 @@ def dossiers_map(engine):
     all_ids = set(intel_rows) | set(dos_rows) | set(dec_rows)
     if not all_ids:
         return {}
-    logos_map = _team_logos_map(db)
+    logos_map = logos_map if logos_map is not None else _team_logos_map(db)
+    dcal = learning.decision_calibration(db) if dec_rows else {}
     marks = ",".join("?" * len(all_ids))
     ev_rows = {r["id"]: r for r in db.q(f"SELECT id, home, away, league, country, kickoff, status, extra_json FROM events WHERE id IN ({marks})", list(all_ids))}
     bets_by_ev = {}
@@ -405,6 +409,8 @@ def dossiers_map(engine):
         dos = dos_rows.get(eid) or {}
         it = intel_rows.get(eid) or {}
         dec = dec_rows.get(eid) or None
+        if dec:
+            dec = decision_agent.apply_calibration(dec, dcal)
         ex = json.loads(ev.get("extra_json") or "null") or {}
         out[eid] = {
             **dos,
@@ -443,14 +449,18 @@ def export_static(engine, out_dir, slips_limit=300):
     """Scrive i file JSON letti dalla dashboard pubblicata (GitHub Pages)."""
     import os
     os.makedirs(out_dir, exist_ok=True)
-    files = {"state.json": state(engine), "history.json": history(engine),
-             "slips.json": slips(engine, limit=slips_limit), "markets.json": markets(engine),
-             "leagues.json": leagues(engine), "intel.json": intel_feed(engine),
-             "events.json": events_catalog(engine), "dossiers.json": dossiers_map(engine),
+    st = state(engine)
+    logos_map = _team_logos_map(engine.db)
+    bots_by_id = {b["id"]: b for b in st.get("bots") or []}
+    files = {"state.json": st, "history.json": history(engine),
+             "slips.json": slips(engine, limit=slips_limit, logos_map=logos_map), "markets.json": markets(engine),
+             "leagues.json": leagues(engine), "intel.json": intel_feed(engine, logos_map=logos_map),
+             "events.json": events_catalog(engine, logos_map=logos_map),
+             "dossiers.json": dossiers_map(engine, logos_map=logos_map),
              "podcast.json": podcast(engine), "social.json": social_feed(engine),
              "follows.json": agent_follows(engine)}
     for b in engine.db.q("SELECT id FROM bots"):
-        files[f"bot_{b['id']}.json"] = bot_detail(engine, b["id"])
+        files[f"bot_{b['id']}.json"] = bot_detail(engine, b["id"], bot_state=bots_by_id.get(b["id"]), logos_map=logos_map)
     for name, data in files.items():
         with open(os.path.join(out_dir, name), "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, separators=(",", ":"))

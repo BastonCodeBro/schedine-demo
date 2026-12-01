@@ -14,12 +14,12 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timezone
 
-from . import agent_memory
+from . import agent_memory, usage
 from .ai_agent import gemini_json
 from .markets import EST_BOOK, market_label
-from .posts import PERSONAS, pick_text
+from .posts import PERSONAS, pick_text, safe_public_text
 
 TTS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 TTS_MODELS = ("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts")
@@ -85,14 +85,12 @@ def _tts_rest(key, model, payload):
 _TTS_RPD_EXHAUSTED = set()
 
 
-def synthesize_audio(key, items, speakers=None, voice="Kore"):
-    """Sintetizza audio singolo o multi-speaker via Gemini 3.8 TTS. Restituisce (bytes, ext, mime) o (None, None, None)."""
-    speech_cfg = {"speakers": speakers} if speakers else [{"voice": voice}]
+def synthesize_audio(key, items, voice="Kore"):
+    """Sintetizza audio via Gemini 3.8 TTS. Restituisce (bytes, ext, mime) o (None, None, None)."""
+    speech_cfg = [{"voice": voice}]
     content = []
     for it in items:
         ann = {"type": "speech_metadata", "style": it.get("style", "warm and natural Italian")}
-        if speakers and it.get("speaker"):
-            ann["speaker"] = it["speaker"]
         content.append({"type": "text", "text": str(it["text"])[:700], "annotations": [ann]})
 
     raw_bytes = None
@@ -166,29 +164,17 @@ def _save_asset(db, key, mime, data_bytes):
 
 def update(db, cfg=None):
     """Aggiorna le note vocali degli agenti e i post audio del giorno."""
+    if usage.flag("ai_paused"):
+        return db.get_meta("podcast_meta") or {}
     key = os.environ.get("GEMINI_API_KEY") or (cfg or {}).get("gemini_api_key", "")
     if not key:
         return db.get_meta("podcast_meta") or {}
 
     meta = dict(db.get_meta("podcast_meta") or {})
     force = os.environ.get("PODCAST_FORCE", "").lower() == "true"
-    # Il vecchio episodio "Bar dello Spogliatoio" e' stato tolto: si tengono solo i vocali degli agenti
-    if meta.get("turns") or meta.get("audio_url"):
-        for k in ("title", "subtitle", "created_at", "created_ts", "audio_url", "script_model", "turns"):
-            meta.pop(k, None)
-        for ext in ("mp3", "wav"):
-            db.x("DELETE FROM assets WHERE key=?", (f"bar_latest.{ext}",))
 
-    # 2. Note vocali personalizzate per tutti e 6 i personaggi (ciascuno con la propria voce TTS)
+    # 1. Note vocali personalizzate per tutti e 6 i personaggi (ciascuno con la propria voce TTS)
     voices_meta = dict(meta.get("voices") or {})
-    if meta.get("sofia_slip_id") and meta.get("sofia_audio_url") and "ia" not in voices_meta:
-        voices_meta["ia"] = {
-            "slip_id": meta.get("sofia_slip_id"),
-            "audio_url": meta.get("sofia_audio_url"),
-            "text": meta.get("sofia_text") or "",
-            "voice": "Kore",
-            "name": "Sofia",
-        }
 
     pending_by_bot = {}
     need_bots = {}
@@ -249,7 +235,7 @@ def update(db, cfg=None):
 
         for idx, (bot_id, info) in enumerate(need_bots.items()):
             bcfg = BOT_VOICES[bot_id]
-            v_text = str(v_map.get(bot_id) or "").strip()
+            v_text = safe_public_text(str(v_map.get(bot_id) or "").strip())
             if not v_text:
                 v_text = (
                     f"Piccola nota a voce sulla schedina {info['slip_id']}: occhio soprattutto ai ritmi del secondo tempo "
@@ -260,7 +246,6 @@ def update(db, cfg=None):
             audio_bytes, ext, mime = synthesize_audio(
                 key,
                 [{"style": bcfg["style"], "text": v_text}],
-                speakers=None,
                 voice=bcfg["voice"],
             )
             if audio_bytes:
@@ -268,9 +253,6 @@ def update(db, cfg=None):
                 for old_ext in ("mp3", "wav"):
                     if old_ext != ext:
                         db.x("DELETE FROM assets WHERE key=?", (f"voice_{bot_id}.{old_ext}",))
-                if bot_id == "ia":
-                    for old_key in ("sofia_latest.wav", "sofia_latest.mp3"):
-                        db.x("DELETE FROM assets WHERE key=?", (old_key,))
                 if _save_asset(db, s_key, mime, audio_bytes):
                     voices_meta[bot_id] = {
                         "slip_id": info["slip_id"],
@@ -288,8 +270,8 @@ def update(db, cfg=None):
     meta["voices"] = voices_meta
     db.set_meta("podcast_meta", meta)
 
-    # 3. Post Audio Giornalieri sul Feed (ogni giorno i 6 agenti consigliano a voce le partite del giorno)
-    today_utc = datetime.utcnow().strftime("%Y-%m-%d")
+    # 2. Post Audio Giornalieri sul Feed (ogni giorno i 6 agenti consigliano a voce le partite del giorno)
+    today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     cur_daily = meta.get("daily_posts") or []
     need_daily = force or meta.get("daily_date") != today_utc or len(cur_daily) < 4
     if need_daily:
@@ -306,7 +288,7 @@ def update(db, cfg=None):
 
 
 def _pick_daily_menu(db):
-    now_iso = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     rows = db.q(
         """SELECT e.id, e.home, e.away, e.league, e.kickoff, e.extra_json, eo.odds_json,
                   i.data AS intel, d.data AS dos
@@ -409,8 +391,8 @@ def _generate_daily_audio_posts(db, cfg, key, today_utc):
     now_ts = time.time()
     for idx, (bid, bcfg) in enumerate(BOT_VOICES.items()):
         p = by_bot.get(bid) or {}
-        transcript = str(p.get("transcript") or "").strip()
-        title = str(p.get("title") or f"Il consiglio di {bcfg['name']} per oggi").strip()[:90]
+        transcript = safe_public_text(str(p.get("transcript") or "").strip())
+        title = safe_public_text(str(p.get("title") or "").strip())[:90] or f"Il consiglio di {bcfg['name']} per oggi"
         if not transcript:
             continue
         valid_picks = []
@@ -449,7 +431,6 @@ def _generate_daily_audio_posts(db, cfg, key, today_utc):
         audio_bytes, ext, mime = synthesize_audio(
             key,
             [{"style": bcfg["style"], "text": transcript}],
-            speakers=None,
             voice=bcfg["voice"],
         )
         if not audio_bytes:
@@ -462,7 +443,7 @@ def _generate_daily_audio_posts(db, cfg, key, today_utc):
             continue
 
         nick = PERSONAS[bid][1] if bid in PERSONAS else ""
-        created_iso = datetime.utcfromtimestamp(now_ts - idx * 180).strftime("%Y-%m-%dT%H:%M:%SZ")
+        created_iso = datetime.fromtimestamp(now_ts - idx * 180, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         out.append({
             "id": f"daily_{bid}_{today_utc}",
             "bot_id": bid,

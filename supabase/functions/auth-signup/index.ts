@@ -13,13 +13,10 @@ async function isLeakedPassword(password: string): Promise<boolean> {
     const digest = await crypto.subtle.digest("SHA-1", new TextEncoder().encode(password));
     const hex = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("").toUpperCase();
     const prefix = hex.slice(0, 5), suffix = hex.slice(5);
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 3500);
     const r = await fetch(`https://api.pwnedpasswords.com/range/${prefix}`, {
       headers: { "Add-Padding": "true", "User-Agent": "CombiBet-signup" },
-      signal: ctrl.signal,
+      signal: AbortSignal.timeout(10_000),
     });
-    clearTimeout(timer);
     if (!r.ok) return false;
     const text = await r.text();
     for (const line of text.split("\n")) {
@@ -39,9 +36,9 @@ const MAIL_FROM = Deno.env.get("MAIL_FROM") ?? "";
 const MAILER_ON = BREVO_KEY.length > 10 && MAIL_FROM.includes("@");
 const CONFIRM_URL = SITE_URL;
 
-async function sendConfirmEmail(to: string, username: string, tokenHash: string): Promise<boolean> {
+async function sendConfirmEmail(to: string, username: string, tokenHash: string, bonus: number): Promise<boolean> {
   const link = `${CONFIRM_URL}?conferma=${encodeURIComponent(tokenHash)}`;
-  const mail = confirmEmail(username, link);
+  const mail = confirmEmail(username, link, bonus);
   return await sendBrevoEmail({ apiKey: BREVO_KEY, from: MAIL_FROM, to, tag: "signup-confirm", ...mail });
 }
 
@@ -66,18 +63,18 @@ Deno.serve(async (req: Request) => {
       if (!MAILER_ON) return json(req, { ok: true, keepalive: "email non configurate" });
       const r = await fetch("https://api.brevo.com/v3/smtp/statistics/aggregatedReport?days=1", {
         headers: { "api-key": BREVO_KEY, "Accept": "application/json" },
+        signal: AbortSignal.timeout(10_000),
       });
       if (!r.ok) console.error("auth-signup keepalive brevo:", r.status, (await r.text()).slice(0, 200));
       return json(req, { ok: r.ok, keepalive: r.status }, r.ok ? 200 : 502);
     }
 
-    const ip =
-      req.headers.get("cf-connecting-ip") ||
-      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-      "unknown";
+    // Non ci fidiamo di cf-connecting-ip (non verificato su Supabase): usiamo x-real-ip o l'ultimo hop di x-forwarded-for.
+    const xff = (req.headers.get("x-forwarded-for") || "").split(",").map((s) => s.trim()).filter(Boolean);
+    const ip = (req.headers.get("x-real-ip") || xff[xff.length - 1] || "unknown").trim().slice(0, 64);
 
     const { data: allowed, error: rlErr } = await admin.rpc("check_rate_limit", {
-      p_bucket: `signup:${ip.slice(0, 64)}`,
+      p_bucket: `signup:${ip}`,
       p_limit: 5,
       p_window_sec: 3600,
     });
@@ -107,17 +104,69 @@ Deno.serve(async (req: Request) => {
     if (password.length < 8 || password.length > 72) {
       return json(req, { error: "La password deve avere almeno 8 caratteri" }, 400);
     }
+
+    const { data: emailAllowed, error: rlEmailErr } = await admin.rpc("check_rate_limit", {
+      p_bucket: `signup_email:${email}`,
+      p_limit: 3,
+      p_window_sec: 3600,
+    });
+    if (!rlEmailErr && emailAllowed === false) {
+      return json(req, { error: "Troppi tentativi con questa email. Controlla la casella o riprova tra un'ora." }, 429);
+    }
+
     if (await isLeakedPassword(password)) {
       return json(req, {
         error: "Questa password compare in archivi di password rubate: scegline una diversa (o usa Accedi con Google)",
       }, 400);
     }
 
-    // Un account email mai confermato con questo indirizzo (link scaduto o registrazione fatta da altri): si
-    // cancella e si ricomincia, cosi' chi ha davvero l'accesso alla casella puo' sempre registrarsi.
+    // Verifica disponibilita' nickname PRIMA di toccare eventuali account pendenti o emettere il biglietto (anti-DoS).
+    const { data: uStatus, error: uStatErr } = await admin.rpc("username_status", { p_name: username });
+    if (uStatErr) {
+      console.error("auth-signup username_status error:", uStatErr.message);
+      return json(req, { error: "Registrazione momentaneamente non disponibile, riprova tra poco" }, 503);
+    }
+    if (uStatus === "non_valido") {
+      return json(req, { error: "Il nickname deve avere tra 2 e 24 caratteri validi" }, 400);
+    }
+    if (uStatus === "agente") {
+      return json(req, { error: "Questo nickname è il nome di un agente IA, scegline un altro" }, 409);
+    }
+
+    let pendingId: string | null = null;
+    if (uStatus !== "ok") {
+      // Se il nickname e' preso, consenti il reinvio solo se appartiene allo stesso account pendente (non confermato).
+      if (MAILER_ON) {
+        const { data: pid } = await admin.rpc("pending_signup_user", { p_email: email });
+        if (pid) {
+          const { data: prof } = await admin.from("profiles").select("username").eq("id", String(pid)).maybeSingle();
+          const norm = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
+          if (prof?.username && norm(prof.username) === norm(username)) {
+            pendingId = String(pid);
+          }
+        }
+      }
+      if (!pendingId) {
+        return json(req, { error: "Questo nickname è già in uso, scegline un altro" }, 409);
+      }
+    }
+
+    // Tetto globale orario sull'invio email Brevo (protegge la quota gratuita giornaliera prima di toccare account).
     if (MAILER_ON) {
-      const { data: pendingId } = await admin.rpc("pending_signup_user", { p_email: email });
-      if (pendingId) await admin.auth.admin.deleteUser(String(pendingId));
+      const { data: brevoAllowed, error: rlBrevoErr } = await admin.rpc("check_rate_limit", {
+        p_bucket: "brevo:global_hour",
+        p_limit: 50,
+        p_window_sec: 3600,
+      });
+      if (!rlBrevoErr && brevoAllowed === false) {
+        return json(req, { error: "Servizio email temporaneamente saturo, riprova tra qualche minuto" }, 503);
+      }
+      // Un account email mai confermato con questo indirizzo: ora che tutti i controlli sono passati si puo' sostituire.
+      if (!pendingId) {
+        const { data: pid } = await admin.rpc("pending_signup_user", { p_email: email });
+        if (pid) pendingId = String(pid);
+      }
+      if (pendingId) await admin.auth.admin.deleteUser(pendingId);
     }
 
     // Biglietto monouso: il database accetta registrazioni email solo se passano da qui (trigger guard_email_signup).
@@ -171,7 +220,7 @@ Deno.serve(async (req: Request) => {
     await admin.from("user_history").insert({ user_id: userId, equity: bonus });
 
     if (MAILER_ON) {
-      if (!(await sendConfirmEmail(email, username, tokenHash))) {
+      if (!(await sendConfirmEmail(email, username, tokenHash, bonus))) {
         await admin.auth.admin.deleteUser(userId);
         return json(req, { error: "Non riesco a inviare l'email di conferma: riprova tra qualche minuto" }, 503);
       }

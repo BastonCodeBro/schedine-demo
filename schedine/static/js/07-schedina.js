@@ -324,7 +324,7 @@ async function submitUserSlip() {
     renderSlipBox();
   }
 }
-$("evSearch").oninput = e => { evSearch = e.target.value; evLimit = 25; renderEvents(); };
+$("evSearch").oninput = debounce(e => { evSearch = e.target.value; evLimit = 25; renderEvents(); }, 150);
 
 function openWhatsApp(text) {
   const url = "https://wa.me/?text=" + encodeURIComponent(text);
@@ -481,7 +481,7 @@ function slipHTML(s, compact, evMap) {
   const c = col(s.bot_id);
   const stKey = safeStatus(s.status);
   const shareKey = `${s.bot_id}:${s.id}`;
-  SLIP_SHARE_MAP.set(shareKey, s);
+  lruSet(SLIP_SHARE_MAP, shareKey, s, 200);
   const live = stKey === "pending" && anyLive;
   const nick = isBot ? (S.bots.find(b => b.id === s.bot_id)?.nick || "") : "Giocatore";
   let sum;
@@ -495,7 +495,7 @@ function slipHTML(s, compact, evMap) {
   const vMeta = isBot && stKey === "pending"
     ? (PODCAST?.voices?.[s.bot_id] || (s.bot_id === "ia" && PODCAST?.sofia_slip_id === s.id ? { slip_id: s.id, audio_url: PODCAST.sofia_audio_url } : null))
     : null;
-  const botVoice = vMeta && vMeta.slip_id === s.id && vMeta.audio_url
+  const botVoice = vMeta && vMeta.slip_id === s.id && isSafeAudioUrl(vMeta.audio_url)
     ? `<button type="button" class="voice-btn" data-voice="${esc(vMeta.audio_url)}" data-voice-label="▶ Vocale di ${esc(s.bot_name)}">▶ Vocale di ${esc(s.bot_name)}</button>`
     : "";
   // Ovunque (feed, profili, notifiche) la schedina ha la stessa intestazione di un post: foto, nome, quando, tipo

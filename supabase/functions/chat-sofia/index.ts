@@ -29,21 +29,25 @@ let cacheAt = 0;
 
 async function loadContext(): Promise<CtxData> {
   if (cacheCtx && Date.now() - cacheAt < 5 * 60_000) return cacheCtx;
+  const opt = () => ({ signal: AbortSignal.timeout(10_000) });
   const [dos, intl, slp, cat] = await Promise.all([
-    fetch(`${DATA_BASE}/dossiers.json?t=${Date.now()}`).then((r) => (r.ok ? r.json() : {})).catch(() => ({})),
-    fetch(`${DATA_BASE}/intel.json?t=${Date.now()}`).then((r) => (r.ok ? r.json() : [])).catch(() => []),
-    fetch(`${DATA_BASE}/slips.json?t=${Date.now()}`).then((r) => (r.ok ? r.json() : [])).catch(() => []),
-    fetch(`${DATA_BASE}/events.json?t=${Date.now()}`).then((r) => (r.ok ? r.json() : {})).catch(() => ({})),
+    fetch(`${DATA_BASE}/dossiers.json?t=${Date.now()}`, opt()).then((r) => (r.ok ? r.json() : {})).catch(() => ({})),
+    fetch(`${DATA_BASE}/intel.json?t=${Date.now()}`, opt()).then((r) => (r.ok ? r.json() : [])).catch(() => []),
+    fetch(`${DATA_BASE}/slips.json?t=${Date.now()}`, opt()).then((r) => (r.ok ? r.json() : [])).catch(() => []),
+    fetch(`${DATA_BASE}/events.json?t=${Date.now()}`, opt()).then((r) => (r.ok ? r.json() : {})).catch(() => ({})),
   ]);
-  cacheCtx = {
+  const data: CtxData = {
     dossiers: dos && typeof dos === "object" ? dos : {},
     intel: Array.isArray(intl) ? intl : [],
     slips: Array.isArray(slp) ? slp : [],
     events: Array.isArray(cat?.events) ? cat.events : [],
     labels: cat?.labels && typeof cat.labels === "object" ? cat.labels : {},
   };
-  cacheAt = Date.now();
-  return cacheCtx;
+  if (data.events.length > 0) {
+    cacheCtx = data;
+    cacheAt = Date.now();
+  }
+  return data;
 }
 
 function pickLabel(market: string, sel: string): string {
@@ -80,21 +84,6 @@ function playableEventsMap(ctx: CtxData): Map<string, CatalogEvent> {
   return map;
 }
 
-function firstOdd(ev: CatalogEvent): { market: string; selection: string; odds: number } | null {
-  for (const [m, sels] of [
-    ["1X2", ["1", "2", "X"]],
-    ["DC", ["1X", "X2"]],
-    ["OU2.5", ["Over", "Under"]],
-    ["GGNG", ["GG", "NG"]],
-  ] as const) {
-    for (const s of sels) {
-      const o = ev.odds?.[m]?.[s]?.o;
-      if (Number.isFinite(o) && o >= 1.15 && o <= 4.5) return { market: m, selection: s, odds: o };
-    }
-  }
-  return null;
-}
-
 function validatePicks(rawPicks: any, ctx: CtxData) {
   if (!Array.isArray(rawPicks)) return [];
   const evMap = playableEventsMap(ctx);
@@ -126,19 +115,6 @@ function validatePicks(rawPicks: any, ctx: CtxData) {
     });
   }
   return out;
-}
-
-function extractInteractionText(resp: any): string {
-  const chunks: string[] = [];
-  for (const step of resp?.steps || []) {
-    if (step?.type === "model_output") {
-      for (const blk of step?.content || []) {
-        if (blk?.type === "text" && blk?.text) chunks.push(blk.text);
-      }
-    }
-  }
-  if (chunks.length) return chunks.join("").trim();
-  return resp?.output_text ? String(resp.output_text).trim() : "";
 }
 
 // --- Stato condiviso dei modelli (stessa quota Google del giro nel cloud) --------------------------
@@ -202,39 +178,6 @@ function pauseFor(model: string, status: number, errTxt: string) {
   }
 }
 
-async function askInteractions(
-  apiKey: string,
-  model: string,
-  prompt: string,
-  timeoutMs: number,
-): Promise<{ text: string | null; skipFallback: boolean }> {
-  try {
-    const r = await fetch("https://generativelanguage.googleapis.com/v1/interactions", {
-      method: "POST",
-      signal: AbortSignal.timeout(timeoutMs),
-      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-      body: JSON.stringify({
-        model,
-        input: prompt,
-        generation_config: { thinking_level: "low" },
-      }),
-    });
-    if (!r.ok) {
-      const errTxt = (await r.text()).slice(0, 400);
-      console.error("chat gemini error (interactions):", model, r.status, errTxt.slice(0, 220));
-      pauseFor(model, r.status, errTxt);
-      return { text: null, skipFallback: r.status === 503 || r.status === 429 || r.status === 500 };
-    }
-    const d = await r.json();
-    const txt = extractInteractionText(d);
-    return { text: txt || null, skipFallback: false };
-  } catch (e) {
-    console.error("chat gemini exception (interactions):", model, String(e).slice(0, 200));
-    if (/timeout|timed out|abort/i.test(String(e))) pauseModel(model, 10 * 60_000, "troppo lento");
-    return { text: null, skipFallback: true };
-  }
-}
-
 async function askGemini(apiKey: string, prompt: string): Promise<{ text: string; model: string } | null> {
   // riserva della chat: i Gemini Flash veloci (Hydrogen resta alle schedine di Sofia; i Gemma sono lenti)
   const models = [
@@ -252,14 +195,7 @@ async function askGemini(apiKey: string, prompt: string): Promise<{ text: string
     if (left < 4_000) break;
     // i modelli che "pensano" hanno bisogno di qualche secondo in piu'; i piccoli rispondono in fretta
     const timeoutMs = Math.min(left, /3\.8|3\.6/.test(model) ? 8_000 : 6_000);
-    if (model.startsWith("gemini-4-")) {
-      const inter = await askInteractions(apiKey, model, prompt, timeoutMs);
-      if (inter.text) return { text: inter.text, model };
-      if (inter.skipFallback) continue;
-    }
     try {
-      const genCfg: Record<string, unknown> = { maxOutputTokens: 1000 };
-      if (!model.startsWith("gemini-4-")) genCfg.temperature = 0.4;
       const r = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
         {
@@ -268,7 +204,7 @@ async function askGemini(apiKey: string, prompt: string): Promise<{ text: string
           headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
           body: JSON.stringify({
             contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: genCfg,
+            generationConfig: { maxOutputTokens: 1000, temperature: 0.4 },
           }),
         },
       );
@@ -642,7 +578,7 @@ function localFallbackReply(message: string, ctx: CtxData, cart: any[], w: Wish)
   if (cart.length && /bozza|pensi|analiz|mia schedina|valuta/.test(q)) {
     const notes: string[] = [];
     for (const c of cart.slice(0, 6)) {
-      const dos = ctx.dossiers[c.event_id];
+      const dos = Object.hasOwn(ctx.dossiers, c.event_id) ? ctx.dossiers[c.event_id] : null;
       const it = dos?.intel || ctx.intel.find((x) => x.event_id === c.event_id);
       const warns: string[] = [];
       if (dos?.decision?.checks?.trap_prob >= 0.58) warns.push("possibile partita trappola");
@@ -665,35 +601,41 @@ function localFallbackReply(message: string, ctx: CtxData, cart: any[], w: Wish)
 
 // --- OpenRouter: il miglior modello gratuito del momento, solo per la chat --------------------------
 const OR_PREFERRED = ["ernie-5.5", "nemotron-3.5-super", "deepseek-v4", "deepseek-r2", "deepseek-r1", "deepseek-v3", "kimi-k2", "qwen3.5", "qwen3-235b",
-  "gpt-oss-120b", "ernie-5.5", "glm-5", "glm-4", "llama-4-maverick", "nemotron-3.5-super", "gemma-4-31b", "mistral-medium",
+  "gpt-oss-120b", "glm-5", "glm-4", "llama-4-maverick", "gemma-4-31b", "mistral-medium",
   "llama-3.3-70b", "gemma-4-26b"];
 const OR_SKIP = ["coder", "particle", "flint", "lfm", "nano", "lightning", "tiny", "mini", "1.7b", "3b", "guard", "vl:free-only"];
 const OR_FALLBACK = ["nvidia/nemotron-3-ultra-550b-a55b:free", "baidu/ernie-5.5-flash-preview:free", "google/gemma-4-31b-it:free"];
-let orModelsCache: { at: number; list: string[] } | null = null;
+let orCatalogCache: { at: number; freeIds: string[]; ranked: string[] } | null = null;
 
-async function openRouterModels(): Promise<string[]> {
-  if (orModelsCache && Date.now() - orModelsCache.at < 6 * 3600_000) return orModelsCache.list;
-  let list: string[] = [];
+async function loadOpenRouterCatalog(): Promise<{ freeIds: string[]; ranked: string[] }> {
+  if (orCatalogCache && Date.now() - orCatalogCache.at < 6 * 3600_000) return orCatalogCache;
+  const freeIds: string[] = [];
+  const rankedPairs: Array<[number, number, string]> = [];
   try {
     const r = await fetch("https://openrouter.ai/api/v1/models", { signal: AbortSignal.timeout(6000) });
     if (r.ok) {
       const rows = ((await r.json())?.data || []) as any[];
-      const ranked: Array<[number, number, string]> = [];
       for (const m of rows) {
         const id = String(m?.id || "");
         const low = id.toLowerCase();
-        if (!low.endsWith(":free") || OR_SKIP.some((k) => low.includes(k))) continue;
+        if (!low.endsWith(":free")) continue;
+        freeIds.push(id);
+        if (OR_SKIP.some((k) => low.includes(k))) continue;
         if (!((m?.architecture?.output_modalities || ["text"]) as string[]).includes("text")) continue;
         const pref = OR_PREFERRED.findIndex((k) => low.includes(k));
         if (pref < 0) continue; // modelli sconosciuti: meglio restare su quelli affidabili
-        ranked.push([pref, -Number(m?.created || 0), id]);
+        rankedPairs.push([pref, -Number(m?.created || 0), id]);
       }
-      list = ranked.sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]).slice(0, 4);
     }
   } catch (_e) { /* elenco non raggiungibile: si usano i nomi noti */ }
-  if (!list.length) list = OR_FALLBACK;
-  orModelsCache = { at: Date.now(), list };
-  return list;
+  const ranked = rankedPairs.sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]).slice(0, 4);
+  const catalog = { at: Date.now(), freeIds, ranked: ranked.length ? ranked : OR_FALLBACK };
+  orCatalogCache = catalog;
+  return catalog;
+}
+
+async function openRouterModels(): Promise<string[]> {
+  return (await loadOpenRouterCatalog()).ranked;
 }
 
 let orKeyCache: { at: number; key: string } | null = null;
@@ -781,6 +723,7 @@ const FAST_SMART_DEFAULT = "baidu/ernie-5.5-flash-preview:free";
 const FAST_QUICK = "qwen/qwen3.8-27b";
 const FAST_SMART_MS = 9_000;
 const FAST_QUICK_MS = 8_000;
+const FAST_HEDGE_MS = 3_500;
 
 let gqKeyCache: { at: number; key: string } | null = null;
 async function groqKey(): Promise<string> {
@@ -796,17 +739,9 @@ async function groqKey(): Promise<string> {
   return key;
 }
 
-let orFreeCache: { at: number; ids: string[] } | null = null;
 async function fastSmartModel(): Promise<string> {
-  if (!orFreeCache || Date.now() - orFreeCache.at > 6 * 3600_000) {
-    let ids: string[] = [];
-    try {
-      const r = await fetch("https://openrouter.ai/api/v1/models", { signal: AbortSignal.timeout(4000) });
-      if (r.ok) ids = (((await r.json())?.data || []) as any[]).map((m) => String(m?.id || "")).filter((id) => id.endsWith(":free"));
-    } catch (_e) { /* si usa il nome noto */ }
-    orFreeCache = { at: Date.now(), ids };
-  }
-  return orFreeCache.ids.find((id) => FAST_SMART_RE.test(id.toLowerCase())) || FAST_SMART_DEFAULT;
+  const { freeIds } = await loadOpenRouterCatalog();
+  return freeIds.find((id) => FAST_SMART_RE.test(id.toLowerCase())) || FAST_SMART_DEFAULT;
 }
 
 function compatText(d: any): string {
@@ -816,7 +751,12 @@ function compatText(d: any): string {
 
 /** Una chiamata a un'API compatibile OpenAI, con pausa condivisa se il modello fallisce. */
 async function askCompat(
-  provider: "openrouter" | "groq", key: string, model: string, messages: ChatMsg[], timeoutMs: number,
+  provider: "openrouter" | "groq",
+  key: string,
+  model: string,
+  messages: ChatMsg[],
+  timeoutMs: number,
+  extSignal?: AbortSignal,
 ): Promise<{ text: string; model: string } | null> {
   const tag = (provider === "openrouter" ? `or:${model}` : `groq:${model}`).slice(0, 80);
   const url = provider === "openrouter" ? "https://openrouter.ai/api/v1/chat/completions" : "https://api.groq.com/openai/v1/chat/completions";
@@ -829,13 +769,14 @@ async function askCompat(
   } else {
     body.reasoning_format = "hidden"; // Qwen su Groq: solo la risposta, senza il ragionamento nel testo
   }
+  const mkSignal = (ms: number) => extSignal ? AbortSignal.any([AbortSignal.timeout(ms), extSignal]) : AbortSignal.timeout(ms);
   const started = Date.now();
   try {
-    let r = await fetch(url, { method: "POST", signal: AbortSignal.timeout(timeoutMs), headers, body: JSON.stringify(body) });
+    let r = await fetch(url, { method: "POST", signal: mkSignal(timeoutMs), headers, body: JSON.stringify(body) });
     if (!r.ok && r.status === 400 && provider === "groq") {
       delete body.reasoning_format; // modello senza questa opzione: si riprova una volta senza
       r = await fetch(url, {
-        method: "POST", signal: AbortSignal.timeout(Math.max(2000, timeoutMs - (Date.now() - started))), headers, body: JSON.stringify(body),
+        method: "POST", signal: mkSignal(Math.max(2000, timeoutMs - (Date.now() - started))), headers, body: JSON.stringify(body),
       });
     }
     if (!r.ok) {
@@ -843,6 +784,9 @@ async function askCompat(
       console.error(`chat ${provider} error:`, model, r.status, errTxt.slice(0, 220));
       if (r.status === 429 && /per-day|per day|daily|free-models-per-day|tokens per day/i.test(errTxt)) {
         pauseModel(tag, msToUtcMidnight(), "quota gratuita del giorno");
+        if (provider === "openrouter" && /per-day|per day|daily|free-models-per-day/i.test(errTxt)) {
+          pauseModel("openrouter", msToUtcMidnight(), "quota gratuita del giorno");
+        }
       } else if (r.status === 429) pauseModel(tag, 2 * 60_000, "troppe richieste al minuto");
       else if (r.status >= 500) pauseModel(tag, 10 * 60_000, "sovraccarico");
       else if (r.status === 404) pauseModel(tag, 6 * 3600_000, "non disponibile");
@@ -855,101 +799,55 @@ async function askCompat(
     const text = compatText(await r.json());
     return text ? { text, model: `${provider}:${model}` } : null;
   } catch (e) {
+    if (extSignal?.aborted) return null; // annullato dall'hedging perche' l'altro provider ha gia' risposto
     console.error(`chat ${provider} exception:`, model, String(e).slice(0, 200));
     if (/timeout|timed out|abort/i.test(String(e))) pauseModel(tag, 5 * 60_000, "troppo lento");
     return null;
   }
 }
 
-/** ERNIE e Qwen in parallelo: il piu' intelligente se arriva in tempo con una risposta valida, se no il piu' veloce. */
+/** Hedging intelligente: parte ERNIE; se risponde entro 3.5s non consuma token Groq, altrimenti parte Groq e vince il primo valido. */
 async function askFast(messages: ChatMsg[]): Promise<{ text: string; model: string } | null> {
   const [orKey, gqKey, cool, smartModel] = await Promise.all([openRouterKey(), groqKey(), loadCooldowns(), fastSmartModel()]);
   const free = (tag: string) => (cool.get(tag.slice(0, 80)) || 0) <= Date.now();
-  const smart = orKey && free("openrouter") && free(`or:${smartModel}`)
-    ? askCompat("openrouter", orKey, smartModel, messages, FAST_SMART_MS) : Promise.resolve(null);
-  const quick = gqKey && free(`groq:${FAST_QUICK}`)
-    ? askCompat("groq", gqKey, FAST_QUICK, messages, FAST_QUICK_MS) : Promise.resolve(null);
-  const best = await smart;
-  if (best && parseChatJson(best.text).ok) return best;
-  return (await quick) || best;
-}
+  const canSmart = Boolean(orKey && free("openrouter") && free(`or:${smartModel}`));
+  const canQuick = Boolean(gqKey && free(`groq:${FAST_QUICK}`));
+  if (!canSmart && !canQuick) return null;
+  if (!canSmart) return await askCompat("groq", gqKey, FAST_QUICK, messages, FAST_QUICK_MS);
+  if (!canQuick) return await askCompat("openrouter", orKey, smartModel, messages, FAST_SMART_MS);
 
-// --- NVIDIA (build.nvidia.com): modelli gratuiti piu' intelligenti, scelti per la chat anche per velocita' -----
-// Ordine dall'Artificial Analysis Intelligence Index (30/11/2026); per la chat contano anche i secondi di attesa:
-// Kimi K3.1 Pro (47) e' escluso perche' impiega oltre un minuto anche per risposte brevi.
-const NV_CHAT: RegExp[] = [/step-5/, /deepseek-v4\.1-flash$/, /glm-5\.3$/, /minimax-m3\.1-flash$/, /deepseek-v4-pro$/];
-let nvModelsCache: { at: number; list: string[] } | null = null;
-let nvKeyCache: { at: number; key: string } | null = null;
+  const smartCtrl = new AbortController();
+  const smartP = askCompat("openrouter", orKey, smartModel, messages, FAST_SMART_MS, smartCtrl.signal);
+  const HEDGE = Symbol("hedge");
+  let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
+  const first = await Promise.race([
+    smartP,
+    new Promise<typeof HEDGE>((resolve) => { hedgeTimer = setTimeout(() => resolve(HEDGE), FAST_HEDGE_MS); }),
+  ]);
+  if (hedgeTimer !== undefined) clearTimeout(hedgeTimer);
 
-async function nvidiaKey(): Promise<string> {
-  const env = (Deno.env.get("NVIDIA_API_KEY") || "").trim().replace(/^["']|["']$/g, "");
-  if (env) return env;
-  if (nvKeyCache && Date.now() - nvKeyCache.at < 10 * 60_000) return nvKeyCache.key;
-  let key = "";
-  try {
-    const { data } = await coolClient().rpc("get_llm_key", { p_provider: "nvidia" });
-    key = typeof data === "string" ? data.trim() : "";
-  } catch (_e) { /* niente chiave: si passa a OpenRouter */ }
-  nvKeyCache = { at: Date.now(), key };
-  return key;
-}
-
-async function nvidiaModels(key: string): Promise<string[]> {
-  if (nvModelsCache && Date.now() - nvModelsCache.at < 6 * 3600_000) return nvModelsCache.list;
-  let ids: string[] = [];
-  try {
-    const r = await fetch("https://integrate.api.nvidia.com/v1/models", {
-      headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(6000),
-    });
-    if (r.ok) ids = (((await r.json())?.data || []) as any[]).map((m) => String(m?.id || "")).filter(Boolean);
-  } catch (_e) { /* elenco non raggiungibile */ }
-  const list: string[] = [];
-  for (const re of NV_CHAT) {
-    const hit = ids.find((id) => re.test(id.toLowerCase()));
-    if (hit && !list.includes(hit)) list.push(hit);
+  // ERNIE ha risposto entro 3.5s: se e' JSON valido risparmiamo del tutto la chiamata Groq
+  if (first !== HEDGE) {
+    if (first && parseChatJson(first.text).ok) return first;
+    const quickRes = await askCompat("groq", gqKey, FAST_QUICK, messages, FAST_QUICK_MS);
+    return (quickRes && parseChatJson(quickRes.text).ok ? quickRes : null) || quickRes || first;
   }
-  nvModelsCache = { at: Date.now(), list: list.slice(0, 3) };
-  return nvModelsCache.list;
-}
 
-async function askNvidia(messages: ChatMsg[], budgetMs: number): Promise<{ text: string; model: string } | null> {
-  const key = await nvidiaKey();
-  if (!key) return null;
-  const cool = await loadCooldowns();
-  const started = Date.now();
-  const models = await nvidiaModels(key);
-  for (let i = 0; i < models.length; i++) {
-    const model = models[i];
-    const tag = `nvidia:${model}`.slice(0, 80); // stessa pausa condivisa del giro nel cloud
-    if ((cool.get(tag) || 0) > Date.now()) continue;
-    const left = budgetMs - (Date.now() - started);
-    if (left < 6000) break;
-    try {
-      const r = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
-        method: "POST",
-        signal: AbortSignal.timeout(Math.min(left, i === 0 ? 30_000 : 16_000)),
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-        body: JSON.stringify({ model, messages, max_tokens: 4096, temperature: 0.3 }),
-      });
-      if (!r.ok) {
-        const errTxt = (await r.text()).slice(0, 300);
-        console.error("chat nvidia error:", model, r.status, errTxt.slice(0, 200));
-        if (r.status === 429) pauseModel(tag, /day|daily|quota/i.test(errTxt) ? msToUtcMidnight() : 3 * 60_000, "troppe richieste");
-        else if (r.status >= 500) pauseModel(tag, 10 * 60_000, "sovraccarico");
-        else if (r.status === 401 || r.status === 403) { nvKeyCache = null; return null; }
-        else pauseModel(tag, 6 * 3600_000, "non disponibile");
-        continue;
-      }
-      const d = await r.json();
-      const txt = d?.choices?.[0]?.message?.content;
-      const text = typeof txt === "string" ? txt.trim() : "";
-      if (text) return { text, model: `nvidia:${model}` };
-    } catch (e) {
-      console.error("chat nvidia exception:", model, String(e).slice(0, 200));
-      if (/timeout|timed out|abort/i.test(String(e))) pauseModel(tag, 15 * 60_000, "troppo lento");
-    }
+  // Oltre 3.5s: lanciamo Groq in parallelo e prendiamo la prima risposta JSON valida, annullando l'altra
+  const quickCtrl = new AbortController();
+  const quickP = askCompat("groq", gqKey, FAST_QUICK, messages, FAST_QUICK_MS, quickCtrl.signal);
+  const winner = await Promise.race([
+    smartP.then((res) => ({ who: "smart" as const, res })),
+    quickP.then((res) => ({ who: "quick" as const, res })),
+  ]);
+  if (winner.res && parseChatJson(winner.res.text).ok) {
+    if (winner.who === "smart") quickCtrl.abort();
+    else smartCtrl.abort();
+    return winner.res;
   }
-  return null;
+  const other = await (winner.who === "smart" ? quickP : smartP);
+  if (other && parseChatJson(other.text).ok) return other;
+  return other || winner.res;
 }
 
 function parseChatJson(raw: string): { reply: string; picks: any[]; ok: boolean } {
@@ -1001,12 +899,27 @@ Deno.serve(async (req: Request) => {
     const userTok = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
     const who = userTok && !userTok.startsWith("sb_") ? (await admin.auth.getUser(userTok)).data?.user : null;
     if (!who) return json(req, { error: "Registrati o accedi per usare la chat IA." }, 401);
-    const ip = (req.headers.get("x-forwarded-for") || "anon").split(",")[0].trim().slice(0, 48);
+
+    const [{ data: banned }, { data: settingRows }] = await Promise.all([
+      admin.rpc("is_user_banned", { p_uid: who.id }),
+      admin.from("app_settings").select("key,value").in("key", ["ai_paused", "maintenance"]),
+    ]);
+    if (banned === true) {
+      return json(req, { error: "Il tuo account è sospeso." }, 403);
+    }
+    const cfg: Record<string, unknown> = Object.fromEntries((settingRows || []).map((r: any) => [r.key, r.value]));
+    if (cfg.maintenance === true) {
+      return json(req, { error: "CombiBet è in manutenzione, riprova tra poco." }, 503);
+    }
+    if (cfg.ai_paused === true) {
+      return json(req, { error: "L'assistente IA è momentaneamente in pausa, riprova più tardi." }, 503);
+    }
+
     const body = await req.json().catch(() => ({}));
     const gemKey = (Deno.env.get("GEMINI_API_KEY") || "").trim().replace(/^["']|["']$/g, "");
 
     const { data: allowed } = await admin.rpc("check_rate_limit", {
-      p_bucket: `chat:${who.id || ip}`,
+      p_bucket: `chat:${who.id}`,
       p_limit: 30,
       p_window_sec: 3600,
     });
@@ -1014,9 +927,24 @@ Deno.serve(async (req: Request) => {
       return json(req, { error: "Troppe domande in un'ora, riprova tra poco." }, 429);
     }
 
+    const cleanTxt = (v: unknown, max: number) => String(v || "").replace(/[\r\n\t]+/g, " ").trim().slice(0, max);
     const message = String(body.message || "").trim().slice(0, 500);
-    const cart = Array.isArray(body.cart) ? body.cart.slice(0, 12) : [];
-    const activeEventId = String(body.active_event_id || "");
+    const cart = (Array.isArray(body.cart) ? body.cart.slice(0, 12) : [])
+      .filter((c: any) => c && typeof c === "object")
+      .map((c: any) => {
+        const rawOdds = Number(c.odds);
+        const odds = Number.isFinite(rawOdds) && rawOdds >= 1 && rawOdds <= 1000 ? Math.round(rawOdds * 100) / 100 : null;
+        return {
+          event_id: cleanTxt(c.event_id, 80),
+          home: cleanTxt(c.home, 60),
+          away: cleanTxt(c.away, 60),
+          market: cleanTxt(c.market, 20),
+          selection: cleanTxt(c.selection, 40),
+          odds,
+        };
+      })
+      .filter((c: any) => c.home && c.away && c.market && c.selection && c.odds !== null);
+    const activeEventId = cleanTxt(body.active_event_id, 80);
     const history = sanitizeHistory(body.history);
     if (!message) return json(req, { error: "Scrivi una domanda." }, 400);
 
@@ -1066,13 +994,14 @@ Deno.serve(async (req: Request) => {
     const cartTxt = cart.length
       ? cart.map((c: any) => `${c.home}-${c.away}: ${pickLabel(c.market, c.selection)} @${c.odds}`).join("; ")
       : "vuota";
-    const activeTxt = activeEventId && ctx.dossiers[activeEventId]
+    const activeDossier = activeEventId && Object.hasOwn(ctx.dossiers, activeEventId) ? ctx.dossiers[activeEventId] : null;
+    const activeTxt = activeDossier
       ? JSON.stringify({
           id: activeEventId,
-          home: ctx.dossiers[activeEventId].home,
-          away: ctx.dossiers[activeEventId].away,
-          intel: ctx.dossiers[activeEventId].intel?.sintesi,
-          weather: ctx.dossiers[activeEventId].weather,
+          home: activeDossier.home,
+          away: activeDossier.away,
+          intel: activeDossier.intel?.sintesi,
+          weather: activeDossier.weather,
         })
       : "";
 

@@ -1,6 +1,6 @@
 # Ogni 15 minuti (sveglia Cloudflare "combibet-sveglia"; il cron di GitHub qui sotto resta di riserva), gratis e a PC spento:
-# scarica partite e quote reali, i 25 agenti giocano, si refertano i risultati e si pubblica la dashboard su GitHub Pages.
-# Lo stato (database) vive nel ramo "data", CIFRATO (AES-256, chiave nel secret STATE_KEY, copia in Supabase Vault
+# scarica partite e quote reali, i 27 agenti giocano, si refertano i risultati e si pubblica la dashboard su GitHub Pages.
+# Lo stato (database) vive nel ramo "data", CIFRATO (AES-256 + HMAC-SHA256, chiave nel secret STATE_KEY, copia in Supabase Vault
 # "combibet_state_key"): il repository e' pubblico e il database contiene anche i ricordi degli agenti sulle persone.
 #
 # Tre job con i permessi minimi: "gioca" legge contenuti esterni (notizie, IA, commenti) e quindi non puo' scrivere nulla
@@ -38,6 +38,10 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
       - name: Recupera lo stato
         env:
           STATE_KEY: ${{ secrets.STATE_KEY }}
@@ -45,20 +49,32 @@ jobs:
           mkdir -p state
           if git ls-remote --exit-code --heads origin data > /dev/null 2>&1; then
             git fetch -q --depth=1 origin data
-            if git cat-file -e origin/data:schedine.db.gz.enc 2>/dev/null; then
-              git show origin/data:schedine.db.gz.enc \
-                | openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:STATE_KEY \
-                | gunzip > state/schedine.db
-            else
-              # vecchio formato in chiaro: si legge un'ultima volta, da qui in poi si salva cifrato
-              git show origin/data:schedine.db > state/schedine.db
+            if ! git cat-file -e origin/data:schedine.db.gz.enc 2>/dev/null; then
+              echo "::error::Manca schedine.db.gz.enc sul ramo data (il formato in chiaro non e' piu' supportato)"
+              exit 1
             fi
+            test -n "$STATE_KEY" || { echo "::error::Manca il secret STATE_KEY"; exit 1; }
+            git show origin/data:schedine.db.gz.enc > schedine.db.gz.enc
+            if git cat-file -e origin/data:schedine.db.gz.enc.hmac 2>/dev/null; then
+              expected=$(git show origin/data:schedine.db.gz.enc.hmac | awk '{print $1}')
+              actual=$(openssl dgst -sha256 -hmac "$STATE_KEY" -r schedine.db.gz.enc | awk '{print $1}')
+              if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+                echo "::error::Verifica HMAC-SHA256 dello stato cifrato fallita!"
+                rm -f schedine.db.gz.enc
+                exit 1
+              fi
+            else
+              echo "::warning::File schedine.db.gz.enc.hmac assente su origin/data (primo giro di transizione): decifro senza verifica MAC"
+            fi
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:STATE_KEY -in schedine.db.gz.enc \
+              | gunzip > state/schedine.db
+            rm -f schedine.db.gz.enc
             echo "Stato recuperato: $(du -h state/schedine.db | cut -f1)"
           else
             echo "Primo avvio: si parte da zero"
           fi
 
-      - name: ffmpeg per l'audio del podcast (solo se manca)
+      - name: ffmpeg per l'audio dei vocali (solo se manca)
         run: command -v ffmpeg > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
 
       - name: Gioca le schedine
@@ -77,13 +93,6 @@ jobs:
           RESET_BETS: ${{ inputs.azzera_schedine }}
         run: python3 cloud_run.py --db state/schedine.db --site site
 
-      - name: Riduci gli script del sito
-        run: |
-          for f in app.js admin.js guest.js theme.js; do
-            [ -f "site/$f" ] && npx --yes esbuild@0.24.0 "site/$f" --minify --log-level=warning --outfile="site/$f" --allow-overwrite
-          done
-          ls -l site/*.js
-
       - name: Cifra lo stato
         env:
           STATE_KEY: ${{ secrets.STATE_KEY }}
@@ -91,12 +100,30 @@ jobs:
           test -n "$STATE_KEY" || { echo "::error::Manca il secret STATE_KEY"; exit 1; }
           gzip -9 -c state/schedine.db \
             | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:STATE_KEY > schedine.db.gz.enc
-          ls -l schedine.db.gz.enc
+          openssl dgst -sha256 -hmac "$STATE_KEY" -r schedine.db.gz.enc > schedine.db.gz.enc.hmac
+          rm -rf state
+          ls -l schedine.db.gz.enc schedine.db.gz.enc.hmac
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-esbuild-0.24.0
+
+      - name: Riduci gli script del sito
+        env:
+          NPM_CONFIG_IGNORE_SCRIPTS: "true"
+        run: |
+          for f in app.js admin.js theme.js styles.css; do
+            [ -f "site/$f" ] && npx --yes esbuild@0.24.0 "site/$f" --minify --log-level=warning --outfile="site/$f" --allow-overwrite
+          done
+          ls -l site/*.js site/*.css 2>/dev/null || ls -l site/*.js
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: stato
-          path: schedine.db.gz.enc
+          path: |
+            schedine.db.gz.enc
+            schedine.db.gz.enc.hmac
           retention-days: 1
           if-no-files-found: error
 
@@ -135,14 +162,18 @@ jobs:
 
       - name: Salva lo stato cifrato
         if: needs.gioca.result == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
-          mkdir data && mv schedine.db.gz.enc data/ && cd data
+          mkdir data && mv schedine.db.gz.enc schedine.db.gz.enc.hmac data/ && cd data
           git init -q -b data
           git config user.name "combibet-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add schedine.db.gz.enc
+          git add schedine.db.gz.enc schedine.db.gz.enc.hmac
           git commit -q -m "stato $(date -u +%FT%TZ)"
-          git push -q --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" data
+          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" push -q --force "https://github.com/${REPO}.git" data
 
       # Una copia al giorno (cifrata) tenuta 7 giorni: il ramo data si riscrive a ogni giro e non ha storia
       - name: Serve il backup di oggi?
@@ -150,9 +181,10 @@ jobs:
         if: needs.gioca.result == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
           name="backup-$(date -u +%F)"
-          n=$(gh api "repos/${{ github.repository }}/actions/artifacts?name=$name" --jq .total_count || echo 1)
+          n=$(gh api "repos/${REPO}/actions/artifacts?name=$name" --jq .total_count || echo 1)
           echo "name=$name" >> "$GITHUB_OUTPUT"
           echo "needed=$([ "$n" = "0" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
@@ -160,17 +192,24 @@ jobs:
         if: steps.backup.outputs.needed == 'true'
         with:
           name: ${{ steps.backup.outputs.name }}
-          path: data/schedine.db.gz.enc
+          path: |
+            data/schedine.db.gz.enc
+            data/schedine.db.gz.enc.hmac
           retention-days: 7
 
       # GitHub sospende i workflow programmati dopo 60 giorni senza attivita': lo riattiviamo a ogni giro
       - name: Tieni attivo il programma orario
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/schedine.yml/enable" || true
+          REPO: ${{ github.repository }}
+        run: gh api -X PUT "repos/${REPO}/actions/workflows/schedine.yml/enable" || true
 
       - name: Referta schedine utenti
         env:
           SETTLE_SECRET: ${{ secrets.SETTLE_SECRET }}
         run: |
-          curl -fsS -X POST -H "x-cron-secret: ${SETTLE_SECRET}" "https://xhlhsiltxykujgsvewlj.supabase.co/functions/v1/settle-slips" || true
+          if ! curl -fsS --connect-timeout 10 --max-time 60 -X POST \
+            -H "x-cron-secret: ${SETTLE_SECRET}" \
+            "https://xhlhsiltxykujgsvewlj.supabase.co/functions/v1/settle-slips"; then
+            echo "::warning::settle-slips fallito"
+          fi

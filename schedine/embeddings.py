@@ -11,11 +11,11 @@ import struct
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from .dossier import CORE_LEAGUES
 
-EMBED_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-2:embedContent"
+BATCH_EMBED_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-2:batchEmbedContents"
 DIM = 256
 
 
@@ -65,22 +65,33 @@ def build_profile_text(ev, dos):
     )
 
 
-def _embed_text(key, text):
+def _embed_batch(key, texts):
+    """Calcola gli embedding di un elenco di profili in una sola chiamata HTTP batch."""
+    if not texts:
+        return []
     body = {
-        "model": "models/gemini-embedding-2",
-        "content": {"parts": [{"text": text}]},
-        "outputDimensionality": DIM,
+        "requests": [
+            {
+                "model": "models/gemini-embedding-2",
+                "content": {"parts": [{"text": t}]},
+                "outputDimensionality": DIM,
+            }
+            for t in texts
+        ]
     }
     req = urllib.request.Request(
-        EMBED_URL,
+        BATCH_EMBED_URL,
         data=json.dumps(body).encode("utf-8"),
         method="POST",
         headers={"Content-Type": "application/json", "x-goog-api-key": key},
     )
-    with urllib.request.urlopen(req, timeout=20) as r:
+    with urllib.request.urlopen(req, timeout=30) as r:
         data = json.loads(r.read().decode("utf-8"))
-    vals = (data.get("embedding") or {}).get("values") or []
-    return vals if len(vals) >= 64 else None
+    out = []
+    for emb in (data.get("embeddings") or []):
+        vals = (emb or {}).get("values") or []
+        out.append(vals if len(vals) >= 64 else None)
+    return out
 
 
 def sync_scores(db):
@@ -165,6 +176,9 @@ def compute_similar(open_rows, hist_rows, min_sim=0.72, top_k=8):
 
 def update_and_match(db, open_events, dossiers, cfg=None, max_calls=20):
     """Indicizza le nuove partite Core League (se GEMINI_API_KEY presente) e calcola i precedenti simili."""
+    from . import usage
+    if usage.flag("ai_paused"):
+        return {}
     sync_scores(db)
     key = os.environ.get("GEMINI_API_KEY") or (cfg or {}).get("gemini_api_key", "")
     existing = {
@@ -175,7 +189,7 @@ def update_and_match(db, open_events, dossiers, cfg=None, max_calls=20):
 
     blocked_until = float(db.get_meta("embed_blocked_until", 0) or 0)
     if key and time.time() >= blocked_until:
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         lo = (now - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M")
         hi = (now + timedelta(hours=72)).strftime("%Y-%m-%dT%H:%M")
         todo = [
@@ -186,31 +200,37 @@ def update_and_match(db, open_events, dossiers, cfg=None, max_calls=20):
             and lo < (ev.get("kickoff") or "")[:16] <= hi
         ][:max_calls]
 
-        saved = 0
-        for ev in todo:
-            eid = ev["id"]
+        if todo:
             try:
-                vals = _embed_text(key, build_profile_text(ev, dossiers[eid]))
-                if not vals:
-                    continue
-                blob = pack_vec(vals)
-                vec = unpack_vec(blob)
-                db.x(
-                    "INSERT OR REPLACE INTO match_embeddings(event_id, day, league_key, home, away, score_json, vec, at) "
-                    "VALUES(?,?,?,?,?,?,?,?)",
-                    (eid, (ev.get("kickoff") or "")[:10], ev.get("league_key", ""),
-                     ev["home"], ev["away"], None, blob, time.time()),
-                )
-                existing[eid] = vec
-                saved += 1
+                texts = [build_profile_text(ev, dossiers[ev["id"]]) for ev in todo]
+                vecs = _embed_batch(key, texts)
+                rows_to_save = []
+                now_ts = time.time()
+                for ev, vals in zip(todo, vecs):
+                    if not vals:
+                        continue
+                    eid = ev["id"]
+                    blob = pack_vec(vals)
+                    existing[eid] = unpack_vec(blob)
+                    rows_to_save.append((
+                        eid, (ev.get("kickoff") or "")[:10], ev.get("league_key", ""),
+                        ev["home"], ev["away"], None, blob, now_ts,
+                    ))
+                if rows_to_save:
+                    with db.lock:
+                        db.conn.executemany(
+                            "INSERT OR REPLACE INTO match_embeddings(event_id, day, league_key, home, away, score_json, vec, at) "
+                            "VALUES(?,?,?,?,?,?,?,?)",
+                            rows_to_save,
+                        )
+                        db.conn.commit()
+                    print(f"[embeddings] indicizzate {len(rows_to_save)} partite con gemini-embedding-2 (batch)")
             except urllib.error.HTTPError as e:
+                print(f"[embeddings] errore HTTP {e.code}: {e.reason}")
                 if e.code == 429:
                     db.set_meta("embed_blocked_until", time.time() + 1800)
-                    break
-            except Exception:
-                continue
-        if saved:
-            print(f"[embeddings] indicizzate {saved} partite con gemini-embedding-2")
+            except Exception as e:
+                print(f"[embeddings] errore batch embedding ({type(e).__name__}): {e}")
 
     hist_rows = []
     for r in db.q("SELECT event_id, home, away, score_json, vec FROM match_embeddings WHERE score_json IS NOT NULL"):

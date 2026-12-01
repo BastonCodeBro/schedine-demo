@@ -158,9 +158,9 @@ class Vera(Bot):
             kelly = (p_win * odds - 1) / (odds - 1)
             if kelly <= 0:
                 continue
-            f = min(0.03, kelly * 0.25)
             sm = sum(x[2] for x in combo) / len(combo)
-            scored.append((_log_growth(p_win, odds, f), p_win, odds, f * sm, combo))
+            f = min(0.03, kelly * 0.25 * sm)
+            scored.append((_log_growth(p_win, odds, f), p_win, odds, f, combo))
         scored.sort(key=lambda x: x[0], reverse=True)
 
         out, taken = [], set()

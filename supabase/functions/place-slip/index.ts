@@ -22,23 +22,23 @@ let cacheAt = 0;
 
 async function loadCatalog(): Promise<Catalog> {
   if (cacheData && Date.now() - cacheAt < 45_000) return cacheData;
-  const r = await fetch(`${EVENTS_URL}?t=${Date.now()}`);
+  const r = await fetch(`${EVENTS_URL}?t=${Date.now()}`, { signal: AbortSignal.timeout(10_000) });
   if (!r.ok) throw new Error("Palinsesto temporaneamente non disponibile");
   cacheData = await r.json();
   cacheAt = Date.now();
   return cacheData!;
 }
 
-const SYSTEM_PRESETS: Record<string, { ks: number[]; short: string; name: string }> = {
-  "2/3": { ks: [2], short: "Sistema 2/3", name: "Sistema 2/3 (correzione d'errore)" },
-  "3/4": { ks: [3], short: "Sistema 3/4", name: "Sistema 3/4 (correzione d'errore)" },
-  "4/5": { ks: [4], short: "Sistema 4/5", name: "Sistema 4/5 (correzione d'errore)" },
-  "3/5": { ks: [3], short: "Sistema 3/5", name: "Sistema 3/5 (correzione 2 errori)" },
-  "2/4": { ks: [2], short: "Sistema 2/4", name: "Sistema 2/4 (correzione 2 errori)" },
-  "4/6": { ks: [4], short: "Sistema 4/6", name: "Sistema 4/6 (correzione 2 errori)" },
-  "5/6": { ks: [5], short: "Sistema 5/6", name: "Sistema 5/6 (correzione d'errore)" },
-  "trixie": { ks: [2, 3], short: "Trixie", name: "Sistema Trixie (3 doppie + 1 tripla)" },
-  "yankee": { ks: [2, 3, 4], short: "Yankee", name: "Sistema Yankee (6 doppie + 4 triple + 1 quadrupla)" },
+const SYSTEM_PRESETS: Record<string, { legs: number; ks: number[]; short: string; name: string }> = {
+  "2/3": { legs: 3, ks: [2], short: "Sistema 2/3", name: "Sistema 2/3 (correzione d'errore)" },
+  "3/4": { legs: 4, ks: [3], short: "Sistema 3/4", name: "Sistema 3/4 (correzione d'errore)" },
+  "4/5": { legs: 5, ks: [4], short: "Sistema 4/5", name: "Sistema 4/5 (correzione d'errore)" },
+  "3/5": { legs: 5, ks: [3], short: "Sistema 3/5", name: "Sistema 3/5 (correzione 2 errori)" },
+  "2/4": { legs: 4, ks: [2], short: "Sistema 2/4", name: "Sistema 2/4 (correzione 2 errori)" },
+  "4/6": { legs: 6, ks: [4], short: "Sistema 4/6", name: "Sistema 4/6 (correzione 2 errori)" },
+  "5/6": { legs: 6, ks: [5], short: "Sistema 5/6", name: "Sistema 5/6 (correzione d'errore)" },
+  "trixie": { legs: 3, ks: [2, 3], short: "Trixie", name: "Sistema Trixie (3 doppie + 1 tripla)" },
+  "yankee": { legs: 4, ks: [2, 3, 4], short: "Yankee", name: "Sistema Yankee (6 doppie + 4 triple + 1 quadrupla)" },
 };
 
 function combinations(n: number, k: number, start = 0, cur: number[] = [], out: number[][] = []): number[][] {
@@ -58,7 +58,7 @@ function buildSystemSpec(code: string, oddsList: number[], totalStake: number) {
   const preset = SYSTEM_PRESETS[code];
   if (!preset) return null;
   const n = oddsList.length;
-  if (n < 3 || preset.ks.some((k) => k > n)) return null;
+  if (n !== preset.legs || preset.ks.some((k) => k > n)) return null;
   const cols: number[][] = [];
   for (const k of preset.ks) {
     combinations(n, k, 0, [], cols);
@@ -179,6 +179,16 @@ Deno.serve(async (req: Request) => {
       if (!systemJson) {
         return json(req, { error: "Sistema non compatibile con il numero di partite selezionate" }, 400);
       }
+    }
+
+    const totalOdds = systemJson
+      ? systemJson.effective_odds
+      : Math.round(verified.reduce((acc, v) => acc * v.odds, 1) * 100) / 100;
+    if (!Number.isFinite(totalOdds) || totalOdds <= 1 || totalOdds > 100_000) {
+      return json(req, { error: "Quota totale non valida (max 100.000)" }, 400);
+    }
+    if (Math.round(stake * totalOdds * 100) / 100 > 50_000_000) {
+      return json(req, { error: "Vincita potenziale massima superata (max 50.000.000 €)" }, 400);
     }
 
     const { data: res, error: rpcErr } = await admin.rpc("place_user_slip", {

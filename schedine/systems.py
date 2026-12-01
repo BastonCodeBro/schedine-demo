@@ -179,7 +179,7 @@ def settle_slip(stake, legs_rows, system_spec=None):
     payout = round(tot, 2)
     if won_cols == 0 and void_cols == n_cols:
         status = "void"
-    elif payout <= 0.0:
+    elif won_cols == 0 or payout <= 0.0:
         status = "lost"
     else:
         status = "won"

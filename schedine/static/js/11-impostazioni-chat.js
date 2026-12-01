@@ -109,7 +109,7 @@ function openSettings() {
   if (!m) return;
   if (m.hidden) overlayOpened();
   m.hidden = false;
-  document.body.classList.add("lock");
+  syncBodyLock();
   renderThemeOpts(); renderSettingsAccount(); renderSettingsPush(); renderSettingsPlay();
   if (ME) loadNotifPrefs().then(() => { if (!$("settingsModal").hidden) renderSettingsPush(); });
   if ($("setAppBtn")) $("setAppBtn").hidden = IS_NATIVE_APP;
@@ -118,23 +118,26 @@ function closeSettings(fromPop = false) {
   const m = $("settingsModal");
   if (!m || m.hidden) return;
   m.hidden = true;
-  if (!drawerBot && !mmState && $("authModal").hidden && $("appModal").hidden && $("notifModal").hidden) document.body.classList.remove("lock");
+  syncBodyLock();
   if (fromPop !== true) overlayClosed();
 }
 if ($("settingsClose")) $("settingsClose").onclick = () => closeSettings();
 if ($("settingsModal")) $("settingsModal").onclick = e => { if (e.target === $("settingsModal")) closeSettings(); };
 if ($("footerSettingsBtn")) $("footerSettingsBtn").onclick = () => openSettings();
-if ($("setAppBtn")) $("setAppBtn").onclick = () => { closeSettings(); openAppModal(); };
+if ($("setAppBtn")) $("setAppBtn").onclick = () => swapOverlay(closeSettings, openAppModal);
 if ($("setNotifBtn")) $("setNotifBtn").onclick = () => swapOverlay(closeSettings, openNotifModal);
 
 function openAppModal() {
   renderPwaInstallBox();
+  if ($("appModal").hidden) overlayOpened();
   $("appModal").hidden = false;
-  document.body.classList.add("lock");
+  syncBodyLock();
 }
-function closeAppModal() {
+function closeAppModal(fromPop = false) {
+  if ($("appModal").hidden) return;
   $("appModal").hidden = true;
-  if (!drawerBot && !mmState && $("authModal").hidden) document.body.classList.remove("lock");
+  syncBodyLock();
+  if (fromPop !== true) overlayClosed();
 }
 if ($("openAppModal")) {
   if (IS_NATIVE_APP) $("openAppModal").hidden = true;
@@ -146,7 +149,7 @@ if (IS_NATIVE_APP) {
   if ($("railApp")) $("railApp").hidden = true;
   if ($("footerAppBtn")) $("footerAppBtn").hidden = true;
 }
-if ($("appClose")) $("appClose").onclick = closeAppModal;
+if ($("appClose")) $("appClose").onclick = () => closeAppModal();
 if ($("appModal")) $("appModal").onclick = e => { if (e.target === $("appModal")) closeAppModal(); };
 
 window.addEventListener("beforeinstallprompt", e => {
@@ -278,7 +281,17 @@ function loadSofiaPicks(picks) {
   addPicksToCart(picks, "dalla chat IA");
 }
 function renderSofiaChat() {
-  if (!$("sofiaLog")) return;
+  const log = $("sofiaLog"), form = $("sofiaForm"), chipsBox = $("sofiaChips");
+  if (!log) return;
+  if (isGuest()) {
+    if (chipsBox) chipsBox.innerHTML = "";
+    if (form) form.hidden = true;
+    log.innerHTML = guestWallHTML("La chat IA è per gli iscritti",
+      "Registrati gratis per chiedere alla chat IA schedine su misura (quota, partite, marcatori), assenze e un parere sulle tue giocate.");
+    wireGuestWall(log, "usare la chat IA");
+    return;
+  }
+  if (form) form.hidden = false;
   const chips = [
     "Schedina quota 100",
     "Consigliami 2 marcatori per oggi",
@@ -286,13 +299,13 @@ function renderSofiaChat() {
     "Chi ha assenze pesanti oggi?",
     ...(CART.length ? ["Cosa ne pensi della mia schedina?"] : []),
   ];
-  $("sofiaChips").innerHTML = chips.map(c => `<button type="button" class="seg" data-sc="${esc(c)}">${esc(c)}</button>`).join("");
-  $("sofiaChips").querySelectorAll("[data-sc]").forEach(b => b.onclick = () => sendSofiaMsg(b.dataset.sc));
+  chipsBox.innerHTML = chips.map(c => `<button type="button" class="seg" data-sc="${esc(c)}">${esc(c)}</button>`).join("");
+  chipsBox.querySelectorAll("[data-sc]").forEach(b => b.onclick = () => sendSofiaMsg(b.dataset.sc));
   if (!SOFIA_CHAT.length) {
     SOFIA_CHAT.push({ role: "bot", text: "Ciao! Chiedimi una schedina su misura (quota totale, numero di partite, campionato o marcatori), info sulle assenze o un parere sulla tua bozza. Puoi anche chiedermi di modificare la schedina che ti ho proposto.", picks: [] });
   }
   const evMap = playableEvents();
-  $("sofiaLog").innerHTML = SOFIA_CHAT.map((m, idx) => {
+  log.innerHTML = SOFIA_CHAT.map((m, idx) => {
     if (m.role !== "bot") return `<div class="smsg user">${esc(m.text)}</div>`;
     const validPicks = (m.picks || []).filter(p => evMap.get(p.event_id)?.odds?.[p.market]?.[p.selection]);
     let picksBox = "";
@@ -307,10 +320,11 @@ function renderSofiaChat() {
     }
     return `<div class="smsg bot${m.pending ? " pending" : ""}"><div>${formatSofiaText(m.text)}</div>${picksBox}</div>`;
   }).join("");
-  $("sofiaLog").querySelectorAll("[data-load-picks]").forEach(b => b.onclick = () => loadSofiaPicks(SOFIA_CHAT[+b.dataset.loadPicks]?.picks));
-  $("sofiaLog").scrollTop = $("sofiaLog").scrollHeight;
+  log.querySelectorAll("[data-load-picks]").forEach(b => b.onclick = () => loadSofiaPicks(SOFIA_CHAT[+b.dataset.loadPicks]?.picks));
+  log.scrollTop = log.scrollHeight;
 }
 async function sendSofiaMsg(text) {
+  if (isGuest()) { askSignup("usare la chat IA"); return; }
   const q = String(text || "").trim();
   if (!q) return;
   const history = SOFIA_CHAT.filter(m => !m.pending).slice(-8).map(m => ({
@@ -325,9 +339,10 @@ async function sendSofiaMsg(text) {
   renderSofiaChat();
   let reply = "", picks = [];
   try {
+    const tok = await ensureSession();
     const r = await fetch(`${SB_URL}/functions/v1/chat-sofia`, {
       method: "POST",
-      headers: { ...sbHeaders(), "Content-Type": "application/json" },
+      headers: { ...sbHeaders(tok), "Content-Type": "application/json" },
       body: JSON.stringify({ message: q, history, cart: CART, active_event_id: mmState?.eventId || "" }),
     });
     if (r.ok) {

@@ -1,11 +1,11 @@
-const CACHE_NAME = "combibet-shell-v39";
+const CACHE_NAME = "combibet-shell-v40";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
+  "./styles.css",
   "./app.js",
   "./theme.js",
   "./logo.svg",
-  "./logo-full.svg",
   "./og-card.png",
   "./manifest.webmanifest",
   "./icons/icon-192.png",
@@ -33,6 +33,7 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname.endsWith("/admin.html") || url.pathname.endsWith("/admin.js")) return;
 
   const isAsset = /\.(png|svg|ico|webp|mp3|wav)$/i.test(url.pathname);
   if (isAsset) {
@@ -109,9 +110,15 @@ self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const data = event.notification.data || {};
   const targetUrl = data.url || "./?notif=1";
-  // il numero della notifica: l'app apre proprio quel post o commento
+  let safeUrl = "./?notif=1";
   let nid = data.nid || "";
-  if (!nid) { try { nid = new URL(targetUrl, self.location.href).searchParams.get("notif") || ""; } catch (e) {} }
+  try {
+    const u = new URL(targetUrl, self.location.href);
+    if (u.origin === self.location.origin) {
+      safeUrl = u.href;
+      if (!nid) nid = u.searchParams.get("notif") || "";
+    }
+  } catch (e) {}
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
       for (const c of clients) {
@@ -120,7 +127,7 @@ self.addEventListener("notificationclick", (event) => {
           return c.focus();
         }
       }
-      if (self.clients.openWindow) return self.clients.openWindow(targetUrl);
+      if (self.clients.openWindow) return self.clients.openWindow(safeUrl);
     })
   );
 });

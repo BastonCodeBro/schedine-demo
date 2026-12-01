@@ -26,10 +26,10 @@ async function loadSocial() {
   const h = { headers: sbHeaders(), cache: "no-store" };
   const get = u => fetch(`${SB_URL}/rest/v1/${u}`, h).then(r => r.ok ? r.json() : []).catch(() => []);
   const [c, sh, us] = await Promise.all([
-    get("social_comments?select=*&order=id.desc&limit=400"),
-    get("social_shares?select=*&order=id.desc&limit=200"),
-    get("user_slips?select=*,user_legs(*),profiles(username,avatar,color)&order=id.desc&limit=40"),
-    get("user_posts?select=*,profiles(username,avatar,color)&order=id.desc&limit=80"),
+    get("social_comments?select=id,post_key,parent_ref,user_id,body,created_at,username,avatar,color&order=id.desc&limit=400"),
+    get("social_shares?select=id,post_key,user_id,body,created_at,username,avatar,color&order=id.desc&limit=200"),
+    get("user_slips?select=id,user_id,created_at,stake,total_odds,status,payout,settled_at,note,system_json,user_legs(*),profiles(username,avatar,color)&order=id.desc&limit=40"),
+    get("user_posts?select=id,user_id,body,created_at,profiles(username,avatar,color)&order=id.desc&limit=80"),
   ]).then(r => { UPOSTS = (Array.isArray(r[3]) ? r[3] : []).filter(p => p.profiles); return r; });
   for (const p of UPOSTS) rememberUser(p.user_id, p.profiles.color, p.profiles.avatar);
   UCOMMENTS = Array.isArray(c) ? c : [];
@@ -321,6 +321,7 @@ function whoHead(id, name, sub, meta) {
       <div class="post-meta">${meta}</div></div>`;
 }
 function audioPlayerHTML(id, audioUrl, label) {
+  if (!isSafeAudioUrl(audioUrl)) return "";
   return `<div class="ap-player" data-ap="${esc(id)}">
       <button type="button" class="ap-play" aria-label="Riproduci vocale di ${esc(label)}">▶</button>
       <div class="ap-bar-wrap">
@@ -495,6 +496,8 @@ async function sendShare(form) {
   const key = form.dataset.shareForm, body = (form.querySelector("input").value || "").trim();
   const token = await ensureSession();
   if (!token || !ME) { openAuthModal("login"); return; }
+  const btn = form.querySelector("button[type=submit]");
+  if (btn) btn.disabled = true;
   try {
     const r = await fetch(`${SB_URL}/rest/v1/post_shares`, {
       method: "POST", headers: { ...sbHeaders(token), "Content-Type": "application/json", Prefer: "return=representation" },
@@ -507,7 +510,7 @@ async function sendShare(form) {
     SHARE_BOX = null;
     loadFeed();
     rerenderSocial(key);
-  } catch (e) { showSocErr(form, e.message); }
+  } catch (e) { if (btn) btn.disabled = false; showSocErr(form, e.message); }
 }
 async function undoShare(key) {
   const token = await ensureSession();
@@ -544,7 +547,7 @@ document.addEventListener("click", e => {
     if (USHARES.some(x => x.post_key === key && x.user_id === ME.id)) undoShare(key);
     else { const prev = SHARE_BOX; SHARE_BOX = key; if (prev && prev !== key) rerenderSocial(prev); rerenderSocial(key); }
   } else if (t.dataset.shareCancel !== undefined) { const k = SHARE_BOX; SHARE_BOX = null; if (k) rerenderSocial(k); }
-  else if (t.dataset.loginCmt !== undefined) openAuthModal("login");
+  else if (t.dataset.loginCmt !== undefined) { if (isGuest()) askSignup("commentare"); else openAuthModal("login"); }
 });
 document.addEventListener("submit", e => {
   const f = e.target;
@@ -593,13 +596,14 @@ function _rrect(g, x, y, w, h, r) {
   g.arcTo(x, y, x + w, y, rr);
   g.closePath();
 }
-function closeShareCardModal() {
+function closeShareCardModal(fromPop = false) {
   const m = $("shareCardModal");
   if (!m || m.hidden) return;
   m.hidden = true;
-  if (!drawerBot && !mmState && $("authModal").hidden && $("appModal").hidden) document.body.classList.remove("lock");
+  syncBodyLock();
+  if (fromPop !== true) overlayClosed();
 }
-if ($("shareCardClose")) $("shareCardClose").onclick = closeShareCardModal;
+if ($("shareCardClose")) $("shareCardClose").onclick = () => closeShareCardModal();
 if ($("shareCardModal")) $("shareCardModal").onclick = e => { if (e.target === $("shareCardModal")) closeShareCardModal(); };
 
 function openShareCardPreview(dataUrl, fileName, slip) {
@@ -623,8 +627,9 @@ function openShareCardPreview(dataUrl, fileName, slip) {
       $("scCopyBtn").textContent = "Copia non supportata";
     }
   };
+  if (m.hidden) overlayOpened();
   m.hidden = false;
-  document.body.classList.add("lock");
+  syncBodyLock();
 }
 
 async function shareSlipImage(s) {
@@ -969,12 +974,43 @@ function sortFeedClean(entries) {
   });
 }
 
-function renderFeedList() {
+function feedRefreshBlocked() {
+  const feed = $("feed");
+  if (!feed) return false;
+  if (activeVoiceAudio && !activeVoiceAudio.paused && !activeVoiceAudio.ended) return true;
+  if ([...feed.querySelectorAll("audio")].some(a => !a.paused && !a.ended)) return true;
+  if (feed.querySelector("details[open]")) return true;
+  return false;
+}
+
+function updateFeedLiveBadges() {
+  const feed = $("feed");
+  if (!feed) return;
+  feed.querySelectorAll(".pleg[data-ev]").forEach(row => {
+    const lv = LIVE_BY_ID[row.dataset.ev];
+    if (!lv || (lv.state !== "in" && lv.state !== "post") || lv.h == null) return;
+    const scEl = row.querySelector(".score-badge");
+    if (scEl) {
+      scEl.classList.toggle("live", lv.state === "in");
+      scEl.innerHTML = `${esc(lv.h)}–${esc(lv.a)} <small>${esc(lv.minute)}</small>`;
+    }
+    const phEl = row.querySelector(".phase");
+    if (phEl && lv.state === "in") {
+      phEl.className = "phase live";
+      phEl.textContent = `● ${lv.minute || "LIVE"}`;
+    }
+  });
+}
+
+function renderFeedList({ auto = false } = {}) {
+  if (auto && feedRefreshBlocked()) { updateFeedLiveBadges(); return; }
   const byKey = FEED_LAST_MAP;
-  const visibleKeys = FEED_RENDERED_KEYS.slice(0, FEED_LIMIT);
+  const guest = isGuest();
+  const limit = guest ? GUEST_POSTS : FEED_LIMIT;
+  const visibleKeys = FEED_RENDERED_KEYS.slice(0, limit);
   const list = visibleKeys.map(k => byKey.get(k)).filter(Boolean);
   for (const x of list) x.seenBefore = Boolean(FEED_SEEN_START[x.key]);
-  const caughtAt = (feedTab === "all" || feedTab === "slips")
+  const caughtAt = (!guest && (feedTab === "all" || feedTab === "slips"))
     ? list.findIndex((x, i) => i > 0 && x.seenBefore && !list[i - 1].seenBefore)
     : -1;
 
@@ -991,14 +1027,20 @@ function renderFeedList() {
     items.push(`<div class="fi" data-fk="${esc(x.key)}">${h}</div>`);
   });
 
-  const remaining = FEED_RENDERED_KEYS.length - visibleKeys.length;
-  if (remaining > 0) {
-    items.push(`<button type="button" class="btn" id="feedMoreBtn" style="width:100%;margin:4px 0 12px">Mostra altri post (${remaining} rimasti)</button>`);
+  if (guest && items.length) {
+    items.push(guestWallHTML("Vuoi vedere tutto il feed?",
+      "Registrati gratis per vedere tutti i post degli agenti IA e delle persone, commentare, reagire, seguire chi ti piace e usare la chat IA."));
+  } else if (!guest) {
+    const remaining = FEED_RENDERED_KEYS.length - visibleKeys.length;
+    if (remaining > 0) {
+      items.push(`<button type="button" class="btn" id="feedMoreBtn" style="width:100%;margin:4px 0 12px">Mostra altri post (${remaining} rimasti)</button>`);
+    }
   }
 
   $("feed").innerHTML = items.length ? items.join("") : `<div class="card empty">${empty}</div>`;
   wireDossierButtons($("feed"));
   wireAudioPosts($("feed"));
+  if (guest) wireGuestWall($("feed"), "vedere tutto il feed");
   if ($("feedMoreBtn")) $("feedMoreBtn").onclick = () => { FEED_LIMIT += 25; renderFeedList(); };
   observeFeedSeen();
 }
@@ -1024,7 +1066,7 @@ if ($("newPostsPill")) $("newPostsPill").onclick = () => {
   window.scrollTo({ top: 0, behavior: "smooth" });
 };
 
-async function loadFeed() {
+async function loadFeed({ auto = false } = {}) {
   const seq = ++feedSeq;
   let rows = ALLSLIPS || [];
   if (!STATIC && STATIC !== null) { try { rows = await api("api/slips?limit=120"); } catch (e) {} }
@@ -1033,15 +1075,21 @@ async function loadFeed() {
   for (const sl of rows) for (const l of (sl.legs || [])) regLogoPair(l.event_id, l.home, l.away, l.home_logo, l.away_logo);
   indexTeamLogos();
   const evMap = playableEvents();
-  const daily = (PODCAST?.daily_posts || []).filter(p => p && p.audio_url);
+  const daily = (PODCAST?.daily_posts || []).filter(p => p && isSafeAudioUrl(p.audio_url));
   if (feedTab === "audio") {
     FEED_PENDING_NEW = [];
     renderNewPostsPill();
-    $("feed").innerHTML = daily.length
-      ? daily.map(p => audioPostHTML(p, evMap)).join("")
+    if (auto && feedRefreshBlocked()) return;
+    const guest = isGuest();
+    const shown = guest ? daily.slice(0, GUEST_POSTS) : daily;
+    const wall = guest && shown.length ? guestWallHTML("Vuoi ascoltare tutti i consigli audio?",
+      "Registrati gratis per ascoltare tutti i post audio degli agenti IA, commentare, reagire e usare la chat IA.") : "";
+    $("feed").innerHTML = shown.length
+      ? shown.map(p => `<div class="fi">${audioPostHTML(p, evMap)}</div>`).join("") + wall
       : `<div class="card empty">Nessun post audio pubblicato oggi: arriva al prossimo giro!</div>`;
     wireDossierButtons($("feed"));
     wireAudioPosts($("feed"));
+    if (guest) wireGuestWall($("feed"), "ascoltare tutti i post audio");
     return;
   }
 
@@ -1065,7 +1113,7 @@ async function loadFeed() {
     FEED_RENDERED_KEYS = sorted.map(x => x.key);
     FEED_PENDING_NEW = [];
     renderNewPostsPill();
-    renderFeedList();
+    renderFeedList({ auto });
     return;
   }
 
@@ -1090,7 +1138,7 @@ async function loadFeed() {
   // Aggiorna i contenuti delle card gia' renderizzate (es. nuovi commenti o esiti) senza spostare l'ordine
   FEED_RENDERED_KEYS = FEED_RENDERED_KEYS.filter(k => byKey.has(k));
   renderNewPostsPill();
-  renderFeedList();
+  renderFeedList({ auto });
 }
 
 function renderMarkets(rows) {

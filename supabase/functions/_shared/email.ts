@@ -10,8 +10,7 @@ const PRIVACY_URL = `${SITE_URL}privacy.html`;
 
 const C = {
   bg: "#f4f5f7", card: "#ffffff", ink: "#11141a", ink2: "#3a414d", muted: "#5d6573", line: "#e2e5ea",
-  indigo: "#4f46e5", violet: "#7c3aed", green: "#10b981", won: "#047857", wonBg: "#ecfdf5", wonLine: "#a7f3d0",
-  soft: "#eef2ff",
+  indigo: "#4f46e5", violet: "#7c3aed", green: "#10b981",
 };
 const FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
 
@@ -20,12 +19,9 @@ export const esc = (s: string) =>
 
 export interface EmailParts {
   preheader: string;          // anteprima mostrata accanto all'oggetto nella casella
-  badge?: string;             // etichetta sopra il titolo
   title: string;
   intro: string;              // HTML gia' sicuro
-  highlight?: { big: string; small: string };   // riquadro verde (es. bonus)
   cta?: { label: string; url: string };
-  features?: { icon: string; title: string; text: string }[];
   fallbackLink?: string;      // indirizzo da copiare se il pulsante non funziona
   notes?: string[];           // righe piccole in fondo alla card (HTML gia' sicuro)
   footerReason: string;       // perche' si riceve l'email
@@ -40,27 +36,7 @@ function button(label: string, url: string): string {
 }
 
 export function renderEmail(p: EmailParts): string {
-  const badge = p.badge
-    ? `<tr><td style="padding:0 0 14px"><span style="display:inline-block;padding:6px 12px;border-radius:999px;background:${C.soft};color:${C.indigo};font-size:12px;font-weight:700;letter-spacing:.3px;text-transform:uppercase">${esc(p.badge)}</span></td></tr>`
-    : "";
-  const highlight = p.highlight
-    ? `<tr><td style="padding:22px 0 4px">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:${C.wonBg};border:1px solid ${C.wonLine};border-radius:16px">
-<tr><td align="center" style="padding:18px 16px">
-<div style="font-size:34px;line-height:38px;font-weight:800;color:${C.won};letter-spacing:-.5px">${esc(p.highlight.big)}</div>
-<div style="padding-top:4px;font-size:14px;line-height:20px;color:${C.won};font-weight:600">${esc(p.highlight.small)}</div>
-</td></tr></table></td></tr>`
-    : "";
   const cta = p.cta ? `<tr><td align="center" style="padding:26px 0 6px">${button(p.cta.label, p.cta.url)}</td></tr>` : "";
-  const features = p.features?.length
-    ? `<tr><td style="padding:26px 0 0">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-top:1px solid ${C.line}">
-${p.features.map((f) => `<tr>
-<td width="48" valign="top" style="padding:16px 0 0"><div style="width:38px;height:38px;border-radius:12px;background:${C.soft};text-align:center;line-height:38px;font-size:19px">${f.icon}</div></td>
-<td valign="top" style="padding:16px 0 0 4px"><div style="font-size:15px;line-height:20px;font-weight:700;color:${C.ink}">${esc(f.title)}</div>
-<div style="padding-top:2px;font-size:14px;line-height:20px;color:${C.muted}">${esc(f.text)}</div></td></tr>`).join("")}
-</table></td></tr>`
-    : "";
   const fallback = p.fallbackLink
     ? `<tr><td style="padding:24px 0 0;font-size:13px;line-height:19px;color:${C.muted}">Se il pulsante non funziona, copia questo indirizzo nel browser:<br>
 <a href="${esc(p.fallbackLink)}" style="color:${C.indigo};word-break:break-all;text-decoration:underline">${esc(p.fallbackLink)}</a></td></tr>`
@@ -90,10 +66,9 @@ ${p.features.map((f) => `<tr>
 <tr><td height="6" bgcolor="${C.indigo}" style="height:6px;line-height:6px;font-size:0;background:${C.indigo};background-image:linear-gradient(90deg,${C.indigo} 0%,${C.violet} 52%,${C.green} 100%);border-radius:22px 22px 0 0">&nbsp;</td></tr>
 <tr><td style="padding:34px 34px 32px;font-family:${FONT}">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
-${badge}
 <tr><td style="font-size:26px;line-height:32px;font-weight:800;letter-spacing:-.4px;color:${C.ink}">${esc(p.title)}</td></tr>
 <tr><td style="padding:12px 0 0;font-size:16px;line-height:24px;color:${C.ink2}">${p.intro}</td></tr>
-${highlight}${cta}${features}${fallback}${notes}
+${cta}${fallback}${notes}
 </table></td></tr></table></td></tr>
 
 <tr><td align="center" style="padding:24px 20px 0;font-family:${FONT};font-size:12px;line-height:18px;color:${C.muted}">
@@ -113,6 +88,7 @@ export async function sendBrevoEmail(opts: {
   try {
     const r = await fetch("https://api.brevo.com/v3/smtp/email", {
       method: "POST",
+      signal: AbortSignal.timeout(10_000),
       headers: { "api-key": opts.apiKey, "Content-Type": "application/json", "Accept": "application/json" },
       body: JSON.stringify({
         sender: { name: "CombiBet", email: opts.from },
@@ -132,7 +108,9 @@ export async function sendBrevoEmail(opts: {
 }
 
 /** Email di conferma della registrazione. */
-export function confirmEmail(username: string, link: string): { subject: string; html: string; text: string } {
+export function confirmEmail(username: string, link: string, bonus = 1000): { subject: string; html: string; text: string } {
+  const safeBonus = Number.isFinite(bonus) && bonus >= 0 ? Math.round(bonus) : 1000;
+  const bonusTxt = String(safeBonus).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
   const html = renderEmail({
     preheader: "Conferma il tuo indirizzo email per attivare il tuo account CombiBet.",
     title: `Ciao ${username}, conferma la tua email`,
@@ -147,7 +125,7 @@ export function confirmEmail(username: string, link: string): { subject: string;
     footerReason: "Ricevi questa email perché questo indirizzo è stato usato per registrarsi su CombiBet.",
   });
   const text = `Ciao ${username}, benvenuto su CombiBet!\n\n` +
-    `Conferma la tua email per attivare l'account e ricevere 1.000 € virtuali:\n${link}\n\n` +
+    `Conferma la tua email per attivare l'account e ricevere ${bonusTxt} € virtuali:\n${link}\n\n` +
     `Se il link e' scaduto registrati di nuovo con la stessa email. Se non sei stato tu, ignora questa email: ` +
     `senza conferma l'account viene cancellato dopo 2 giorni.\n\nCombiBet - gioco dimostrativo con denaro virtuale, vietato ai minori di 18 anni.`;
   return { subject: "Conferma la tua email su CombiBet", html, text };

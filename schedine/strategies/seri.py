@@ -31,7 +31,7 @@ class Marco(Bot):
         dossiers = ctx.get("dossiers") or {}
         pool = []
         for c in cands:
-            if not c.sharp or c.market not in ("1X2", "DNB", "DC", "OU1.5", "OU2.5", "OU3.5"):
+            if not c.sharp or c.market not in ("1X2", "DNB", "OU1.5", "OU2.5", "OU3.5"):
                 continue
             if c.event["id"] in used or not _eligible_event(c.event, ctx):
                 continue
@@ -59,7 +59,7 @@ class Marco(Bot):
             ev = p * price - 1
             min_ev = (0.03 if age > 12 else 0.022) + ev_pen + g_pen
             if ev >= min_ev and p >= 0.25:
-                cand, p, _, sm = _express(self.id, cand, p, ev, sm, ctx, mcache, odds_rng=(1.35, 3.60),
+                cand, p, ev, sm = _express(self.id, cand, p, ev, sm, ctx, mcache, odds_rng=(1.35, 3.60),
                                            p_rng=(0.25, 0.90), min_ev=min_ev - ev_pen - g_pen,
                                            exclude=SHARP_BOOKS + (DK,))
                 pool.append((ev, p, sm, cand))
@@ -177,10 +177,15 @@ class Giulia(Bot):
             lo_p = 0.60 if c.market in ("OU1.5", "OU2.5", "DC") else 0.56
             ev = p * c.odds - 1
             if lo_p <= p <= 0.85 and ev >= -0.01 + ev_pen + g_pen:
-                c, p, _, sm = _express(self.id, c, p, ev, sm, ctx, mcache, odds_rng=(1.25, 2.10),
+                c, p, ev, sm = _express(self.id, c, p, ev, sm, ctx, mcache, odds_rng=(1.25, 2.10),
                                         p_rng=(0.60, 0.86), min_ev=-0.06, align=-0.002, min_delta=0.0,
                                         max_ratio=1.25, p_weight=0.25)
-                form_bonus = 0.015 if dos and (("1" in c.sel and "home_hot" in (dos.get("flags") or [])) or ("2" in c.sel and "away_hot" in (dos.get("flags") or []))) else 0.0
+                side_mkt = c.market in ("1X2", "DNB", "DC", "HT1X2") or c.market.startswith("AH")
+                flags = (dos.get("flags") or []) if dos else []
+                form_bonus = 0.015 if side_mkt and (
+                    (c.sel in ("1", "1X") and "home_hot" in flags)
+                    or (c.sel in ("2", "X2") and "away_hot" in flags)
+                ) else 0.0
                 pool.append((ev + form_bonus, p, sm, c))
         pool.sort(key=lambda x: (x[0], x[1]), reverse=True)
         picks = _unique_by_event(pool, lambda x: x[3])
@@ -298,7 +303,7 @@ class Luca(Bot):
             p = 0.72 * market_p + 0.28 * mp + d
             ev = p * c.odds - 1
             if ev >= 0.025 + ev_pen + g_pen:
-                c, p, _, sm = _express(self.id, c, p, ev, sm, ctx, model_cache, odds_rng=(1.40, 3.40),
+                c, p, ev, sm = _express(self.id, c, p, ev, sm, ctx, model_cache, odds_rng=(1.40, 3.40),
                                         p_rng=(0.28, 0.85), min_ev=0.025)
                 pool.append((ev, gap, p, sm, c))
         pool.sort(key=lambda x: x[0], reverse=True)
@@ -443,7 +448,7 @@ class Andrea(Bot):
             p = base_p + d * (0.65 if move > 0.02 else 1.0)
             ev = p * c.odds - 1
             if ev >= 0.025 + ev_pen + g_pen:
-                c, p, _, sm = _express(self.id, c, p, ev, sm, ctx, mcache, odds_rng=(1.45, 4.00),
+                c, p, ev, sm = _express(self.id, c, p, ev, sm, ctx, mcache, odds_rng=(1.45, 4.00),
                                         p_rng=(0.24, 0.80), min_ev=0.025, max_ratio=1.6)
                 pool.append((ev, d, item, sm, c))
         pool.sort(key=lambda x: (x[0], x[1]), reverse=True)

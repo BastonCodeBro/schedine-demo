@@ -3,6 +3,7 @@ package com.bastoncodebro.combibet.admin;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.net.Uri;
@@ -31,7 +32,12 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /** CombiBet Admin: la dashboard di amministrazione (admin.html) in una WebView a tutto schermo. */
 public class MainActivity extends Activity {
@@ -41,9 +47,11 @@ public class MainActivity extends Activity {
     private static final String SUPABASE_HOST = "xhlhsiltxykujgsvewlj.supabase.co";
     private static final String AUTH_SCHEME = "combibetadmin";
     private static final String AUTH_HOST = "auth-callback";
+    private static final String JS_BRIDGE_NAME = "CombiBetAdminNative";
     private static final String[] AUTH_PARAMS = {"code", "error", "error_code", "error_description"};
 
     private WebView webView;
+    private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
     /** Pagina aperta nella WebView: il ponte risponde solo alle pagine del sito CombiBet. */
     private volatile String currentUrl = HOME_URL;
 
@@ -64,7 +72,7 @@ public class MainActivity extends Activity {
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setSupportMultipleWindows(true);
-        settings.setUserAgentString(settings.getUserAgentString() + " CombiBetAdmin/1.0");
+        settings.setUserAgentString(settings.getUserAgentString() + " CombiBetAdmin/" + BuildConfig.VERSION_NAME);
 
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
@@ -112,14 +120,14 @@ public class MainActivity extends Activity {
                 String extra = res != null ? res.getExtra() : null;
                 if (extra != null) {
                     Uri uri = Uri.parse(extra);
-                    if (isOurPage(uri)) webView.loadUrl(extra);
+                    if (isAllowedHomePath(uri) && webView != null) webView.loadUrl(extra);
                     else openOutside(uri);
                 }
                 return false;
             }
         });
 
-        webView.addJavascriptInterface(new AdminBridge(), "CombiBetAdminNative");
+        webView.addJavascriptInterface(new AdminBridge(), JS_BRIDGE_NAME);
         setContentView(webView);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -128,7 +136,7 @@ public class MainActivity extends Activity {
                     new OnBackInvokedCallback() {
                         @Override
                         public void onBackInvoked() {
-                            if (webView.canGoBack()) webView.goBack();
+                            if (webView != null && webView.canGoBack()) webView.goBack();
                             else finish();
                         }
                     });
@@ -145,40 +153,68 @@ public class MainActivity extends Activity {
     }
 
     /** Funzioni native chiamate dalla dashboard (window.CombiBetAdminNative). */
-    public class AdminBridge {
+    public final class AdminBridge {
         /** Salva un file di testo (l'esportazione CSV degli iscritti) nella cartella Download. */
         @JavascriptInterface
         public void saveFile(String fileName, String text) {
             if (!isTrustedPage() || text == null || text.length() > 20_000_000) return;
-            String safe = (fileName == null ? "combibet.csv" : fileName).replaceAll("[^A-Za-z0-9._-]", "_");
-            if (!safe.endsWith(".csv")) safe += ".csv";
-            final String name = safe;
-            runOnUiThread(() -> saveCsv(name, text));
+            final String name = sanitizeFileName(fileName, "combibet.csv", ".csv");
+            if (!ioExecutor.isShutdown()) {
+                ioExecutor.execute(() -> saveCsv(name, text));
+            }
         }
 
         @JavascriptInterface
         public String version() {
-            return "1.0.0";
+            if (!isTrustedPage()) return "";
+            return BuildConfig.VERSION_NAME;
         }
+    }
+
+    private static String sanitizeFileName(String raw, String fallback, String ext) {
+        String base = (raw == null || raw.isEmpty() ? fallback : raw)
+                .replaceAll("[^A-Za-z0-9._-]", "_")
+                .replaceAll("^\\.+", "");
+        if (base.isEmpty()) base = fallback;
+        if (!base.toLowerCase(Locale.ROOT).endsWith(ext)) {
+            int maxStem = Math.max(1, 80 - ext.length());
+            if (base.length() > maxStem) base = base.substring(0, maxStem);
+            base = base + ext;
+        } else if (base.length() > 80) {
+            int maxStem = Math.max(1, 80 - ext.length());
+            base = base.substring(0, maxStem) + ext;
+        }
+        return base;
     }
 
     private void saveCsv(String name, String text) {
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            Uri uri = null;
             try {
                 ContentValues v = new ContentValues();
                 v.put(MediaStore.Downloads.DISPLAY_NAME, name);
                 v.put(MediaStore.Downloads.MIME_TYPE, "text/csv");
                 v.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
-                Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
                 if (uri == null) throw new IOException("file non creato");
                 try (OutputStream os = getContentResolver().openOutputStream(uri)) {
                     if (os == null) throw new IOException("file non aperto");
                     os.write(bytes);
                 }
-                Toast.makeText(this, "Salvato in Download: " + name, Toast.LENGTH_LONG).show();
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed()) {
+                        Toast.makeText(MainActivity.this, "Salvato in Download: " + name, Toast.LENGTH_LONG).show();
+                    }
+                });
                 return;
             } catch (Exception ignored) {
+                if (uri != null) {
+                    try {
+                        getContentResolver().delete(uri, null, null);
+                    } catch (Exception ignored2) {
+                    }
+                }
                 // si ripiega sulla condivisione
             }
         }
@@ -188,20 +224,65 @@ public class MainActivity extends Activity {
             File[] old = dir.listFiles();
             if (old != null) for (File f : old) f.delete();
             File out = new File(dir, name);
+            String dirCanon = dir.getCanonicalPath();
+            String outCanon = out.getCanonicalPath();
+            if (!outCanon.startsWith(dirCanon + File.separator)) {
+                throw new IOException("percorso file non valido");
+            }
             try (FileOutputStream fos = new FileOutputStream(out)) {
                 fos.write(bytes);
             }
             Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", out);
-            Intent send = new Intent(Intent.ACTION_SEND);
-            send.setType("text/csv");
-            send.putExtra(Intent.EXTRA_STREAM, uri);
-            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            Intent chooser = Intent.createChooser(send, "Salva o condividi il file");
-            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            startActivity(chooser);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                try {
+                    Intent send = new Intent(Intent.ACTION_SEND);
+                    send.setType("text/csv");
+                    send.putExtra(Intent.EXTRA_STREAM, uri);
+                    send.setClipData(ClipData.newRawUri("Esportazione CombiBet", uri));
+                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    Intent chooser = Intent.createChooser(send, "Salva o condividi il file");
+                    chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(chooser);
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "Impossibile salvare il file", Toast.LENGTH_SHORT).show();
+                }
+            });
         } catch (Exception e) {
-            Toast.makeText(this, "Impossibile salvare il file", Toast.LENGTH_SHORT).show();
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    Toast.makeText(MainActivity.this, "Impossibile salvare il file", Toast.LENGTH_SHORT).show();
+                }
+            });
         }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (webView != null) webView.onResume();
+    }
+
+    @Override
+    protected void onPause() {
+        if (webView != null) webView.onPause();
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        ioExecutor.shutdownNow();
+        if (webView != null) {
+            webView.removeJavascriptInterface(JS_BRIDGE_NAME);
+            ViewGroup parent = (ViewGroup) webView.getParent();
+            if (parent != null) parent.removeView(webView);
+            webView.stopLoading();
+            webView.setWebChromeClient(null);
+            webView.setWebViewClient(new WebViewClient());
+            webView.destroy();
+            webView = null;
+        }
+        super.onDestroy();
     }
 
     @Override
@@ -216,11 +297,14 @@ public class MainActivity extends Activity {
     private static String authReturnUrl(Intent intent) {
         if (intent == null || intent.getData() == null) return null;
         Uri data = intent.getData();
-        if (!AUTH_SCHEME.equals(data.getScheme()) || !AUTH_HOST.equals(data.getHost())) return null;
+        if (!AUTH_SCHEME.equalsIgnoreCase(data.getScheme()) || !AUTH_HOST.equalsIgnoreCase(data.getHost())) return null;
+        intent.setData(null);
         Uri.Builder out = Uri.parse(HOME_URL).buildUpon();
         boolean any = false;
+        Uri fragment = data.getEncodedFragment() != null ? Uri.parse("x://f?" + data.getEncodedFragment()) : null;
         for (String key : AUTH_PARAMS) {
             String value = data.getQueryParameter(key);
+            if (value == null && fragment != null) value = fragment.getQueryParameter(key);
             if (value != null && value.length() <= 2048) {
                 out.appendQueryParameter(key, value);
                 any = true;
@@ -229,29 +313,54 @@ public class MainActivity extends Activity {
         return any ? out.build().toString() : HOME_URL;
     }
 
-    private static boolean isOurPage(Uri u) {
+    /** Verifica schema https, host esatto e percorso normalizzato sotto prefix senza sequenze di traversal. */
+    private static boolean hasAllowedPrefix(Uri u, String expectedHost, String prefix) {
         if (u == null) return false;
-        String path = u.getPath() != null ? u.getPath() : "";
-        return "https".equals(u.getScheme()) && HOME_HOST.equals(u.getHost()) && path.startsWith(HOME_PREFIX);
+        String scheme = u.getScheme();
+        String host = u.getHost();
+        if (scheme == null || !scheme.equalsIgnoreCase("https")) return false;
+        if (host == null || !host.equalsIgnoreCase(expectedHost)) return false;
+        String rawUri = u.toString();
+        int q = rawUri.indexOf('?');
+        int h = rawUri.indexOf('#');
+        int end = rawUri.length();
+        if (q >= 0 && q < end) end = q;
+        if (h >= 0 && h < end) end = h;
+        String beforeQuery = rawUri.substring(0, end).toLowerCase(Locale.ROOT);
+        if (beforeQuery.contains("\\") || beforeQuery.contains("%2e")
+                || beforeQuery.contains("%2f") || beforeQuery.contains("..")) {
+            return false;
+        }
+        String rawPath = u.getPath();
+        if (rawPath == null || rawPath.isEmpty()) return false;
+        String norm;
+        try {
+            norm = new URI(null, null, rawPath, null).normalize().getPath();
+        } catch (URISyntaxException e) {
+            return false;
+        }
+        if (norm == null) return false;
+        return norm.equals(prefix) || norm.startsWith(prefix + "/");
+    }
+
+    private static boolean isAllowedHomePath(Uri u) {
+        return hasAllowedPrefix(u, HOME_HOST, HOME_PREFIX);
     }
 
     private boolean isTrustedPage() {
-        return isOurPage(Uri.parse(currentUrl == null ? "" : currentUrl));
+        return isAllowedHomePath(Uri.parse(currentUrl == null ? "" : currentUrl));
     }
 
     private boolean handleUri(Uri uri) {
         if (uri == null) return true;
-        String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase() : "";
-        String host = uri.getHost() != null ? uri.getHost().toLowerCase() : "";
-        String path = uri.getPath() != null ? uri.getPath() : "";
-        if (isOurPage(uri)) return false;
+        if (isAllowedHomePath(uri)) return false;
         // Google non consente il login dentro le WebView: si apre nel browser (Custom Tab)
         // e si torna nell'app con combibetadmin://auth-callback.
-        if ("https".equals(scheme) && SUPABASE_HOST.equals(host) && path.startsWith("/auth/v1/authorize")) {
+        if (hasAllowedPrefix(uri, SUPABASE_HOST, "/auth/v1/authorize")) {
             openInCustomTab(uri);
             return true;
         }
-        if ("https".equals(scheme)) openOutside(uri);
+        if ("https".equalsIgnoreCase(uri.getScheme())) openOutside(uri);
         return true;
     }
 
@@ -264,7 +373,7 @@ public class MainActivity extends Activity {
     }
 
     private void openOutside(Uri uri) {
-        if (uri == null || !"https".equals(uri.getScheme())) return;
+        if (uri == null || !"https".equalsIgnoreCase(uri.getScheme())) return;
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, uri));
         } catch (ActivityNotFoundException e) {
@@ -275,7 +384,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
-        webView.saveState(outState);
+        if (webView != null) webView.saveState(outState);
     }
 
     @SuppressWarnings("deprecation")

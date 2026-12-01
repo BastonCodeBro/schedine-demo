@@ -1,9 +1,12 @@
 """Auto-apprendimento dai dati salvati: calibra puntate, filtri, Sofia, Davide (Decision 1) e stime sulle notizie."""
 import json
 import math
+import threading
 from collections import defaultdict
 
 from .markets import market_probabilities
+
+_cache_lock = threading.Lock()
 
 
 def odds_bucket(odds):
@@ -222,7 +225,6 @@ def summary_for_ai(db, bot_id="ia"):
 
 def intel_calibration(db):
     """Misura sui risultati reali quanto siano affidabili le stime d'impatto di Gemini sulle notizie."""
-    import json
     rows = db.q(
         """SELECT i.data, e.score_json, e.extra_json
            FROM intel i JOIN events e ON e.id=i.event_id
@@ -279,7 +281,7 @@ def _logloss_1x2(probs, res):
 # --- Davide (Gemini Decision 1): benchmark e calibrazione imparata dai risultati -------------------
 
 _DEC_BIN = {"OU1.5": "Over", "OU2.5": "Over", "OU3.5": "Over", "GGNG": "GG",
-            "HOU0.5": "Over", "AOU0.5": "Over", "HTOU0.5": "Over"}
+            "HOU0.5": "Over", "AOU0.5": "Over"}
 _DEC_MIN_FIT = 30      # partite refertate necessarie per stimare una correzione
 _DEC_SHRINK = 60       # piu' partite = piu' fiducia nella correzione stimata (n / (n + 60))
 _dec_cache = {}
@@ -287,12 +289,9 @@ _dec_cache = {}
 
 def _dec_outcomes(sc):
     h, a = int(sc["h"]), int(sc["a"])
-    out = {"1X2": "1" if h > a else ("X" if h == a else "2"),
-           "OU1.5": h + a >= 2, "OU2.5": h + a >= 3, "OU3.5": h + a >= 4, "GGNG": h > 0 and a > 0,
-           "HOU0.5": h > 0, "AOU0.5": a > 0}
-    if sc.get("hth") is not None and sc.get("hta") is not None:
-        out["HTOU0.5"] = int(sc["hth"]) + int(sc["hta"]) >= 1
-    return out
+    return {"1X2": "1" if h > a else ("X" if h == a else "2"),
+            "OU1.5": h + a >= 2, "OU2.5": h + a >= 3, "OU3.5": h + a >= 4, "GGNG": h > 0 and a > 0,
+            "HOU0.5": h > 0, "AOU0.5": a > 0}
 
 
 def _ll_bin(p, y):
@@ -343,10 +342,11 @@ def decision_calibration(db):
         return empty
     sig = db.one("SELECT COUNT(*) AS n, COUNT(score_json) AS s, MAX(at) AS m FROM decisions")
     ck = (id(db), sig["n"], sig["s"], sig["m"])
-    if ck in _dec_cache:
-        return _dec_cache[ck]
+    with _cache_lock:
+        if ck in _dec_cache:
+            return _dec_cache[ck]
     total_eval = sig["n"]
-    rows = db.q("SELECT data, score_json FROM decisions WHERE score_json IS NOT NULL")
+    rows = db.q("SELECT data, score_json FROM decisions WHERE score_json IS NOT NULL ORDER BY at")
 
     samples, view_samples = [], defaultdict(list)
     for r in rows:
@@ -363,11 +363,34 @@ def decision_calibration(db):
             if vd.get("probs"):
                 view_samples[v].append((vd["probs"], o))
 
+    # Fit completo SOLO per i parametri di calibrazione esportati
     params_ens = _fit_decision([(d.get("probs") or {}, o) for d, o in samples])
     params_views = {v: _fit_decision(s) for v, s in view_samples.items() if len(s) >= 40}
     params_views = {v: p for v, p in params_views.items() if p}
 
+    # Valutazione out-of-sample (5-fold CV) per brier_calibrated, logloss_calibrated, beats_market_pct e blend_w
     from .decision_agent import calibrate_probs
+    k_folds = 5
+    oos_ens = [None] * len(samples)
+    oos_views = [{} for _ in range(len(samples))]
+    for f in range(k_folds):
+        train_ens = [(d.get("probs") or {}, o) for i, (d, o) in enumerate(samples) if i % k_folds != f]
+        p_ens_f = _fit_decision(train_ens)
+        train_views = defaultdict(list)
+        for i, (d, o) in enumerate(samples):
+            if i % k_folds != f:
+                for v, vd in (d.get("views") or {}).items():
+                    if vd.get("probs"):
+                        train_views[v].append((vd["probs"], o))
+        p_views_f = {v: _fit_decision(s) for v, s in train_views.items() if len(s) >= 40}
+        p_views_f = {v: p for v, p in p_views_f.items() if p}
+        for i in range(f, len(samples), k_folds):
+            d_i = samples[i][0]
+            oos_ens[i] = calibrate_probs(d_i.get("probs") or {}, p_ens_f) or (d_i.get("probs") or {})
+            for v, vd in (d_i.get("views") or {}).items():
+                if vd.get("probs"):
+                    oos_views[i][v] = calibrate_probs(vd["probs"], p_views_f.get(v) or p_ens_f) or vd["probs"]
+
     n = 0
     b_dec = b_mkt = b_bl = b_cal = 0.0
     ll_dec = ll_mkt = ll_cal = 0.0
@@ -378,9 +401,9 @@ def decision_calibration(db):
     bin_specs = [("<25%", 0.0, 0.25), ("25–40%", 0.25, 0.40), ("40–55%", 0.40, 0.55),
                  ("55–70%", 0.55, 0.70), ("≥70%", 0.70, 1.01)]
     bins_acc = [{"label": lbl, "n": 0, "p_sum": 0.0, "hit_sum": 0} for lbl, _, _ in bin_specs]
-    view_acc = defaultdict(lambda: [0, 0.0, 0.0])  # n, brier grezzo, brier calibrato
+    view_acc = defaultdict(lambda: [0, 0.0, 0.0])  # n, brier grezzo, brier calibrato out-of-sample
 
-    for d, o in samples:
+    for i, (d, o) in enumerate(samples):
         res = o["1X2"]
         p_dec = (d.get("probs") or {}).get("1X2")
         p_mkt = (d.get("market_snap") or {}).get("1X2")
@@ -389,7 +412,7 @@ def decision_calibration(db):
         if not all(k in p_dec for k in ("1", "X", "2")) or not all(k in p_mkt for k in ("1", "X", "2")):
             continue
         n += 1
-        p_c = (calibrate_probs(d["probs"], params_ens) or {}).get("1X2") or p_dec
+        p_c = (oos_ens[i] or {}).get("1X2") or p_dec
         bd = _brier_1x2(p_dec, res)
         bm = _brier_1x2(p_mkt, res)
         bc = _brier_1x2(p_c, res)
@@ -409,7 +432,7 @@ def decision_calibration(db):
                 acc = view_acc[v]
                 acc[0] += 1
                 acc[1] += _brier_1x2(pv, res)
-                pvc = (calibrate_probs(vd["probs"], params_views.get(v) or params_ens) or {}).get("1X2") or pv
+                pvc = (oos_views[i].get(v) or {}).get("1X2") or pv
                 acc[2] += _brier_1x2(pvc, res)
 
         p_dix = (d.get("model_snap") or {}).get("1X2")
@@ -448,8 +471,9 @@ def decision_calibration(db):
         out = dict(empty, evaluated_total=total_eval, calibration=calibration,
                    note=(f"{total_eval} partite valutate finora: in attesa dei risultati finali per calcolare Brier Score e calibrazione."
                          if total_eval else "In attesa delle prime valutazioni pre-match con gemini-decision-1."))
-        _dec_cache.clear()
-        _dec_cache[ck] = out
+        with _cache_lock:
+            _dec_cache.clear()
+            _dec_cache[ck] = out
         return out
 
     avg_b_dec = b_dec / n
@@ -497,8 +521,9 @@ def decision_calibration(db):
         "calibration": calibration,
         "note": note,
     }
-    _dec_cache.clear()
-    _dec_cache[ck] = out
+    with _cache_lock:
+        _dec_cache.clear()
+        _dec_cache[ck] = out
     return out
 
 
@@ -551,8 +576,9 @@ def model_tournament(db):
         return empty
     sig = db.one("SELECT COUNT(score_json) AS s, MAX(at) AS m FROM decisions")
     ck = (id(db), sig["s"], sig["m"])
-    if ck in _tourney_cache:
-        return _tourney_cache[ck]
+    with _cache_lock:
+        if ck in _tourney_cache:
+            return _tourney_cache[ck]
     samples = []
     for r in db.q("SELECT data, score_json FROM decisions WHERE score_json IS NOT NULL ORDER BY at"):
         try:
@@ -564,8 +590,9 @@ def model_tournament(db):
             samples.append((d, _dec_outcomes(sc)))
     if len(samples) < TOURNEY_MIN:
         out = dict(empty, samples=len(samples))
-        _tourney_cache.clear()
-        _tourney_cache[ck] = out
+        with _cache_lock:
+            _tourney_cache.clear()
+            _tourney_cache[ck] = out
         return out
 
     # Decision Model calibrato fuori campione (5 gruppi a rotazione)
@@ -608,6 +635,7 @@ def model_tournament(db):
            "logloss_best": best["logloss"], "logloss_market": mkt_ll, "ranking": ranking[:6],
            "note": (f"Torneo su {len(samples)} partite refertate: vince '{best['name']}' "
                     f"(log loss {best['logloss']:.4f} contro {mkt_ll:.4f} del mercato).")}
-    _tourney_cache.clear()
-    _tourney_cache[ck] = out
+    with _cache_lock:
+        _tourney_cache.clear()
+        _tourney_cache[ck] = out
     return out

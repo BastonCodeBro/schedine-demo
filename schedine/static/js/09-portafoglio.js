@@ -1,35 +1,45 @@
 /* ---------- storico di un portafoglio ---------- */
+let drawerSeq = 0;
 async function openDrawer(id) {
+  const seq = ++drawerSeq;
   if (!drawerBot) overlayOpened();
   drawerBot = id; drawerTab = "posts"; drawerFilter = "";
   $("overlay").classList.add("on"); $("drawer").classList.add("on"); $("drawer").setAttribute("aria-hidden", "false");
-  $("drawer").scrollTop = 0; document.body.classList.add("lock");
+  $("drawer").scrollTop = 0; syncBodyLock();
   $("dhBar").innerHTML = `<button class="close" id="close" aria-label="Chiudi">${IC_X}</button>`;
   $("close").onclick = () => closeDrawer(); $("dhIntro").hidden = true; $("dhIntro").innerHTML = "";
   $("db").innerHTML = `<div class="empty">Carico lo storico…</div>`;
-  try { renderDrawer(await api("api/bot?id=" + encodeURIComponent(id))); }
-  catch (e) { $("db").innerHTML = `<div class="empty">Storico non disponibile, riprova tra poco.</div>`; }
+  try {
+    const d = await api("api/bot?id=" + encodeURIComponent(id));
+    if (seq !== drawerSeq || drawerBot !== id) return;
+    renderDrawer(d);
+  }
+  catch (e) { if (seq === drawerSeq && drawerBot === id) $("db").innerHTML = `<div class="empty">Storico non disponibile, riprova tra poco.</div>`; }
 }
 async function openUserDrawer(id) {
+  const seq = ++drawerSeq;
   if (!drawerBot) overlayOpened();
   drawerBot = id; drawerTab = "posts"; drawerFilter = "";
   $("overlay").classList.add("on"); $("drawer").classList.add("on"); $("drawer").setAttribute("aria-hidden", "false");
-  $("drawer").scrollTop = 0; document.body.classList.add("lock");
+  $("drawer").scrollTop = 0; syncBodyLock();
   $("dhBar").innerHTML = `<button class="close" id="close" aria-label="Chiudi">${IC_X}</button>`;
   $("close").onclick = () => closeDrawer(); $("dhIntro").hidden = true; $("dhIntro").innerHTML = "";
   $("db").innerHTML = `<div class="empty">Carico lo storico…</div>`;
   try {
     const [uRows, sRows, hRows] = await Promise.all([
-      fetch(`${SB_URL}/rest/v1/leaderboard_users?id=eq.${encodeURIComponent(id)}&select=*`, { headers: sbHeaders(), cache: "no-store" }).then(r => r.json()),
-      fetch(`${SB_URL}/rest/v1/user_slips?user_id=eq.${encodeURIComponent(id)}&select=*,user_legs(*)&order=id.desc&limit=200`, { headers: sbHeaders(), cache: "no-store" }).then(r => r.json()),
-      fetch(`${SB_URL}/rest/v1/user_history?user_id=eq.${encodeURIComponent(id)}&order=ts.asc&limit=600`, { headers: sbHeaders(), cache: "no-store" }).then(r => r.json()),
+      fetch(`${SB_URL}/rest/v1/leaderboard_users?id=eq.${encodeURIComponent(id)}&select=${LB_USER_COLS}`, { headers: sbHeaders(), cache: "no-store" }).then(r => r.json()),
+      fetch(`${SB_URL}/rest/v1/user_slips?user_id=eq.${encodeURIComponent(id)}&select=id,user_id,created_at,stake,total_odds,status,payout,settled_at,note,system_json,user_legs(*)&order=id.desc&limit=200`, { headers: sbHeaders(), cache: "no-store" }).then(r => r.json()),
+      fetch(`${SB_URL}/rest/v1/user_history?user_id=eq.${encodeURIComponent(id)}&select=ts,equity&order=ts.asc&limit=600`, { headers: sbHeaders(), cache: "no-store" }).then(r => r.json()),
     ]);
+    if (seq !== drawerSeq || drawerBot !== id) return;
     const u = uRows[0];
     if (!u) throw new Error("Giocatore non trovato");
-    const [uc, ush] = await Promise.all([
-      fetch(`${SB_URL}/rest/v1/social_comments?user_id=eq.${encodeURIComponent(id)}&select=*&order=id.desc&limit=60`, { headers: sbHeaders(), cache: "no-store" }).then(r => r.ok ? r.json() : []).catch(() => []),
-      fetch(`${SB_URL}/rest/v1/social_shares?user_id=eq.${encodeURIComponent(id)}&select=*&order=id.desc&limit=60`, { headers: sbHeaders(), cache: "no-store" }).then(r => r.ok ? r.json() : []).catch(() => []),
+    const [uc, ush, up] = await Promise.all([
+      fetch(`${SB_URL}/rest/v1/social_comments?user_id=eq.${encodeURIComponent(id)}&select=id,post_key,parent_ref,user_id,body,created_at,username,avatar,color&order=id.desc&limit=60`, { headers: sbHeaders(), cache: "no-store" }).then(r => r.ok ? r.json() : []).catch(() => []),
+      fetch(`${SB_URL}/rest/v1/social_shares?user_id=eq.${encodeURIComponent(id)}&select=id,post_key,user_id,body,created_at,username,avatar,color&order=id.desc&limit=60`, { headers: sbHeaders(), cache: "no-store" }).then(r => r.ok ? r.json() : []).catch(() => []),
+      fetch(`${SB_URL}/rest/v1/user_posts?user_id=eq.${encodeURIComponent(id)}&select=id,user_id,body,created_at,profiles(username,avatar,color)&order=id.desc&limit=40`, { headers: sbHeaders(), cache: "no-store" }).then(r => r.ok ? r.json() : []).catch(() => []),
     ]);
+    if (seq !== drawerSeq || drawerBot !== id) return;
     COLORS[u.id] = safeColor(u.color);
     USER_AV.set(u.id, u.avatar || "");
     const normSlips = (sRows || []).map(s => normUserSlip(s, u));
@@ -63,15 +73,17 @@ async function openUserDrawer(id) {
       daily, markets, streak: { n: Math.abs(streakN), kind: streakKind },
       avg_odds: closedN ? Math.round(100 * oddSum / closedN) / 100 : 0, learning: null, slips: normSlips,
       ucomments: Array.isArray(uc) ? uc : [], ushares: Array.isArray(ush) ? ush : [],
+      uposts: (Array.isArray(up) ? up : []).filter(p => p && p.profiles),
     });
-  } catch (e) { $("db").innerHTML = `<div class="empty">Storico non disponibile, riprova tra poco.</div>`; }
+  } catch (e) { if (seq === drawerSeq && drawerBot === id) $("db").innerHTML = `<div class="empty">Storico non disponibile, riprova tra poco.</div>`; }
 }
 function closeDrawer(fromPop = false) {
   if (!drawerBot) return;
+  drawerSeq++;
   if (fromPop !== true) overlayClosed();
   drawerBot = null;
   $("overlay").classList.remove("on"); $("drawer").classList.remove("on"); $("drawer").setAttribute("aria-hidden", "true");
-  if (!mmState && $("authModal").hidden && $("appModal").hidden) document.body.classList.remove("lock");
+  syncBodyLock();
 }
 function computeBadges(d, isBot) {
   const b = d.bot, out = [];
@@ -123,6 +135,14 @@ function profileTimeline(d, isBot, evm) {
     }
     for (const p of PODCAST?.daily_posts || []) {
       if (p && p.bot_id === id) out.push({ t: ts0(p.created_at) || ts0(PODCAST?.daily_date), html: () => audioPostHTML(p, evm) });
+    }
+  }
+  if (!isBot) {
+    const seenUp = new Set();
+    for (const p of [...(d.uposts || []), ...(UPOSTS || [])]) {
+      if (!p || p.user_id !== id || seenUp.has(p.id)) continue;
+      seenUp.add(p.id);
+      out.push({ t: ts0(p.created_at), html: () => upostHTML(p) });
     }
   }
   const seenSh = new Set();
@@ -336,24 +356,6 @@ function renderDrawer(d) {
         ? `Impara dai risultati: ${lr.stake_mult && lr.stake_mult < 1 ? "dopo qualche errore ora punta un po' meno" : lr.stake_mult && lr.stake_mult > 1 ? "le cose vanno bene e ora punta un po' di più" : "sta adattando le sue scelte a quello che funziona"}.`
         : "Sta ancora raccogliendo risultati: tra un po' inizierà ad adattare le sue scelte."}</div>
     </div>` : "";
-  const dc = null && d.decision_cal;
-  const decCard = dc ? `<div class="card learn" style="padding:16px">
-      <div class="learn-head"><h3 style="margin:0; font-size:15px">Quanto è calibrato Davide</h3>
-        <span class="rpill ${dc.samples > 0 && dc.brier_decision <= dc.brier_market ? "pos" : ""}">${dc.samples} refertate / ${dc.evaluated_total} valutate · blend ${Math.round((dc.blend_weight || 0.32) * 100)}%</span></div>
-      <div style="font-size:13px; color:var(--ink2)">${esc(dc.note)}</div>
-      ${dc.samples > 0 ? `<table class="tbl">
-        <tr><th>Metrica (più basso = migliore)</th><th class="r">Decision 1</th><th class="r">Mercato</th><th class="r">Dixon-Coles</th><th class="r">Blend</th></tr>
-        <tr><td>Brier Score 1X2</td><td class="r ${dc.brier_decision <= dc.brier_market ? "pos" : "neg"}"><b>${dc.brier_decision.toFixed(3)}</b></td><td class="r">${dc.brier_market.toFixed(3)}</td><td class="r">${dc.brier_dixon != null ? dc.brier_dixon.toFixed(3) : "—"}</td><td class="r ${dc.brier_blend <= dc.brier_market ? "pos" : ""}">${dc.brier_blend.toFixed(3)}</td></tr>
-        <tr><td>Log-Loss 1X2</td><td class="r">${dc.logloss_decision.toFixed(3)}</td><td class="r">${dc.logloss_market.toFixed(3)}</td><td class="r">—</td><td class="r">—</td></tr>
-        ${dc.ou25_brier_decision != null ? `<tr><td>Brier Over/Under 2.5</td><td class="r ${dc.ou25_brier_decision <= dc.ou25_brier_market ? "pos" : "neg"}">${dc.ou25_brier_decision.toFixed(3)}</td><td class="r">${dc.ou25_brier_market.toFixed(3)}</td><td class="r">—</td><td class="r">—</td></tr>` : ""}
-        ${dc.btts_brier_decision != null ? `<tr><td>Brier Goal/No Goal</td><td class="r ${dc.btts_brier_decision <= dc.btts_brier_market ? "pos" : "neg"}">${dc.btts_brier_decision.toFixed(3)}</td><td class="r">${dc.btts_brier_market.toFixed(3)}</td><td class="r">—</td><td class="r">—</td></tr>` : ""}
-      </table>
-      <div class="help" style="margin:2px 0 0">Batte il Brier del mercato nel <b>${dc.beats_market_pct}%</b> delle partite.</div>
-      ${(dc.bins || []).length ? `<table class="tbl">
-        <tr><th>Fascia prob. 1X2</th><th class="r">Prevista</th><th class="r">Osservata</th><th class="r">Campione</th></tr>
-        ${dc.bins.map(x => `<tr><td>${esc(x.label)}</td><td class="r">${x.pred_avg}%</td><td class="r"><b>${x.obs_rate}%</b></td><td class="r">${x.n}</td></tr>`).join("")}
-      </table>` : ""}` : ""}
-    </div>` : "";
   const tr = d.tournament;
   const tourCard = tr ? `<div class="card learn" style="padding:16px">
       <div class="learn-head"><h3 style="margin:0; font-size:15px">Il modello che usa adesso</h3>
@@ -380,7 +382,7 @@ function renderDrawer(d) {
   let body;
   if (drawerTab === "stats") {
     body = `<div class="dkpis">${kp.map(([k, v]) => `<div class="kpi"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("")}</div>
-    ${decCard}${tourCard}${learnCard}
+    ${tourCard}${learnCard}
     <div class="card" style="padding:16px 16px 10px"><h3 style="margin:0 0 6px; font-size:15px">Saldo nel tempo</h3>
       <div class="chart-box" id="dChartBox"><svg id="dChart" viewBox="0 0 1000 240" preserveAspectRatio="none" style="width:100%;height:200px;display:block"></svg><div class="chart-tip" id="dChartTip" hidden></div></div></div>
     <div class="card" style="padding:16px"><h3 style="margin:0 0 10px; font-size:15px">Giorno per giorno</h3><div class="bars">${bars}</div></div>
@@ -414,10 +416,14 @@ function renderDrawer(d) {
 $("overlay").onclick = () => closeDrawer();
 document.addEventListener("keydown", e => {
   if (e.key === "Escape") {
-    if ($("notifModal") && !$("notifModal").hidden) closeNotifModal();
+    if ($("onbModal") && !$("onbModal").hidden) closeOnboarding();
+    else if ($("settingsModal") && !$("settingsModal").hidden) closeSettings();
+    else if ($("appModal") && !$("appModal").hidden) closeAppModal();
+    else if ($("shareCardModal") && !$("shareCardModal").hidden) closeShareCardModal();
+    else if ($("pushLinkModal") && !$("pushLinkModal").hidden) closePushLinkModal();
+    else if ($("notifModal") && !$("notifModal").hidden) closeNotifModal();
     else if ($("peopleModal") && !$("peopleModal").hidden) closePeopleModal();
     else if ($("postModal") && !$("postModal").hidden) closePostModal();
-    else if (!$("appModal").hidden) closeAppModal();
     else if (!$("authModal").hidden) closeAuthModal();
     else if (mmState) closeMatchModal();
     else if (drawerBot) closeDrawer();

@@ -8,13 +8,14 @@ Fonti:
   formazioni ufficiali (quando disponibili)
 - Bluesky (API pubblica): post recenti rilevanti
 """
-import gzip
 import html
 import json
 import re
+import threading
 import time
 import urllib.parse
 import urllib.request
+import zlib
 from email.utils import parsedate_to_datetime
 
 UA = "Mozilla/5.0 (compatible; CombiBet/2.0; hobby project)"
@@ -66,14 +67,17 @@ _STOP_WORDS = {
 }
 
 _FEED_CACHE = {"t": 0.0, "items": []}
+_FEED_LOCK = threading.Lock()
+_MAX_READ = 10_000_000
+_MAX_DECOMPRESS = 20_000_000
 
 
 def _get(url, timeout=15):
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Encoding": "gzip"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        raw = r.read()
+        raw = r.read(_MAX_READ)
         if r.headers.get("Content-Encoding") == "gzip" or raw[:2] == b"\x1f\x8b":
-            raw = gzip.decompress(raw)
+            raw = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(raw, _MAX_DECOMPRESS)
         return raw.decode("utf-8", "replace")
 
 
@@ -131,20 +135,21 @@ def google_news(query, lang="en", gl=None, ceid=None, days=3, limit=8):
 
 
 def _load_sports_feeds():
-    now = time.time()
-    if _FEED_CACHE["items"] and now - _FEED_CACHE["t"] < 45 * 60:
-        return _FEED_CACHE["items"]
-    items = []
-    for src, url in SPORTS_RSS:
-        try:
-            xml = _get(url, timeout=8)
-            for title, line, link in _parse_rss_items(xml, limit=30, with_desc=True):
-                items.append((f"[{src}] {line}", f"{title} {line}".lower(), link))
-        except Exception:
-            continue
-    _FEED_CACHE["t"] = now
-    _FEED_CACHE["items"] = items
-    return items
+    with _FEED_LOCK:
+        now = time.time()
+        if _FEED_CACHE["items"] and now - _FEED_CACHE["t"] < 45 * 60:
+            return list(_FEED_CACHE["items"])
+        items = []
+        for src, url in SPORTS_RSS:
+            try:
+                xml = _get(url, timeout=8)
+                for title, line, link in _parse_rss_items(xml, limit=30, with_desc=True):
+                    items.append((f"[{src}] {line}", f"{title} {line}".lower(), link))
+            except Exception:
+                continue
+        _FEED_CACHE["t"] = now
+        _FEED_CACHE["items"] = items
+        return list(items)
 
 
 def _team_tokens(name):

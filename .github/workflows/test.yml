@@ -1,5 +1,5 @@
 # Controlli automatici a ogni push e pull request: lint del Python, test (refertazione, sistemi, filtro dei testi,
-# parita' tra refertazione Python e TypeScript), sintassi degli script del sito e delle funzioni Supabase.
+# parita' tra refertazione Python e TypeScript), sintassi degli script/CSS del sito e delle funzioni Supabase.
 name: Test
 
 on:
@@ -11,6 +11,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -35,12 +39,21 @@ jobs:
       - name: Test
         run: python -m unittest discover -s tests -v
 
-      - name: Sintassi degli script del sito
+      - name: Sintassi degli script e CSS del sito
+        env:
+          NPM_CONFIG_IGNORE_SCRIPTS: "true"
         run: |
-          for f in schedine/static/*.js schedine/static/js/*.js; do node --check "$f"; done
+          for f in schedine/static/*.js schedine/static/js/*.js; do
+            [ -f "$f" ] && node --check "$f"
+          done
           python -m schedine.webassets "$RUNNER_TEMP/app.js" && node --check "$RUNNER_TEMP/app.js"
+          for f in schedine/static/*.css; do
+            [ -f "$f" ] && npx --yes esbuild@0.24.0 "$f" --loader=css --log-level=error > /dev/null && echo "ok $f"
+          done
 
       - name: Sintassi delle funzioni Supabase
+        env:
+          NPM_CONFIG_IGNORE_SCRIPTS: "true"
         run: |
           for f in supabase/functions/_shared/*.ts supabase/functions/*/index.ts; do
             npx --yes esbuild@0.24.0 "$f" --format=esm --log-level=error > /dev/null && echo "ok $f"

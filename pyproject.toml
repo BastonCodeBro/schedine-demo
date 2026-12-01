@@ -1,0 +1,17 @@
+[project]
+name = "combibet"
+version = "1.0.0"
+description = "Dashboard e agenti automatici di simulazione schedine calcio (runtime 100% stdlib)"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+scripts = ["Pillow>=10.0"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["F", "E9", "B"]
+ignore = ["B905"]

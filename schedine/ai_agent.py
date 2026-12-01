@@ -44,9 +44,6 @@ FREE_BY_CAPABILITY = [
 ]
 ROLE_PRIORITY = {role: list(FREE_BY_CAPABILITY) for role in ("sofia", "intel", "posts", "podcast")}
 
-# Nessun modello e' piu' riservato a un solo compito.
-SLIP_MODELS = ()
-
 
 def _until_quota_reset(now=None):
     """Secondi fino alla ricarica delle quote giornaliere gratuite di Gemini (mezzanotte ora del Pacifico)."""
@@ -116,14 +113,13 @@ def _candidate_models(key, wanted, last_ok, hinted=(), role="sofia", db=None):
         n for n in names
         if not any(b in n for b in bad) and (n not in PAID_ONLY_MODELS or n == wanted)
     ]
-    tier = lambda n: 1 if "-pro" in n else 0
     core = sorted(
         [
             n for n in ok
             if re.fullmatch(r"gemini-\d+(?:\.\d+)?-[a-z]+(-preview.*|-\d+|-latest)?", n)
             and "lite" not in n
         ],
-        key=lambda n: (_version(n), tier(n), "preview" not in n),
+        key=lambda n: (_version(n), 1 if "-pro" in n else 0, "preview" not in n),
         reverse=True,
     )
     lite = sorted(
@@ -299,143 +295,35 @@ def _call_gemini_model(key, model, prompt, use_search=False, use_url_context=Fal
     return _parse_json_text(text)
 
 
-# Riserve gratuite quando Gemini e' saturo: ogni giro chiede a Groq e OpenRouter quali modelli gratuiti
-# offrono in quel momento e prova per primi i piu' forti (i modelli cambiano spesso, i nomi fissi invecchiano).
-FREE_PROVIDERS = (
-    ("groq", "GROQ_API_KEY", "https://api.groq.com/openai/v1"),
-)
-# OpenRouter e' riservato alla chat IA dell'app (quota gratuita giornaliera piccola): il giro non lo consuma.
-CHAT_ONLY_PROVIDERS = (
-    ("openrouter", "OPENROUTER_API_KEY", "https://openrouter.ai/api/v1"),
-)
-# famiglie note piu' capaci, in ordine (prima vince); i modelli nuovi non in elenco si ordinano per grandezza
-_FREE_PREFERRED = ("gpt-oss-120b", "kimi-k2", "deepseek-r1", "deepseek-v3", "deepseek-chat", "qwen3-235b", "nemotron-3-ultra",
-                   "llama-4-maverick", "glm-4", "qwen3-coder", "gemma-4-31b", "llama-3.3-70b", "llama-3.1-70b",
-                   "qwen3-32b", "llama-4-scout", "gemma-4-26b", "gpt-oss-20b", "mistral-small")
-_FREE_SKIP = ("whisper", "tts", "guard", "orpheus", "playai", "compound", "embed", "audio", "image", "vision-only",
-              "distil", "1.7b", "nano", "lightning", "tiny", "mini-")
-_FREE_KNOWN_SIZE = {"kimi-k2": 1000, "deepseek": 670, "glm-4": 355}
-_free_cache = {}
-
-
-def _free_size(mid):
-    for k, v in _FREE_KNOWN_SIZE.items():
-        if k in mid:
-            return v
-    m = re.search(r"(\d+(?:\.\d+)?)b\b", mid)
-    return float(m.group(1)) if m else 0.0
-
-
-def _rank_free_models(rows):
-    """Ordina i modelli gratuiti dal piu' capace: prima le famiglie note, poi i piu' grandi e recenti."""
-    out = []
-    for r in rows:
-        mid = str(r.get("id") or "")
-        low = mid.lower()
-        if not mid or any(s in low for s in _FREE_SKIP) or r.get("active") is False:
-            continue
-        outs = ((r.get("architecture") or {}).get("output_modalities")) or ["text"]
-        if "text" not in outs:
-            continue
-        pref = next((i for i, p in enumerate(_FREE_PREFERRED) if p in low), len(_FREE_PREFERRED))
-        size = _free_size(low)
-        if pref == len(_FREE_PREFERRED) and 0 < size < 20:
-            continue  # modelli piccoli sconosciuti: meglio niente che testi sgangherati
-        ctx = int(r.get("context_length") or r.get("context_window") or 0)
-        out.append((pref, -size, -ctx, -int(r.get("created") or 0), mid))
-    return [x[-1] for x in sorted(out)]
-
-
-def _free_models(pname, key, base):
-    """I migliori modelli gratuiti che il provider offre adesso (letti una volta per giro)."""
-    if pname in _free_cache:
-        return _free_cache[pname]
-    models = []
-    try:
-        req = urllib.request.Request(f"{base}/models", headers={"Authorization": f"Bearer {key}", "User-Agent": "CombiBet/2.0"})
-        with urllib.request.urlopen(req, timeout=20) as r:
-            rows = (json.loads(r.read().decode("utf-8")) or {}).get("data") or []
-        if pname == "openrouter":
-            rows = [x for x in rows if str(x.get("id", "")).endswith(":free")]
-        models = _rank_free_models(rows)[:3]
-    except Exception as e:
-        print(f"[fallback:{pname}] elenco modelli non disponibile: {type(e).__name__}: {e}")
-    if not models:  # elenco non raggiungibile: un nome noto come ultima spiaggia
-        models = ["openai/gpt-oss-120b"] if pname == "groq" else ["google/gemma-4-31b-it:free"]
-    print(f"[fallback:{pname}] migliori modelli gratuiti ora: {', '.join(models)}")
-    _free_cache[pname] = models
-    return models
-
-
-def _fallback_openai_compat(prompt, budget_s=240):
-    """Fallback gratuito via Groq e OpenRouter (:free) se Gemini e' tutto saturo: il miglior modello del momento."""
-    started = time.time()
-    for pname, env, base in FREE_PROVIDERS:
-        pkey = os.environ.get(env, "")
-        if not pkey:
-            continue
-        for model in _free_models(pname, pkey, base):
-            left = budget_s - (time.time() - started)
-            if left < 15:
-                return None, None
-            body = {"model": model, "messages": [{"role": "user", "content": prompt}], "temperature": 0.7,
-                    "response_format": {"type": "json_object"}}
-            for attempt in range(2):
-                try:
-                    resp = _post(f"{base}/chat/completions", {"Authorization": f"Bearer {pkey}"}, body,
-                                 timeout=max(15, min(75, left)))
-                    txt = resp["choices"][0]["message"]["content"]
-                    data = _parse_json_text(txt)
-                    if data is None:
-                        raise ValueError("risposta non in JSON")
-                    print(f"[fallback] testo scritto da {pname}:{model}")
-                    return data, f"{pname}:{model}"
-                except urllib.error.HTTPError as e:
-                    if e.code == 400 and attempt == 0 and "response_format" in body:
-                        body.pop("response_format")  # modello senza modalita' JSON: si chiede il JSON nel testo
-                        continue
-                    print(f"[fallback:{pname}] {model} scartato: HTTP {e.code}")
-                    break
-                except Exception as e:
-                    print(f"[fallback:{pname}] {model} scartato: {type(e).__name__}: {e}")
-                    break
-    return None, None
-
-
 def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, role="sofia", url_context=False,
                 only=None, allow_fallback=True):
-    """Chiede a Gemini una risposta JSON. Restituisce (dati, modello) oppure (None, errori)."""
+    """Chiede a Gemini (o ai modelli gratuiti NVIDIA/Groq in classifica) una risposta JSON.
+    Restituisce (dati, modello) oppure (None, errori)."""
+    from . import model_rank, usage
+    if usage.flag("ai_paused"):
+        return None, "IA in pausa dalla dashboard admin"
+
     key = os.environ.get("GEMINI_API_KEY") or (cfg or {}).get("gemini_api_key", "")
-    if not key:
-        fb_data, fb_model = _fallback_openai_compat(prompt) if allow_fallback else (None, None)
-        if fb_data is not None:
-            return fb_data, fb_model
-        return None, "chiave GEMINI_API_KEY mancante"
-
     errors = []
-    try:
-        models = _candidate_models(key, (cfg or {}).get("gemini_model", ""), db.get_meta("ai_model"), role=role, db=db)
-    except Exception as e:
-        fb_data, fb_model = _fallback_openai_compat(prompt) if allow_fallback else (None, None)
-        if fb_data is not None:
-            return fb_data, fb_model
-        return None, f"elenco modelli non disponibile: {type(e).__name__}: {e}"
+    models = []
+    if key:
+        try:
+            models = _candidate_models(key, (cfg or {}).get("gemini_model", ""), db.get_meta("ai_model"), role=role, db=db)
+        except Exception as e:
+            errors.append(f"elenco modelli non disponibile: {type(e).__name__}: {e}")
+    else:
+        errors.append("chiave GEMINI_API_KEY mancante")
 
-    if not db.get_meta("ai_blocked_v2"):
-        # le vecchie pause fisse di 18-24 ore scavalcavano la ricarica giornaliera: si riparte puliti
-        db.set_meta("ai_blocked", {})
-        db.set_meta("ai_blocked_v2", 1)
     # nessuna pausa oltre la prossima ricarica della quota: dopo, Hydrogen torna subito il primo
     reset_at = time.time() + _until_quota_reset()
     blocked = {m: min(t, reset_at) for m, t in (db.get_meta("ai_blocked") or {}).items() if t > time.time()}
     # pause scoperte anche dalla chat di Sofia (stesso progetto Google, stessa quota)
     try:
-        from . import usage
         for m, (until, _why) in usage.gemini_cooldowns().items():
             if until > time.time():
                 blocked[m] = max(blocked.get(m, 0), min(until, reset_at))
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[{label}] stato pause condiviso non letto: {type(e).__name__}")
     models = [m for m in models if m not in blocked]
 
     def pause(m, seconds, why):
@@ -443,10 +331,9 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
         until = time.time() + seconds
         blocked[m] = max(blocked.get(m, 0), until)
         try:
-            from . import usage
             usage.report_cooldown(m, until, why)
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"[{label}] pausa di {m} non condivisa: {type(e).__name__}")
     if only:
         models = [m for m in models if m in only]
 
@@ -455,7 +342,6 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
     # si saltano (Kimi K3.1 Pro, lentissimo, scrive solo le schedine di Sofia).
     # Le schedine (e le notizie che le preparano) vogliono il modello piu' intelligente; post e podcast il miglior
     # rapporto intelligenza/tempo (model_rank.STRATEGY).
-    from . import model_rank
     wanted = (cfg or {}).get("gemini_model", "")
     strategy = model_rank.STRATEGY.get(role, "max")
     lat = _latency(db)
@@ -465,8 +351,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
         entries.append({"kind": "gemini", "model": m, "tag": m, "score": s, "tps": tps, "idx": i,
                         "lat": lat.get(m) or model_rank.aa_latency(m) or _GEMINI_LAT_DEFAULT,
                         "prio": 1 if m == wanted else 0})
-    has_ext = False
-    if not only:
+    if not only and allow_fallback:
         max_lat = ROLE_MAX_LATENCY.get(role, 60)
         max_prompt = db.get_meta("llm_max_prompt") or {}
         try:
@@ -484,10 +369,10 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
             sc = e["score"] - (8 if url_context else 0)
             entries.append({**e, "kind": "ext", "tag": tag, "score": sc, "idx": 100 + j, "prio": -1 if slow else 0, "slow": slow,
                             "lat": lat.get(tag) or model_rank.aa_latency(e["model"]) or 45})
-            has_ext = True
     queue = model_rank.order(entries, strategy)
-    print(f"[{label}] ordine ({strategy}): " + " > ".join(
-        f"{q['tag'].split('/')[-1]} {q['score']:.0f}" + (f"/{q['eff']:.0f}" if "eff" in q else "") for q in queue[:6]))
+    if queue:
+        print(f"[{label}] ordine ({strategy}): " + " > ".join(
+            f"{q['tag'].split('/')[-1]} {q['score']:.0f}" + (f"/{q['eff']:.0f}" if "eff" in q else "") for q in queue[:6]))
 
     paid_search = bool((cfg or {}).get("gemini_paid_search") or os.environ.get("GEMINI_PAID_SEARCH", "").lower() == "true")
     raw_sb = db.get_meta("ai_search_blocked", {})
@@ -591,10 +476,6 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
         print(f"[{label}] scartato:", e[:200])
 
     if data is None:
-        fb_data, fb_model = _fallback_openai_compat(prompt) if (allow_fallback and not has_ext) else (None, None)
-        if fb_data is not None:
-            print(f"[{label}] fallback usato:", fb_model)
-            return fb_data, fb_model
         print(f"[{label}] modello usato: nessuno")
         return None, " | ".join(errors)[:900] or "nessun modello disponibile"
 
@@ -854,9 +735,10 @@ def ask_gemini(cands, bankroll, used, ctx):
     from . import systems
     from .dossier import dossier_guardrail
     from .markets import market_probabilities
+    from .posts import safe_public_text
 
     db = ctx["db"]
-    if not gemini_key(ctx):
+    if not (gemini_key(ctx) or os.environ.get("NVIDIA_API_KEY") or os.environ.get("GROQ_API_KEY")):
         db.set_meta("ai_status", "Chiave GEMINI_API_KEY mancante: Sofia è in pausa.")
         return []
     force = os.environ.get("AI_FORCE", "").lower() == "true"
@@ -920,7 +802,7 @@ def ask_gemini(cands, bankroll, used, ctx):
         sys_spec = None
         if tipo == "sistema" or (sys_code and sys_code != "multipla" and len(legs) >= 3):
             sys_spec = systems.adapt_system(sys_code or "3/4", [c.odds for c in legs], stake, bankers=bankers)
-        motiv = str(s.get("motivazione", "")).strip()
+        motiv = safe_public_text(str(s.get("motivazione", "")).strip())
         if sys_spec:
             prefix = systems.describe_system(sys_spec)
             note = f"{prefix}. {motiv}" if motiv else prefix
@@ -935,8 +817,9 @@ def ask_gemini(cands, bankroll, used, ctx):
             if c.event["id"] not in used_in_call:
                 comb_legs.append(c)
                 used_in_call.add(c.event["id"])
-                if m:
-                    notes.append(m[:180])
+                m_clean = safe_public_text(m)
+                if m_clean:
+                    notes.append(m_clean[:180])
         if len(comb_legs) >= 2:
             stake = max(1.0, round(bankroll * 0.018 * 2) / 2)
             sys_spec = systems.adapt_system("2/3", [c.odds for c in comb_legs], stake) if len(comb_legs) >= 3 else None

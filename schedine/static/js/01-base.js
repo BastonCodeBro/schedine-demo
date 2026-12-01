@@ -25,6 +25,54 @@ const ST_EMOJI = { won: "✅", lost: "❌", pending: "⏳", void: "↩️" };
 const WA_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.52 3.48A11.86 11.86 0 0 0 12.06 0C5.49 0 .16 5.33.16 11.9c0 2.1.55 4.15 1.59 5.95L0 24l6.33-1.66a11.86 11.86 0 0 0 5.73 1.46h.01c6.57 0 11.9-5.33 11.9-11.9 0-3.18-1.24-6.17-3.45-8.42ZM12.07 21.8h-.01a9.86 9.86 0 0 1-5.03-1.38l-.36-.21-3.76.98 1-3.66-.24-.38a9.88 9.88 0 0 1-1.51-5.25c0-5.46 4.44-9.9 9.91-9.9 2.64 0 5.13 1.03 7 2.9a9.82 9.82 0 0 1 2.9 7c0 5.46-4.44 9.9-9.9 9.9Zm5.43-7.42c-.3-.15-1.76-.87-2.03-.97-.27-.1-.47-.15-.67.15-.2.3-.77.97-.94 1.17-.17.2-.35.22-.65.07-.3-.15-1.26-.46-2.4-1.48-.89-.79-1.49-1.77-1.66-2.07-.17-.3-.02-.46.13-.61.13-.13.3-.35.45-.52.15-.17.2-.3.3-.5.1-.2.05-.37-.02-.52-.08-.15-.67-1.62-.92-2.22-.24-.58-.49-.5-.67-.51h-.57c-.2 0-.52.08-.79.37-.27.3-1.04 1.02-1.04 2.48 0 1.46 1.07 2.88 1.22 3.08.15.2 2.1 3.21 5.08 4.5.71.31 1.26.49 1.69.63.71.23 1.36.2 1.87.12.57-.09 1.76-.72 2.01-1.41.25-.7.25-1.29.17-1.41-.07-.12-.27-.2-.57-.35Z"/></svg>';
 const SLIP_SHARE_MAP = new Map();
 const $ = id => document.getElementById(id);
+const debounce = (fn, ms = 150) => { let t = 0; return function (...args) { clearTimeout(t); t = setTimeout(() => fn.apply(this, args), ms); }; };
+function lruSet(map, key, val, max = 200) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, val);
+  while (map.size > max) map.delete(map.keys().next().value);
+}
+const isSafeAudioUrl = u => {
+  const s = String(u || "").trim();
+  if (!s) return false;
+  if (/^https:\/\/[^\s"'<>]+$/i.test(s)) return true;
+  return /^(?:\.\/)?data\/audio\/[A-Za-z0-9_./-]+(?:\?[A-Za-z0-9_=&.-]+)?$/i.test(s) && !s.includes("..");
+};
+const LB_USER_COLS = "id,username,color,avatar,bio,bankroll,start_bankroll,equity,profit,roi,n,won,lost,pending,at_risk,best,reloads_count,last_reload_at,created_at";
+const LB_LIST_COLS = "id,username,color,avatar,bio,bankroll,start_bankroll,equity,profit,roi,n,won,lost,pending,at_risk,reloads_count";
+const ME_CREDITS_COLS = "id,bankroll,equity,pending,at_risk,profit,roi,n,won,lost,last_reload_at";
+const GUEST_POSTS = 5;
+const isGuest = () => !ME;
+function askSignup(what) {
+  if (typeof openAuthModal !== "function") return;
+  openAuthModal("signup");
+  const h = $("authHint");
+  if (h) {
+    h.textContent = `Registrati gratis per ${what}: ricevi subito 1.000 € virtuali. Hai già un account? Tocca "Accedi".`;
+    h.hidden = false;
+  }
+}
+window.askSignup = askSignup;
+const guestWallHTML = (title, text) => `<div class="card guest-wall">
+    <div class="gw-ic" aria-hidden="true">🔒</div>
+    <b>${esc(title)}</b>
+    <p>${esc(text)}</p>
+    <div class="gw-btns">
+      <button type="button" class="btn primary" data-guest-signup>Registrati gratis</button>
+      <button type="button" class="btn" data-guest-login>Accedi</button>
+    </div>
+  </div>`;
+function wireGuestWall(root, what) {
+  root.querySelectorAll("[data-guest-signup]").forEach(b => b.onclick = e => { e.stopPropagation(); askSignup(what); });
+  root.querySelectorAll("[data-guest-login]").forEach(b => b.onclick = e => { e.stopPropagation(); openAuthModal("login"); });
+}
+function syncBodyLock() {
+  const anyOpen = Boolean(
+    drawerBot || mmState || (typeof storyState !== "undefined" && storyState)
+    || ["authModal", "appModal", "shareCardModal", "pushLinkModal", "onbModal", "settingsModal", "notifModal", "peopleModal", "postModal"]
+      .some(id => { const el = $(id); return el && !el.hidden; })
+  );
+  document.body.classList.toggle("lock", anyOpen);
+}
 const parseTS = k => {
   if (!k) return NaN;
   return new Date(/(Z|[+-]\d{2}:?\d{2})$/.test(k) ? k : k + "Z").getTime();
@@ -70,7 +118,6 @@ const ago = k => {
   if (d < 7) return d === 1 ? "ieri" : `${d} giorni fa`;
   return when(k);
 };
-const growth = (equity, start) => start ? (equity / start - 1) * 100 : 0;
 const IC_DOC = '<svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8"/></svg>';
 const IC_X = '<svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
 const IC_COPY = '<svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
@@ -385,8 +432,6 @@ let drawerBot = null, drawerTab = "slips", drawerFilter = "", D = null;
 let PUSH_ON = false;
 let activeVoiceAudio = null, activeVoiceBtn = null;
 const SOFIA_CHAT = [];
-const SOFIA_TTS_CACHE = new Map();
-let sofiaChatAudio = null, sofiaChatBtn = null;
 
 const EVENT_LOGOS = new Map();
 const TEAM_LOGOS = new Map();
@@ -449,7 +494,7 @@ function fallbackCrestSVG(name, cls = "") {
   for (let i = 0; i < key.length; i++) { h ^= key.charCodeAt(i); h = Math.imul(h, 16777619); }
   const bg = CREST_COLORS[(h >>> 0) % CREST_COLORS.length];
   const mono = teamMonogram(name);
-  return `<svg class="crest crest-svg ${cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1.8L4 4.8v6.1c0 5.1 3.4 9.5 8 11.1 4.6-1.6 8-6 8-11.1V4.8l-8-3z" fill="${bg}" stroke="rgba(255,255,255,.45)" stroke-width="1.2"/><text x="12" y="14.2" text-anchor="middle" fill="#fff" font-size="${mono.length > 1 ? "8.2" : "10"}" font-weight="800" font-family="system-ui,sans-serif">${esc(mono)}</text></svg>`;
+  return `<svg class="crest crest-svg ${esc(cls)}" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1.8L4 4.8v6.1c0 5.1 3.4 9.5 8 11.1 4.6-1.6 8-6 8-11.1V4.8l-8-3z" fill="${bg}" stroke="rgba(255,255,255,.45)" stroke-width="1.2"/><text x="12" y="14.2" text-anchor="middle" fill="#fff" font-size="${mono.length > 1 ? "8.2" : "10"}" font-weight="800" font-family="system-ui,sans-serif">${esc(mono)}</text></svg>`;
 }
 
 /* Gli stemmi ESPN sono PNG da 500x500 (50-120 KB l'uno) mostrati a 15-36 px: sul telefono, con decine di
@@ -461,7 +506,7 @@ const smallCrestUrl = u => {
 const teamCrest = (url, cls = "", name = "") => {
   const u = String(url || "");
   return isLogoUrl(u)
-    ? `<img class="crest ${cls}" src="${esc(smallCrestUrl(u))}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-crest-orig="${esc(u)}" data-crest-name="${esc(name || "")}" data-crest-cls="${esc(cls || "")}">`
+    ? `<img class="crest ${esc(cls)}" src="${esc(smallCrestUrl(u))}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-crest-orig="${esc(u)}" data-crest-name="${esc(name || "")}" data-crest-cls="${esc(cls || "")}">`
     : fallbackCrestSVG(name, cls);
 };
 
@@ -536,6 +581,8 @@ function switchView(v, { scroll = true, fromPop = false } = {}) {
     if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   });
   if (v === "live") { fetchLiveScoreboard(true); }
+  if (v === "rank") { ensureRankExtras(); }
+  if (v === "intel" || v === "play") { ensureDossiers(); }
   const loading = v === "dash" ? loadFeed() : null;
   if (v === "chat") { renderSofiaChat(); }
   renderCartBar();
@@ -544,8 +591,7 @@ function switchView(v, { scroll = true, fromPop = false } = {}) {
     const y = VIEW_SCROLL[v] || 0;
     window.scrollTo(0, y);
     Promise.resolve(loading).then(() => requestAnimationFrame(() => window.scrollTo(0, y))).catch(() => {});
-  } else if (scroll && prev !== v) window.scrollTo({ top: 0, behavior: "smooth" });
-  else if (scroll) window.scrollTo({ top: 0, behavior: "smooth" });
+  } else if (scroll) window.scrollTo({ top: 0, behavior: "smooth" });
 }
 try { history.replaceState({ ...(history.state || {}), cbv: history.state?.cbv || "dash" }, ""); } catch (e) {}
 document.querySelectorAll("[data-view]").forEach(b => b.onclick = () => switchView(b.dataset.view));
@@ -816,7 +862,7 @@ const LEG_META = new Map();
 function legOpenAttrs(l) {
   const ev = String(l?.event_id || "");
   if (!ev) return "";
-  LEG_META.set(ev, { home: l.home, away: l.away, league: l.league, kickoff: l.kickoff, homeLogo: l.home_logo, awayLogo: l.away_logo });
+  lruSet(LEG_META, ev, { home: l.home, away: l.away, league: l.league, kickoff: l.kickoff, homeLogo: l.home_logo, awayLogo: l.away_logo }, 200);
   return ` data-leg-ev="${esc(ev)}" data-espn="${esc(l.espn_id || "")}" role="button" tabindex="0" aria-label="Apri ${esc(l.home)} – ${esc(l.away)}"`;
 }
 function systemBoxHTML(s) {

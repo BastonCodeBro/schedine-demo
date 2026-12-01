@@ -12,7 +12,7 @@ Raccoglie in un'unica struttura per ogni partita:
 import json
 import time
 from collections import defaultdict
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from .markets import consensus_probabilities, market_probabilities
 
@@ -256,11 +256,11 @@ def load_dossiers(db, event_ids=None):
 
 
 def build_dossiers(db, events, ratings=None, cfg=None, summaries=None, af_data=None, horizon_h=72,
-                   weather_map=None, similar_map=None):
+                   weather_map=None, similar_map=None, history_index=None):
     """Costruisce e aggiorna i Dossier Partita per le gare imminenti e salva in SQLite."""
-    idx = TeamHistoryIndex(db)
+    idx = history_index if history_index is not None else TeamHistoryIndex(db)
     existing = load_dossiers(db, [e["id"] for e in events])
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
     cutoff = (now + timedelta(hours=horizon_h)).strftime("%Y-%m-%dT%H:%M")
     summaries = summaries or {}
     af_data = af_data or {}

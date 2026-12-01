@@ -1,4 +1,4 @@
-"""Mondo calcistico simulato: 33 campionati di tutto il mondo, 5 bookmaker virtuali.
+"""Mondo calcistico simulato: 34 campionati di tutto il mondo, 5 bookmaker virtuali.
 
 Ogni squadra ha una forza nascosta (attacco/difesa) che cambia lentamente.
 I bookmaker la stimano con un errore e applicano un margine: chi confronta le
@@ -7,7 +7,7 @@ Le squadre e i bookmaker sono inventati.
 """
 import math
 import random
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from ..markets import market_probabilities
 
@@ -125,7 +125,7 @@ class SimProvider:
                 "schedule": self._schedule(rng, len(teams)),
             })
         return {"seed": seed, "tick": 0, "season": 1, "matchday": 0,
-                "date": datetime.utcnow().strftime("%Y-%m-%d"), "leagues": leagues}
+                "date": datetime.now(timezone.utc).strftime("%Y-%m-%d"), "leagues": leagues}
 
     def _schedule(self, rng, n):
         order = list(range(n))

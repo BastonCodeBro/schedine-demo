@@ -13,7 +13,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 BASE = "https://api.the-odds-api.com/v4"
 
@@ -127,7 +127,7 @@ def _convert(ev):
 
 def _active_sports(db, key, log=print):
     """Chiavi dei campionati attivi su The Odds API (endpoint /sports: gratis). Rilette una volta al giorno."""
-    today = datetime.utcnow().strftime("%Y-%m-%d")
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     meta = db.get_meta("oa_sports") or {}
     if meta.get("date") == today and meta.get("keys"):
         return set(meta["keys"])
@@ -182,7 +182,7 @@ def fetch_daily(db, key, espn_events, log=print):
     priorita': prima quelli con partite senza nessuna quota vera, poi quelli con piu' partite. Le quote gia'
     scaricate restano valide finche' la partita non comincia. Restituisce {id_evento_espn: odds}.
     """
-    now_dt = datetime.utcnow()
+    now_dt = datetime.now(timezone.utc)
     today = now_dt.strftime("%Y-%m-%d")
     now_iso = now_dt.strftime("%Y-%m-%dT%H:%M")
     cache = db.get_meta("oa_cache") or {}
@@ -193,7 +193,8 @@ def fetch_daily(db, key, espn_events, log=print):
     cache["ko"] = {k: v for k, v in ko_map.items() if k in cache["odds"]}
     hour, wd = now_dt.hour, now_dt.weekday()
     try:
-        rem = int(db.get_meta("api_remaining") or MONTHLY_CREDITS)
+        raw_rem = db.get_meta("api_remaining")
+        rem = MONTHLY_CREDITS if raw_rem is None else int(raw_rem)
     except (TypeError, ValueError):
         rem = MONTHLY_CREDITS
     slot = "pm" if (wd in (4, 5, 6) and hour >= 15) else "am"

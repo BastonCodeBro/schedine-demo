@@ -7,14 +7,14 @@ async function fetchEspnSummary(espnId) {
     const r = await fetch(`${ESPN_SUM}?event=${encodeURIComponent(espnId)}`, { cache: "no-store" });
     if (!r.ok) return null;
     const d = await r.json();
-    SUMMARY_CACHE.set(espnId, { t: Date.now(), data: d });
+    lruSet(SUMMARY_CACHE, espnId, { t: Date.now(), data: d }, 200);
     return d;
   } catch (e) { return null; }
 }
 function closeMatchModal(fromPop = false) {
   if (!mmState && $("matchModal").hidden) return;
   mmState = null; $("matchModal").hidden = true;
-  if (!drawerBot && $("authModal").hidden && $("appModal").hidden) document.body.classList.remove("lock");
+  syncBodyLock();
   if (fromPop !== true) overlayClosed();
 }
 $("mmClose").onclick = () => closeMatchModal();
@@ -25,13 +25,21 @@ async function openMatchModal(eventId, espnId, fallbackMeta = null, tab = null) 
   const lv0 = LIVE_BY_ID[eventId] || fallbackMeta || {};
   const startTab = tab || (DOSSIERS[eventId] && lv0.state !== "in" ? "dossier" : (lv0.state === "in" || lv0.state === "post") ? "live" : "dossier");
   if (!mmState) overlayOpened();
-  mmState = { eventId, espnId: cleanEspn, tab: startTab, meta: fallbackMeta, summary: null };
+  mmState = { eventId, espnId: cleanEspn, tab: startTab, meta: fallbackMeta, summary: null, summaryLoading: Boolean(cleanEspn), summaryError: false };
   $("mmBody").scrollTop = 0; document.querySelector(".match-modal").scrollTop = 0;
-  $("matchModal").hidden = false; document.body.classList.add("lock");
+  $("matchModal").hidden = false; syncBodyLock();
   renderMatchModal();
+  if (typeof ensureDossiers === "function") {
+    ensureDossiers().then(changed => { if (changed && mmState && mmState.eventId === eventId) renderMatchModal(); });
+  }
   if (cleanEspn) {
-    mmState.summary = await fetchEspnSummary(cleanEspn);
-    if (mmState && mmState.eventId === eventId) renderMatchModal();
+    const sum = await fetchEspnSummary(cleanEspn);
+    if (mmState && mmState.eventId === eventId) {
+      mmState.summary = sum;
+      mmState.summaryLoading = false;
+      mmState.summaryError = !sum;
+      renderMatchModal();
+    }
   }
 }
 
@@ -406,7 +414,12 @@ function renderMatchModal() {
     body.querySelectorAll("[data-mm-bot]").forEach(b => b.onclick = () => { const id = b.dataset.mmBot; if (drawerBot) { closeMatchModal(); openDrawer(id); } else swapOverlay(closeMatchModal, () => openDrawer(id)); });
   } else if (tab === "live") {
     // la Diretta si apre con la cronaca (le giocate di chi segui restano nella scheda Analisi)
-    if (!summary) { body.innerHTML = `<div class="card empty">Caricamento dati live da ESPN…</div>`; return; }
+    if (!summary) {
+      body.innerHTML = mmState.summaryLoading
+        ? `<div class="card empty">Caricamento dati live da ESPN…</div>`
+        : `<div class="card empty">Dati live non disponibili per questa partita al momento.</div>`;
+      return;
+    }
     const tlHtml = diretteTimeline(summary, hc, ac);
 
     const bTeams = summary.boxscore?.teams || [];
@@ -438,7 +451,12 @@ function renderMatchModal() {
     body.innerHTML = (tlHtml || statsHtml || lineupsHtml) ? `${tlHtml}${statsHtml}${lineupsHtml}` : `<div class="card empty">Cronaca, statistiche e formazioni saranno disponibili a ridosso del fischio d'inizio.</div>`;
   } else if (tab === "table") {
     const entries = summary?.standings?.groups?.[0]?.standings?.entries || [];
-    if (!entries.length) { body.innerHTML = `<div class="card empty">Classifica non disponibile per questa competizione.</div>`; return; }
+    if (!entries.length) {
+      body.innerHTML = mmState.summaryLoading
+        ? `<div class="card empty">Caricamento classifica…</div>`
+        : `<div class="card empty">Classifica non disponibile per questa competizione.</div>`;
+      return;
+    }
     const rows = entries.map(ent => {
       const st = Object.fromEntries((ent.stats || []).map(s => [s.name, s.displayValue]));
       const tname = String(ent.team || "");

@@ -1,7 +1,8 @@
 [Setup]
 AppId={{8D6B2A1E-9C41-4A10-B3D8-90E1C2F407A1}
 AppName=CombiBet
-AppVersion=1.1.0
+AppVersion=1.2.0
+AppMutex=Local\CombiBetDesktop-SingleInstance
 AppPublisher=BastonCodeBro
 AppPublisherURL=https://bastoncodebro.github.io/schedine-demo/
 DefaultDirName={localappdata}\CombiBet

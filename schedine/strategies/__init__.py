@@ -20,8 +20,6 @@ Il codice e' diviso per famiglie di portafogli:
   squadra_decision.py  cinque modi diversi di leggere il Decision Model
   ottimali.py          Bruno (solo singole) e Vera (schedina ottimale, torneo dei modelli)
 """
-import random
-
 from . import stravaganti
 from .base import Bot, Candidate, build_candidates
 from .decision import Davide
@@ -31,16 +29,12 @@ from .seri import Andrea, Giulia, Luca, Marco, Sofia
 from .squadra_decision import Gianna, Irene, Lorenza, Nicola, Ugo
 from .stravaganti import BastianContrario, ElLoco, IlConte, NonnaPina
 
-__all__ = ["ALL_BOTS", "Bot", "Candidate", "build_candidates", "make_rng"]
+__all__ = ["ALL_BOTS", "Bot", "Candidate", "build_candidates"]
 
-ALL_BOTS = [Marco(), Giulia(), Luca(), Sofia(), Andrea(), Davide(), ElLoco(), NonnaPina(), IlConte(), BastianContrario(),
-            Gennaro(), Chiara(), Ettore(), Tommaso(), Elena(), Rocco(), Aurora(), Franco(), Sandro(), Matteo(),
-            Ugo(), Lorenza(), Nicola(), Gianna(), Irene(), Bruno(), Vera()]
-
-
-def make_rng(seed):
-    return random.Random(seed)
-
+# BastianContrario e Matteo in fondo: nello stesso tick leggono le giocate degli altri 25 agenti
+ALL_BOTS = [Marco(), Giulia(), Luca(), Sofia(), Andrea(), Davide(), ElLoco(), NonnaPina(), IlConte(),
+            Gennaro(), Chiara(), Ettore(), Tommaso(), Elena(), Rocco(), Aurora(), Franco(), Sandro(),
+            Ugo(), Lorenza(), Nicola(), Gianna(), Irene(), Bruno(), Vera(), BastianContrario(), Matteo()]
 
 # Bastian Contrario legge i nomi di tutti i portafogli
 stravaganti.ALL_BOTS = ALL_BOTS

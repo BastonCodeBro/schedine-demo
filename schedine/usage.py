@@ -5,7 +5,6 @@ Si aggancia a urllib.request.urlopen, che usano tutti i moduli del progetto: nes
 cambiamento nei singoli client. Le impostazioni della dashboard (bot in pausa, IA in pausa...)
 si leggono dalla tabella pubblica app_settings.
 """
-import hashlib
 import json
 import os
 import re
@@ -14,6 +13,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 
 from .supabase_cfg import SB_KEY, SB_URL  # chiave pubblica, la stessa dell'app
 
@@ -123,7 +123,9 @@ def _record(url, data, status, ms, headers=None, nbytes=0):
 def _urlopen(url, data=None, timeout=None, *args, **kwargs):
     target = url.full_url if isinstance(url, urllib.request.Request) else str(url)
     body = data if data is not None else (url.data if isinstance(url, urllib.request.Request) else None)
-    if "generativelanguage.googleapis.com" in target and flag("ai_paused"):
+    host = (urllib.parse.urlsplit(target).hostname or "").lower()
+    svc = _service(host)
+    if (svc == "gemini" or svc in LLM_SERVICES) and flag("ai_paused"):
         _record(target, body, "pausa", 0)
         raise urllib.error.URLError("IA in pausa dalla dashboard admin")
     t0 = time.time()
@@ -149,9 +151,10 @@ def _urlopen(url, data=None, timeout=None, *args, **kwargs):
 def install():
     """Attiva il conteggio (una volta sola)."""
     global _installed
-    if not _installed:
-        urllib.request.urlopen = _urlopen
-        _installed = True
+    with _lock:
+        if not _installed:
+            urllib.request.urlopen = _urlopen
+            _installed = True
 
 
 def snapshot():
@@ -173,9 +176,9 @@ _settings_at = 0.0
 def settings():
     """Impostazioni pubbliche scelte dalla dashboard admin (dizionario chiave -> valore), rilette ogni 10 minuti."""
     global _settings_cache, _settings_at
-    if _settings_cache is not None and time.time() - _settings_at < 600:
-        return _settings_cache
-    _settings_at = time.time()
+    with _lock:
+        if _settings_cache is not None and time.time() - _settings_at < 600:
+            return _settings_cache
     out = {}
     try:
         req = urllib.request.Request(f"{SB_URL}/rest/v1/app_settings?select=key,value",
@@ -184,7 +187,9 @@ def settings():
             out = {row["key"]: row["value"] for row in json.loads(r.read().decode("utf-8"))}
     except Exception as e:
         print(f"[impostazioni] non lette ({type(e).__name__}): uso i valori normali")
-    _settings_cache = out
+    with _lock:
+        _settings_cache = out
+        _settings_at = time.time()
     return out
 
 
@@ -206,8 +211,9 @@ def gemini_cooldowns(refresh=False):
     """Modelli Gemini in pausa (quota finita, sovraccarico, lentezza) visti anche dalla chat di Sofia:
     {modello: (scadenza_epoch, motivo)}. Letti una volta per giro; {} se Supabase non risponde."""
     global _cool_cache
-    if _cool_cache is not None and not refresh:
-        return _cool_cache
+    with _lock:
+        if _cool_cache is not None and not refresh:
+            return dict(_cool_cache)
     out = {}
     try:
         req = urllib.request.Request(f"{SB_URL}/rest/v1/rpc/gemini_cooldowns", data=b"{}", method="POST",
@@ -217,24 +223,25 @@ def gemini_cooldowns(refresh=False):
                 out[m] = (float(v.get("until") or 0), str(v.get("reason") or ""))
     except Exception as e:
         print(f"[modelli] stato condiviso non letto ({type(e).__name__})")
-    _cool_cache = out
-    return out
+    with _lock:
+        _cool_cache = out
+        return dict(_cool_cache)
 
 
 def report_cooldown(model, until_ts, reason):
     """Segnala a tutti (cloud e chat) che un modello va saltato fino a until_ts (o che e' tornato: until_ts passato)."""
     secret = _cloud_secret()
-    if _cool_cache is not None:
-        if until_ts > time.time():
-            _cool_cache[model] = (until_ts, reason)
-        else:
-            _cool_cache.pop(model, None)
+    with _lock:
+        if _cool_cache is not None:
+            if until_ts > time.time():
+                _cool_cache[model] = (until_ts, reason)
+            else:
+                _cool_cache.pop(model, None)
     if not secret:
         return False
-    from datetime import datetime, timezone
     body = json.dumps({"p_model": model, "p_until": datetime.fromtimestamp(until_ts, timezone.utc).isoformat(),
                        "p_reason": reason, "p_source": "cloud",
-                       "p_hash": hashlib.sha256(secret.encode()).hexdigest()}).encode()
+                       "p_secret": secret}).encode()
     req = urllib.request.Request(f"{SB_URL}/rest/v1/rpc/report_gemini_cooldown", data=body, method="POST",
                                  headers={"apikey": SB_KEY, "Content-Type": "application/json"})
     try:
@@ -258,7 +265,7 @@ def share_llm_keys():
         key = (os.environ.get(env) or "").strip().strip('"').strip("'")
         if not key:
             continue
-        body = json.dumps({"p_hash": hashlib.sha256(secret.encode()).hexdigest(), "p_provider": prov, "p_key": key}).encode()
+        body = json.dumps({"p_secret": secret, "p_provider": prov, "p_key": key}).encode()
         req = urllib.request.Request(f"{SB_URL}/rest/v1/rpc/store_llm_key", data=body, method="POST",
                                      headers={"apikey": SB_KEY, "Content-Type": "application/json"})
         try:
@@ -279,7 +286,7 @@ def send_run(extra):
         return False
     payload = dict(snapshot())
     payload.update(extra or {})
-    body = json.dumps({"p_hash": hashlib.sha256(secret.encode()).hexdigest(), "p": payload}, default=str).encode()
+    body = json.dumps({"p_secret": secret, "p": payload}, default=str).encode()
     req = urllib.request.Request(f"{SB_URL}/rest/v1/rpc/ingest_api_run", data=body, method="POST",
                                  headers={"apikey": SB_KEY, "Content-Type": "application/json"})
     try:
