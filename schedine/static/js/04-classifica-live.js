@@ -84,35 +84,57 @@ function renderLeaderboard() {
     n: (a, b) => (b.n - a.n) || (main(b) - main(a)),
     fol: (a, b) => (b.fol - a.fol) || (main(b) - main(a)),
   };
-  const byFol = lbSort === "fol";
+  const sortKey = sorters[lbSort] ? lbSort : "equity";
   const folTxt = n => `${n} ${n === 1 ? "seguace" : "seguaci"}`;
+  const signedEur = v => (v > 0 ? "+" : "") + eur(v);
+  // il "valore soldi" di riferimento: saldo (Sempre) o profitto del periodo (7/30 giorni)
+  const moneyLbl = isPeriod ? "Profitto" : "Saldo";
+  const moneyTxt = r => isPeriod ? signedEur(r.profit) : eur(r.equity);
+  const moneyCls = r => isPeriod ? sgn(r.profit) : "";
+  const wrPct = r => { const d = r.won + r.lost; return d ? Math.round(100 * r.won / d) : 0; };
+  const nWord = n => isPeriod ? (n === 1 ? "refertata" : "refertate") : (n === 1 ? "schedina" : "schedine");
   const rows = base.filter(r => {
     if (lbFilter && r.kind !== lbFilter) return false;
     if (q && !`${r.name} ${r.nick || ""} ${r.bio || ""}`.toLowerCase().includes(q)) return false;
     return true;
-  }).sort(sorters[lbSort] || sorters.equity);
+  }).sort(sorters[sortKey]);
   const isMe = r => !!(ME && r.kind === "user" && r.id === ME.id);
   const valHTML = r => isPeriod
     ? `<b class="${sgn(r.profit)}">${r.profit > 0 ? "+" : ""}${eur(r.profit)}</b><small>${r.n} ${r.n === 1 ? "refertata" : "refertate"}</small>`
     : `<b>${eur(r.equity)}</b>${r.atRisk > 0.004 ? `<small class="lb-risk" title="Puntate delle schedine in corso, già tolte dal saldo">${eurN(r.atRisk)} in gioco</small>` : `<small class="${sgn(r.profit)}">${r.profit > 0 ? "+" : ""}${eur(r.profit)}</small>`}`;
-  // ordinando per "Più seguiti" il numero in evidenza e' quello dei seguaci (il saldo passa in piccolo)
-  const folHTML = r => `<b class="lb-fol">👥 ${r.fol}</b><small>${r.fol === 1 ? "seguace" : "seguaci"}</small>`;
-  const rowValHTML = r => byFol ? folHTML(r) : valHTML(r);
+  // Ogni ordinamento mette in evidenza il SUO valore (podio, righe, "La tua posizione"); il saldo passa in piccolo.
+  const METRIC = {
+    equity: { lbl: moneyLbl, html: valHTML, pod: r => moneyTxt(r), podCls: moneyCls,
+              gap: (a, me) => { const g = (isPeriod ? a.profit - me.profit : a.equity - me.equity); return g < 0.005 ? "" : `<b>${eur(g)}</b>`; } },
+    roi: { lbl: "Rendimento", html: r => `<b class="${sgn(r.roi)}">${pct(r.roi)}</b><small>rendimento</small>`,
+           pod: r => pct(r.roi), podLbl: () => "rendimento", podCls: r => sgn(r.roi),
+           gap: (a, me) => { const g = a.roi - me.roi; return g < 0.05 ? "" : `<b>${(Math.round(g * 10) / 10).toLocaleString("it-IT")} punti</b> di rendimento`; } },
+    wr: { lbl: "% vinte", html: r => `<b>${wrPct(r)}%</b><small>${r.won}/${r.won + r.lost} vinte</small>`,
+          pod: r => `${wrPct(r)}%`, podLbl: r => `${r.won}/${r.won + r.lost} vinte`, podCls: () => "",
+          gap: (a, me) => { const g = wrPct(a) - wrPct(me); return g <= 0 ? "" : `<b>${g} punti</b> di % vinte`; } },
+    n: { lbl: isPeriod ? "Refertate" : "Schedine", html: r => `<b>${r.n}</b><small>${nWord(r.n)}</small>`,
+         pod: r => String(r.n), podLbl: r => nWord(r.n), podCls: () => "",
+         gap: (a, me) => { const g = a.n - me.n; return g <= 0 ? "" : `<b>${g} ${nWord(g)}</b>`; } },
+    fol: { lbl: "Seguaci", html: r => `<b class="lb-fol">👥 ${r.fol}</b><small>${r.fol === 1 ? "seguace" : "seguaci"}</small>`,
+           pod: r => "👥 " + r.fol, podLbl: r => (r.fol === 1 ? "seguace" : "seguaci"), podCls: () => "",
+           gap: (a, me) => { const g = a.fol - me.fol; return g <= 0 ? "" : `<b>${folTxt(g)}</b>`; } },
+  };
+  const M = METRIC[sortKey];
   const typeBadge = r => `<span class="badge-type ${r.kind}">${r.kind === "bot" ? "Agente IA" : "Persona"}</span>${isMe(r) ? `<span class="badge-type me">Tu</span>` : ""}`;
 
-  // la tua posizione (sempre sulla classifica completa, a prescindere dai filtri)
+  // la tua posizione (sulla classifica completa, a prescindere dai filtri, con l'ordinamento scelto)
   const meEl = $("lbMe");
   if (meEl) {
-    const all = base.slice().sort(sorters.equity);
+    const all = base.slice().sort(sorters[sortKey]);
     const mi = ME ? all.findIndex(isMe) : -1;
     if (mi >= 0) {
       const me = all[mi], ahead = all[mi - 1];
-      const gap = ahead ? Math.max(0, main(ahead) - main(me)) : 0;
+      const gapTxt = ahead ? M.gap(ahead, me) : "";
       meEl.innerHTML = `<div class="lb-me-card">
         ${avatarHTML(me.id, me.name, me.c, { cls: "mini", av: me.avatar, style: "width:46px;height:46px;font-size:18px" })}
         <div class="lb-me-txt"><div class="lb-me-k">La tua posizione</div>
-          <div class="lb-me-v"><b class="lb-me-pos">${mi + 1}°</b> su ${all.length}${ahead ? ` · ti ${gap < 0.005 ? "manca pochissimo" : `mancano <b>${eur(gap)}</b>`} per superare <b>${esc(ahead.name)}</b>` : " · sei in testa! 🏆"}</div></div>
-        <div class="lb-me-val">${valHTML(me)}</div>
+          <div class="lb-me-v"><b class="lb-me-pos">${mi + 1}°</b> su ${all.length}${ahead ? ` · ti ${gapTxt ? `mancano ${gapTxt}` : "manca pochissimo"} per superare <b>${esc(ahead.name)}</b>` : " · sei in testa! 🏆"}</div></div>
+        <div class="lb-me-val">${M.html(me)}</div>
         <button type="button" class="btn sm" data-lb-open="user" data-id="${esc(me.id)}">Il tuo profilo</button></div>`;
     } else if (!ME) {
       meEl.innerHTML = `<div class="lb-me-card cta"><div class="lb-me-txt"><div class="lb-me-k">Entra in classifica</div>
@@ -131,16 +153,20 @@ function renderLeaderboard() {
       const medal = ["🥇", "🥈", "🥉"];
       const card = (r, i) => {
         const fl = LB_FLASH.get(lbKey(r));
-        const g = isPeriod || lbSort === "roi" ? r.roi : profitPct(r);
         const tags = lbTags(r);
+        // sotto il valore in evidenza: solo ordinando per saldo il guadagno dall'inizio; con gli altri ordinamenti
+        // si vede soltanto il valore dell'ordinamento scelto (niente saldo)
+        const g = isPeriod ? r.roi : profitPct(r);
+        const sub = sortKey === "equity" ? `<span class="pod-g ${sgn(g)}">${pct(g)} ${isPeriod ? "rendimento" : "dall'inizio"}</span>`
+          : `<span class="pod-g">${M.podLbl(r)}</span>`;
         return `<button type="button" class="pod pod-${i + 1} ${isMe(r) ? "me" : ""} ${fl ? "flash-" + fl.dir : ""}" data-lb-open="${r.kind}" data-id="${esc(r.id)}" style="--c:${r.c}">
           <span class="pod-medal" aria-hidden="true">${medal[i]}</span>
           ${avatarHTML(r.id, r.name, r.c, { cls: "pod-av", av: r.avatar })}
           <span class="pod-name">${esc(r.name)}</span>
           <span class="pod-badges">${typeBadge(r)}</span>
-          <span class="pod-val">${byFol ? "👥 " + folTxt(r.fol) : isPeriod ? (r.profit > 0 ? "+" : "") + eur(r.profit) : eur(r.equity)}</span>
-          <span class="pod-g ${byFol ? "" : sgn(g)}">${byFol ? (isPeriod ? (r.profit > 0 ? "+" : "") + eur(r.profit) : eur(r.equity)) : `${pct(g)} ${isPeriod || lbSort === "roi" ? "rendimento" : "dall'inizio"}`}</span>
-          ${!isPeriod && r.atRisk > 0.004 ? `<span class="lb-risk" title="Puntate delle schedine in corso, già tolte dal saldo">${eurN(r.atRisk)} in gioco</span>` : ""}
+          <span class="pod-val ${M.podCls(r)}">${M.pod(r)}</span>
+          ${sub}
+          ${!isPeriod && sortKey === "equity" && r.atRisk > 0.004 ? `<span class="lb-risk" title="Puntate delle schedine in corso, già tolte dal saldo">${eurN(r.atRisk)} in gioco</span>` : ""}
           ${tags ? `<span class="pod-tags">${tags}</span>` : ""}
         </button>`;
       };
@@ -149,25 +175,36 @@ function renderLeaderboard() {
     }
   }
 
+  // Colonne (computer): quella dell'ordinamento scelto e' evidenziata; il valore a destra e' sempre quello dell'ordinamento.
+  const COLS = [
+    { k: "roi", h: "Rendimento", cell: r => `<span class="lbr-stat hide-m r ${sgn(r.roi)}">${pct(r.roi)}</span>` },
+    { k: "wr", h: "Vinte", cell: r => `<span class="lbr-stat hide-m r"><span>${r.won}/${r.won + r.lost}</span><span class="lbr-wr" title="${wrPct(r)}% vinte"><i style="width:${wrPct(r)}%"></i></span></span>` },
+    { k: "pending", h: "In corso", cell: r => `<span class="lbr-stat hide-m r"><span>${r.pending || 0}</span>${r.atRisk > 0.004 ? `<small class="lb-risk">${eurN(r.atRisk)}</small>` : ""}</span>` },
+    { k: "fol", h: "Seguaci", cell: r => `<span class="lbr-stat hide-m r" title="${folTxt(r.fol)}">👥 ${r.fol}</span>` },
+  ];
+  // Sottotitolo (telefono): gli altri dati; quello dell'ordinamento scelto e' gia' in evidenza a destra
+  const SUB = [
+    { k: "roi", t: r => `<span class="${sgn(r.roi)}">${pct(r.roi)}</span>` },
+    { k: "wr", t: r => `${r.won}/${r.won + r.lost} vinte` },
+    { k: "fol", t: r => `👥 ${r.fol}` },
+  ];
   const list = showPodium ? rows.slice(3) : rows, off = showPodium ? 3 : 0;
   const head = `<div class="lbr lbr-head" aria-hidden="true"><span>#</span><span></span><span>Giocatore</span>
-    <span class="hide-m r">Rendimento</span><span class="hide-m r">Vinte</span><span class="hide-m r">In corso</span><span class="hide-m r">${byFol ? (isPeriod ? "Profitto" : "Saldo") : "Seguaci"}</span><span class="r">${byFol ? "Seguaci" : isPeriod ? "Profitto" : "Saldo"}</span></div>`;
+    ${COLS.map(c => `<span class="hide-m r ${c.k === sortKey ? "lb-col-on" : ""}">${c.h}</span>`).join("")}<span class="r">${M.lbl}</span></div>`;
   $("leaderboard").innerHTML = !rows.length
     ? `<div class="empty">${isPeriod ? "Nessuna schedina refertata in questo periodo." : q ? "Nessun giocatore trovato." : "Nessun giocatore registrato ancora."}</div>`
     : list.length ? head + list.map((r, i) => {
-      const fl = LB_FLASH.get(lbKey(r)), done = r.won + r.lost, wr = done ? Math.round(100 * r.won / done) : 0;
+      const fl = LB_FLASH.get(lbKey(r));
       const tags = lbTags(r);
+      const subTxt = SUB.filter(s => s.k !== sortKey).map(s => s.t(r)).join(" · ");
       return `<button type="button" class="lbr ${isMe(r) ? "me" : ""} ${fl ? "flash-" + fl.dir : ""}" data-lb-open="${r.kind}" data-id="${esc(r.id)}" style="--c:${r.c}">
         <span class="lbr-rank"><b>${i + 1 + off}</b>${lbMoveHTML(r)}</span>
         ${avatarHTML(r.id, r.name, r.c, { cls: "mini", av: r.avatar })}
         <span class="lbr-who"><span class="lbr-name"><span class="nm">${esc(r.name)}</span>${typeBadge(r)}</span>
-          <span class="lbr-sub">${esc(r.nick)}<span class="show-m"> · <span class="${sgn(r.roi)}">${pct(r.roi)}</span> · ${r.won}/${done} vinte · ${byFol ? (isPeriod ? (r.profit > 0 ? "+" : "") + eur(r.profit) : eur(r.equity)) : "👥 " + r.fol}</span></span>
+          <span class="lbr-sub">${esc(r.nick)}<span class="show-m"> · ${subTxt}</span></span>
           ${tags ? `<span class="lbr-tags">${tags}</span>` : ""}</span>
-        <span class="lbr-stat hide-m r ${sgn(r.roi)}">${pct(r.roi)}</span>
-        <span class="lbr-stat hide-m r"><span>${r.won}/${done}</span><span class="lbr-wr" title="${wr}% vinte"><i style="width:${wr}%"></i></span></span>
-        <span class="lbr-stat hide-m r"><span>${r.pending || 0}</span>${r.atRisk > 0.004 ? `<small class="lb-risk">${eurN(r.atRisk)}</small>` : ""}</span>
-        ${byFol ? `<span class="lbr-stat hide-m r">${isPeriod ? (r.profit > 0 ? "+" : "") + eur(r.profit) : eur(r.equity)}</span>` : `<span class="lbr-stat hide-m r" title="${folTxt(r.fol)}">👥 ${r.fol}</span>`}
-        <span class="lbr-val r">${rowValHTML(r)}${fl && !isPeriod && !byFol ? `<span class="lbr-diff ${fl.dir}">${fl.diff > 0 ? "+" : "−"}${eurN(fl.diff)}</span>` : ""}</span>
+        ${COLS.map(c => c.k === sortKey ? c.cell(r).replace('class="lbr-stat ', 'class="lbr-stat lb-col-on ') : c.cell(r)).join("")}
+        <span class="lbr-val r">${M.html(r)}${fl && !isPeriod && sortKey === "equity" ? `<span class="lbr-diff ${fl.dir}">${fl.diff > 0 ? "+" : "−"}${eurN(fl.diff)}</span>` : ""}</span>
       </button>`;
     }).join("") : "";
   $("leaderboard").hidden = !!rows.length && !list.length;
