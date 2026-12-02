@@ -813,7 +813,12 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True):
         except Exception as e:
             print(f"[social] memoria fattuale non aggiornata: {type(e).__name__}: {e}")
     rng = rng or random.Random()
-    bots = [r["id"] for r in db.q("SELECT id FROM bots") if r["id"] in PERSONAS]
+    try:
+        from . import usage
+        hidden = usage.bots_hidden()
+    except Exception:
+        hidden = set()
+    bots = [r["id"] for r in db.q("SELECT id FROM bots") if r["id"] in PERSONAS and r["id"] not in hidden]
     if not bots:
         return 0
     try:

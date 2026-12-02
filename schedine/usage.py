@@ -193,9 +193,16 @@ def settings():
     return out
 
 
-def bots_paused():
-    v = settings().get("bots_paused") or []
+def bots_hidden():
+    """Agenti nascosti dalla dashboard: spariscono dal sito e non giocano ne' scrivono piu'."""
+    v = settings().get("bots_hidden") or []
     return {str(x) for x in v} if isinstance(v, list) else set()
+
+
+def bots_paused():
+    """Agenti in pausa (non giocano): quelli messi in pausa e quelli nascosti."""
+    v = settings().get("bots_paused") or []
+    return ({str(x) for x in v} if isinstance(v, list) else set()) | bots_hidden()
 
 
 def flag(key, default=False):

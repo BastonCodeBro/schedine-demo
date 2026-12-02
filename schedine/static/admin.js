@@ -744,9 +744,11 @@ function renderUsers() {
         <option value="email">Accesso con email</option>
         <option value="banned">Sospesi</option>
         <option value="broke">Saldo sotto 50 €</option>
+        <option value="hidden">Nascosti</option>
       </select>
       <button class="btn" id="uCsv" type="button">⬇ Esporta CSV</button>
       <button class="btn" id="uNotifyAll" type="button">📣 Notifica a tutti</button>
+      <button class="btn" id="uReset" type="button" data-tip="Riporta il saldo di chi ha pochi crediti alla cifra che scegli. Prima ti mostra chi verrà ricaricato.">💶 Ripristina crediti</button>
     </div>
     <div class="tw"><table id="uT"><thead><tr>${cols.map(c => `<th data-sort="${c.k}"${c.n ? ' class="n"' : ""}>${c.t}</th>`).join("")}</tr></thead><tbody></tbody></table></div>`;
   $("uF").value = userFilter.f;
@@ -760,6 +762,7 @@ function renderUsers() {
       if (f === "email" && u.provider !== "email") return false;
       if (f === "banned" && !u.banned_at) return false;
       if (f === "broke" && !(u.equity < 50)) return false;
+      if (f === "hidden" && !u.hidden_at) return false;
       if (!q) return true;
       return [u.username, u.email, u.bio, u.note, deviceLine(u.last_device), u.last_device?.city, u.last_device?.country, sourceLine(u.signup)]
         .some(x => String(x || "").toLowerCase().includes(q));
@@ -768,7 +771,7 @@ function renderUsers() {
       const prof = (u.returned || 0) - (u.staked || 0);
       return `<tr class="click" data-id="${esc(u.id)}">
         <td><div class="uname">${avatar(u)}<div><b>${esc(u.username)}</b><span class="dim">${esc(u.email || "")}</span>
-          ${u.is_admin ? ' <span class="pill">admin</span>' : ""}${u.banned_at ? ' <span class="pill bad">⛔ sospeso</span>' : ""}</div></div></td>
+          ${u.is_admin ? ' <span class="pill">admin</span>' : ""}${u.banned_at ? ' <span class="pill bad">⛔ sospeso</span>' : ""}${u.hidden_at ? ' <span class="pill warn">👻 nascosto</span>' : ""}</div></div></td>
         <td class="nw">${esc(dshort(u.created_at))}<div class="dim">${esc(ago(u.created_at))}</div></td>
         <td class="nw">${esc(ago(u.last_seen || u.last_sign_in_at))}</td>
         <td><span class="pill">${esc(u.provider === "google" ? "Google" : "Email")}</span></td>
@@ -787,7 +790,26 @@ function renderUsers() {
   $("uF").onchange = e => { userFilter.f = e.target.value; apply(); };
   $("uCsv").onclick = () => exportUsersCsv();
   $("uNotifyAll").onclick = () => notifyDialog(null);
+  $("uReset").onclick = ev => resetLowDialog(ev.target);
   apply();
+}
+// Ripristino dei crediti a chi ne ha pochi: prima l'anteprima di chi verra' ricaricato, poi la conferma.
+async function resetLowDialog(btn) {
+  const askEur = (msg, def) => { const v = prompt(msg, def); return v === null ? null : Number(String(v).replace(/\s|€/g, "").replace(",", ".")); };
+  const below = askEur("Ripristina i crediti di chi ha un patrimonio (saldo + puntate in corso) sotto quanti euro?", "100");
+  if (below === null) return;
+  if (!(below > 0)) { alert("Scrivi una cifra maggiore di zero."); return; }
+  const to = askEur("A quanti euro riportare il saldo?", String(D.settings.signup_bonus ?? 1000));
+  if (to === null) return;
+  if (!(to > 0) || to > 100000) { alert("Scrivi una cifra tra 1 e 100.000."); return; }
+  const pre = await act(btn, () => rpc("admin_reset_low_balances", { p_below: below, p_to: to, p_notify: false, p_dry_run: true }));
+  if (!pre) return;
+  if (!pre.n) { toast(`Nessuno ha meno di ${eur0(below)} (o ha già almeno ${eur0(to)} di saldo)`); return; }
+  const list = (pre.users || []).slice(0, 15).map(x => `• ${x.username} (${eur(x.equity)})`).join("\n") + (pre.n > 15 ? `\n… e altri ${pre.n - 15}` : "");
+  if (!confirm(`Riportare a ${eur0(to)} il saldo di ${pre.n} ${pre.n === 1 ? "persona" : "persone"}?\n\n${list}\n\nLe schedine in corso restano valide. I sospesi sono esclusi.`)) return;
+  const notify = confirm(`Mandare anche una notifica a chi viene ricaricato ("Ti abbiamo ricaricato il saldo a ${eur0(to)}")?\n\nOK = sì, Annulla = no`);
+  const r = await act(btn, () => rpc("admin_reset_low_balances", { p_below: below, p_to: to, p_notify: notify, p_dry_run: false }));
+  if (r) { toast(`Crediti ripristinati a ${r.n} ${r.n === 1 ? "persona" : "persone"}`); await loadAll(); }
 }
 function exportUsersCsv() {
   const head = ["id", "nickname", "email", "accesso", "iscritto", "ultimo_accesso", "ultima_attivita", "sessioni", "dispositivi", "piattaforma", "sistema", "browser",
@@ -830,6 +852,7 @@ async function openUser(id) {
   const slips = det.slips || [];
   dr.querySelector(".drawer-b").innerHTML = `
     ${u.banned_at ? `<div class="card"><span class="pill bad">⛔ Sospeso ${esc(ago(u.banned_at))}</span> ${esc(u.ban_reason || "")}</div>` : ""}
+    ${u.hidden_at ? `<div class="card"><span class="pill warn">👻 Nascosto ${esc(ago(u.hidden_at))}</span> <span class="sub">Gli altri non lo vedono più (classifica, feed, commenti, seguaci); lui continua a vedere il suo profilo.</span></div>` : ""}
     <div class="grid g2">
       ${card("Account", kv([
         ["Email", esc(u.email || "—")], ["Accesso con", esc(u.provider === "google" ? "Google" : "Email e password")],
@@ -880,10 +903,12 @@ async function openUser(id) {
     <div class="card"><h3>Azioni</h3>
       <div class="toolbar" style="margin:0">
         <button class="btn" type="button" id="uNotify">📣 Manda una notifica</button>
+        <button class="btn" type="button" id="uResetOne">💶 Riporta il saldo a ${esc(eur0(u.start_bankroll || D.settings.signup_bonus || 1000))}</button>
+        ${u.hidden_at ? `<button class="btn" type="button" id="uUnhide">👁 Mostra di nuovo</button>` : `<button class="btn" type="button" id="uHide">👻 Nascondi</button>`}
         ${u.banned_at ? `<button class="btn" type="button" id="uUnban">✓ Riattiva account</button>` : `<button class="btn danger" type="button" id="uBan">⛔ Sospendi</button>`}
         <button class="btn danger" type="button" id="uDel">🗑 Elimina account</button>
       </div>
-      <p class="sub">La sospensione blocca giocate, commenti, condivisioni, follow, reazioni e ricariche. L'eliminazione cancella account, schedine e commenti e non si può annullare.</p>
+      <p class="sub">Nascondere toglie la persona da classifica, feed, commenti, condivisioni e seguaci di tutti gli altri, senza cancellare niente: si può rimettere visibile quando vuoi. La sospensione blocca giocate, commenti, condivisioni, follow, reazioni e ricariche. L'eliminazione cancella account, schedine e commenti e non si può annullare.</p>
     </div>
     <div class="card"><h3>Schedine <span class="sub">${slips.length} più recenti</span></h3>${slipsTable(slips, u)}</div>
     <div class="card"><h3>Sessioni e dispositivi <span class="sub">ultime ${(det.sessions || []).length}</span></h3>${sessionsTable(det.sessions || [], false)}</div>
@@ -905,6 +930,18 @@ async function openUser(id) {
     if (await act(e.submitter, () => rpc("admin_update_user", { p_uid: id, p }), "Salvato")) { await loadAll(); openUser(id); }
   };
   $("uNotify").onclick = () => notifyDialog(u);
+  $("uResetOne").onclick = async ev => {
+    const to = Number(u.start_bankroll || D.settings.signup_bonus || 1000);
+    if (!confirm(`Riportare il saldo di ${u.username} da ${eur(u.bankroll)} a ${eur(to)}? Le schedine in corso restano valide.`)) return;
+    if (await act(ev.target, () => rpc("admin_update_user", { p_uid: id, p: { bankroll: to } }), "Saldo ripristinato")) { await loadAll(); openUser(id); }
+  };
+  if ($("uHide")) $("uHide").onclick = async ev => {
+    if (!confirm(`Nascondere ${u.username}? Sparisce per tutti gli altri da classifica, feed, commenti, condivisioni e seguaci. Non si cancella niente e puoi rimetterlo visibile quando vuoi.`)) return;
+    if (await act(ev.target, () => rpc("admin_set_hidden", { p_uid: id, p_hidden: true }), "Persona nascosta")) { await loadAll(); openUser(id); }
+  };
+  if ($("uUnhide")) $("uUnhide").onclick = async ev => {
+    if (await act(ev.target, () => rpc("admin_set_hidden", { p_uid: id, p_hidden: false }), "Persona di nuovo visibile")) { await loadAll(); openUser(id); }
+  };
   if ($("uBan")) $("uBan").onclick = async ev => {
     const reason = prompt(`Motivo della sospensione di ${u.username} (lo vede l'interessato solo come "account sospeso"):`, "");
     if (reason === null) return;
@@ -1026,7 +1063,7 @@ const NOTIF_NAMES = { goal: "⚽ Gol nelle schedine", won: "🏆 Schedine vinte"
 function agentStats() {
   const now = Date.now(), d1 = now - 86400000, d7 = now - 7 * 86400000;
   const people = D.extra?.agents_people || {};
-  const paused = new Set(D.settings.bots_paused || []);
+  const paused = new Set(D.settings.bots_paused || []), hidden = new Set(D.settings.bots_hidden || []);
   const fIn = {}, fOut = {};
   for (const f of D.follows) { fIn[f.target] = (fIn[f.target] || 0) + 1; fOut[f.follower] = (fOut[f.follower] || 0) + 1; }
   const maxT = arr => arr.length ? Math.max(...arr) : NaN;
@@ -1040,7 +1077,7 @@ function agentStats() {
     const pp = people[b.id] || {};
     const lastSlip = maxT(st), lastSoc = maxT(ot);
     return {
-      ...b, paused: paused.has(b.id),
+      ...b, paused: paused.has(b.id) || hidden.has(b.id), hidden: hidden.has(b.id),
       slips24: st.filter(t => t > d1).length, slips7: st.filter(t => t > d7).length, lastSlip,
       posts: posts.length, comments: comments.length, shares: so.filter(s => s.kind === "share").length,
       social24: ot.filter(t => t > d1).length, lastSoc,
@@ -1092,8 +1129,10 @@ function renderAgents() {
     { k: "people", t: "Dalle persone", v: a => a.peopleComments + a.peopleReactions + a.peopleFollowers + a.peopleShares, n: 1 },
     { k: "agFollowers", t: "Seguito da agenti", v: a => a.agFollowers, n: 1 },
   ];
+  queueMicrotask(() => wireHiddenBots(el));
   el.innerHTML = `
     <h2>Agenti IA <small>${A.length} agenti · dati dell'ultimo giro pubblicato (${esc(ago(st.updated_at))})</small></h2>
+    ${hiddenBotsCard()}
     <div class="kpis">
       ${kpi("Attivi nelle ultime 24 h", `${num(active)}<span class="sub"> / ${num(A.length)}</span>`, `${num(A.filter(a => a.paused).length)} in pausa dalla dashboard`, "Agenti con almeno una giocata o un'attività social nelle ultime 24 ore")}
       ${kpi("Giocate 24 h", num(sum("slips24")), `${num(sum("slips7"))} in 7 giorni · ${num(sum("pending"))} in corso`)}
@@ -1137,7 +1176,7 @@ function renderAgents() {
     const idle = !a.paused && !(a.lastAct > d1);
     return `<tr class="click" data-id="${esc(a.id)}">
       <td><div class="uname"><span class="av" style="background:var(--series)">${esc(a.name.slice(0, 1))}</span><div><b>${esc(a.name)}</b><span class="dim">${esc(a.nick || a.id)}</span></div></div></td>
-      <td class="nw">${a.paused ? '<span class="pill warn">⏸ in pausa</span>' : idle ? '<span class="pill">💤 fermo da 24 h</span>' : '<span class="pill good">▶ attivo</span>'}<div class="dim">${esc(ago(a.lastAct))}</div></td>
+      <td class="nw">${a.hidden ? '<span class="pill bad">👻 nascosto</span>' : a.paused ? '<span class="pill warn">⏸ in pausa</span>' : idle ? '<span class="pill">💤 fermo da 24 h</span>' : '<span class="pill good">▶ attivo</span>'}<div class="dim">${esc(ago(a.lastAct))}</div></td>
       <td class="n">${eur(a.equity)}</td>
       <td class="n" style="color:${a.profit > 0 ? "var(--good)" : a.profit < 0 ? "var(--bad)" : "inherit"}">${a.profit > 0 ? "+" : ""}${eur(a.profit)}</td>
       <td class="n">${pctf(a.roi)}</td>
@@ -1150,6 +1189,35 @@ function renderAgents() {
       <td class="n" data-tip="${esc(`${a.peopleComments} commenti · ${a.peopleReactions} reazioni · ${a.peopleShares} condivisioni · ${a.peopleFollowers} follower`)}">${num(a.peopleComments + a.peopleReactions + a.peopleFollowers + a.peopleShares)}</td>
       <td class="n">${num(a.agFollowers)}</td></tr>`;
   }, openAgent);
+}
+// Agenti nascosti: dal prossimo giro spariscono dal sito (classifica, feed, post, podcast) e smettono di giocare e scrivere.
+// I nomi si ricordano a parte perche' dopo l'export l'agente non compare piu' in state.json.
+async function setBotHidden(id, hide, name) {
+  const set = new Set(D.settings.bots_hidden || []), names = { ...(D.settings.bots_hidden_names || {}) };
+  if (hide) { set.add(id); if (name) names[id] = name; } else set.delete(id);
+  const r = await act(null, () => rpc("admin_set_setting", { p_key: "bots_hidden", p_value: [...set] }),
+    hide ? "Agente nascosto: sparisce dal sito entro il prossimo giro" : "Agente di nuovo visibile dal prossimo giro");
+  if (r) {
+    D.settings.bots_hidden = [...set];
+    if (hide && name && D.settings.bots_hidden_names?.[id] !== name) {
+      await rpc("admin_set_setting", { p_key: "bots_hidden_names", p_value: names }).then(() => { D.settings.bots_hidden_names = names; }).catch(() => {});
+    }
+  }
+  return r;
+}
+function hiddenBotsCard() {
+  const ids = D.settings.bots_hidden || [];
+  if (!ids.length) return "";
+  const names = D.settings.bots_hidden_names || {};
+  return `<div class="card"><h3>Agenti nascosti <span class="sub">${ids.length} · non compaiono sul sito e non giocano né scrivono</span></h3>
+    ${ids.map(id => `<div class="sw"><div class="t"><b>${esc(names[id] || D.bots.find(b => b.id === id)?.name || id)}</b><span>${esc(id)}</span></div>
+      <button class="btn" type="button" data-unhide-bot="${esc(id)}">👁 Mostra di nuovo</button></div>`).join("")}</div>`;
+}
+function wireHiddenBots(root) {
+  root.querySelectorAll("[data-unhide-bot]").forEach(btn => btn.onclick = async () => {
+    btn.disabled = true;
+    if (await setBotHidden(btn.dataset.unhideBot, false)) { renderAgents(); renderSettings(); } else btn.disabled = false;
+  });
 }
 async function setBotPaused(id, pause) {
   const set = new Set(D.settings.bots_paused || []);
@@ -1177,9 +1245,10 @@ async function openAgent(id) {
   const slips = det.slips || D.botSlips.filter(s => s.bot_id === id);
   dr.querySelector(".drawer-b").innerHTML = `
     <div class="card"><div class="toolbar" style="margin:0">
-      ${a.paused ? '<span class="pill warn">⏸ In pausa dalla dashboard</span>' : '<span class="pill good">▶ Gioca</span>'}
-      <button class="btn" type="button" id="agToggle">${a.paused ? "▶ Riattiva" : "⏸ Metti in pausa"}</button>
-      <span class="sub">La pausa vale dal prossimo giro: niente nuove schedine, quelle in corso vengono refertate.</span></div>
+      ${a.hidden ? '<span class="pill bad">👻 Nascosto dal sito</span>' : a.paused ? '<span class="pill warn">⏸ In pausa dalla dashboard</span>' : '<span class="pill good">▶ Gioca</span>'}
+      ${a.hidden ? "" : `<button class="btn" type="button" id="agToggle">${a.paused ? "▶ Riattiva" : "⏸ Metti in pausa"}</button>`}
+      <button class="btn${a.hidden ? "" : " danger"}" type="button" id="agHide">${a.hidden ? "👁 Mostra di nuovo" : "👻 Nascondi dal sito"}</button>
+      <span class="sub">Valgono dal prossimo giro. Pausa: niente nuove schedine, quelle in corso vengono refertate. Nascosto: sparisce da classifica, feed, post e podcast e non gioca né scrive più; non si cancella niente.</span></div>
       <p class="sub" style="margin:10px 0 0">${esc(b.description || "")}</p></div>
     <div class="grid g2">
       ${card("Rendimento", kv([
@@ -1219,7 +1288,11 @@ async function openAgent(id) {
     <div class="card"><h3>Ultimi post e commenti</h3>${posts.length ? `<div class="grid" style="gap:8px">${posts.map(p => `
       <div><span class="pill">${esc({ update: "post", status: "stato", comment: isUuid(p.post_key) || p.ref?.to_user ? "risposta a una persona" : "commento", share: "condivisione" }[p.kind] || p.kind)}</span>
       <span class="dim">${esc(ago(tsU(p.created_at)))}</span><div>${esc(String(p.text || "").replace(/\uFFFD/g, "·"))}</div></div>`).join("")}</div>` : `<div class="empty">Nessuna attività social</div>`}</div>`;
-  $("agToggle").onclick = async () => { if (await setBotPaused(id, !a.paused)) { renderAgents(); renderSettings(); openAgent(id); } };
+  if ($("agToggle")) $("agToggle").onclick = async () => { if (await setBotPaused(id, !a.paused)) { renderAgents(); renderSettings(); openAgent(id); } };
+  $("agHide").onclick = async () => {
+    if (!a.hidden && !confirm(`Nascondere ${a.name} dal sito? Dal prossimo giro sparisce da classifica, feed, post e podcast e smette di giocare e scrivere. Puoi rimetterlo visibile quando vuoi.`)) return;
+    if (await setBotHidden(id, !a.hidden, a.name)) { renderAgents(); renderSettings(); openAgent(id); }
+  };
 }
 
 // ------------------------------------------------------------------ API e cloud
@@ -1474,10 +1547,11 @@ function renderSettings() {
         </form>
       </div>
       <div class="card"><h3>Agenti che giocano</h3>
-        <p class="sub">Spegni un agente per metterlo in pausa: dal prossimo giro non gioca nuove schedine (le sue in corso vengono comunque refertate).</p>
-        ${(D.bots || []).map(b => `<div class="sw"><div class="t"><b>${esc(b.name)}</b><span>${esc(b.style || b.strategy || b.id)} · patrimonio ${eur(b.equity)}</span></div>
+        <p class="sub">Spegni un agente per metterlo in pausa: dal prossimo giro non gioca nuove schedine (le sue in corso vengono comunque refertate). Per toglierlo del tutto dal sito usa "Nascondi dal sito" nella sua scheda (sezione Agenti IA).</p>
+        ${(D.bots || []).filter(b => !(s.bots_hidden || []).includes(b.id)).map(b => `<div class="sw"><div class="t"><b>${esc(b.name)}</b><span>${esc(b.style || b.strategy || b.id)} · patrimonio ${eur(b.equity)}</span></div>
           <label class="tg"><input type="checkbox" data-bot="${esc(b.id)}" ${paused.has(b.id) ? "" : "checked"} aria-label="${esc(b.name)} gioca"><span></span></label></div>`).join("") || `<div class="empty">Elenco agenti non disponibile</div>`}
       </div>
+      ${hiddenBotsCard()}
       <div class="card"><h3>Notifiche</h3>
         <p class="sub">Manda un avviso nella campanella di tutti gli iscritti (e sui dispositivi con le notifiche attive).</p>
         <button class="btn" type="button" id="setNotifyAll">📣 Notifica a tutti</button>
@@ -1496,6 +1570,7 @@ function renderSettings() {
     if (inp.checked) set.delete(inp.dataset.bot); else set.add(inp.dataset.bot);
     if (!(await save("bots_paused", [...set], inp.checked ? "Agente riattivato dal prossimo giro" : "Agente in pausa dal prossimo giro"))) inp.checked = !inp.checked;
   });
+  wireHiddenBots($("tab-settings"));
   $("annForm").onsubmit = e => { e.preventDefault(); save("announcement", { text: e.target.text.value.trim(), level: e.target.level.value }, "Annuncio pubblicato"); };
   $("annClear").onclick = () => { $("annForm").text.value = ""; save("announcement", { text: "", level: "info" }, "Annuncio tolto"); };
   $("numForm").onsubmit = async e => {

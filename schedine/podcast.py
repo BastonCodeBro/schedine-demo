@@ -385,7 +385,12 @@ def update(db, cfg=None):
             asset_name = os.path.basename(str(dp.get("audio_url") or ""))
             if asset_name and db.one("SELECT 1 FROM assets WHERE key=?", (asset_name,)):
                 existing_by_bot[bid] = dp
-    missing_bots = [bid for bid in BOT_VOICES if bid not in existing_by_bot]
+    try:
+        from . import usage
+        hidden = usage.bots_hidden()
+    except Exception:
+        hidden = set()
+    missing_bots = [bid for bid in BOT_VOICES if bid not in existing_by_bot and bid not in hidden]
     if missing_bots:
         try:
             new_daily = _generate_daily_audio_posts(

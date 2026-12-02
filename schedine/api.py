@@ -445,6 +445,29 @@ def agent_follows(engine):
     return social.follows_export(engine.db)
 
 
+_BOT_KEYS = ("bot_id", "bot", "author", "follower", "target", "to")
+
+
+def _scrub_bots(obj, hidden):
+    """Toglie dai dati pubblicati tutto cio' che riguarda gli agenti nascosti dalla dashboard:
+    elementi di liste con bot_id/autore/follower nascosto e chiavi di dizionari col loro id."""
+    def about_hidden(x):
+        if not isinstance(x, dict):
+            return False
+        ref = x.get("ref") if isinstance(x.get("ref"), dict) else {}
+        if any(str(d.get(k)) in hidden for d in (x, ref) for k in _BOT_KEYS if d.get(k) is not None):
+            return True
+        # commenti e reazioni sotto i post di un agente nascosto (post_key "agente:123")
+        parts = str(x.get("post_key") or "").split(":")
+        return bool(parts) and (parts[0] in hidden or (len(parts) > 2 and parts[0] in ("st", "upd") and parts[1] in hidden))
+
+    if isinstance(obj, list):
+        return [_scrub_bots(x, hidden) for x in obj if not about_hidden(x)]
+    if isinstance(obj, dict):
+        return {k: _scrub_bots(v, hidden) for k, v in obj.items() if str(k) not in hidden}
+    return obj
+
+
 def export_static(engine, out_dir, slips_limit=300):
     """Scrive i file JSON letti dalla dashboard pubblicata (GitHub Pages)."""
     import os
@@ -459,8 +482,21 @@ def export_static(engine, out_dir, slips_limit=300):
              "dossiers.json": dossiers_map(engine, logos_map=logos_map),
              "podcast.json": podcast(engine), "social.json": social_feed(engine),
              "follows.json": agent_follows(engine)}
+    try:
+        from . import usage
+        hidden = usage.bots_hidden()
+    except Exception:
+        hidden = set()
     for b in engine.db.q("SELECT id FROM bots"):
+        if b["id"] in hidden:
+            path = os.path.join(out_dir, f"bot_{b['id']}.json")
+            if os.path.exists(path):
+                os.remove(path)
+            continue
         files[f"bot_{b['id']}.json"] = bot_detail(engine, b["id"], bot_state=bots_by_id.get(b["id"]), logos_map=logos_map)
+    if hidden:
+        st["bots"] = [b for b in st.get("bots") or [] if str(b.get("id")) not in hidden]
+        files = {name: (data if name.startswith("bot_") else _scrub_bots(data, hidden)) for name, data in files.items()}
     for name, data in files.items():
         with open(os.path.join(out_dir, name), "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
