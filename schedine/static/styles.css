@@ -918,14 +918,17 @@ ul.press li { font-style: italic; }
 .day-sep:first-child { margin-top: 2px; }
 .day-sep::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .betslip { position: sticky; top: 84px; border-radius: var(--r-xl); background: var(--card); border: 1px solid var(--line); overflow: hidden; scroll-margin-top: 84px; }
+.betslip.tall { position: static; }
 @media (max-width: 980px) { .betslip { position: static; } }
 .slip-hd { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
 .slip-hd .hd-info { min-width: 0; }
 .slip-hd .who { font-weight: 800; font-size: 15px; display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }
 .slip-hd .kind { font-size: 11.5px; font-weight: 700; padding: 2px 9px; border-radius: 999px; background: var(--chip); color: var(--ink2); }
 .slip-hd .meta { color: var(--muted); font-size: 12.5px; margin-top: 1px; }
-.bs-legs { padding: 4px 16px; max-height: 340px; overflow: auto; }
+.bs-legs { padding: 4px 16px; }
 .bs-leg { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 10px 0; }
+.bs-legs.many .bs-leg { padding: 7px 0; gap: 8px; }
+.bs-legs.many .bs-del { width: 34px; height: 34px; }
 .bs-leg + .bs-leg { border-top: 1px dashed var(--line); }
 .bs-del { width: 40px; height: 40px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); cursor: pointer; display: grid; place-items: center; color: var(--muted); }
 .leg-meta { font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
@@ -1271,8 +1274,7 @@ a.set-row { text-decoration: none; }
 .ai-act-btn small { color: var(--won); font-weight: 800; font-size: 11px; white-space: nowrap; flex: none; }
 
 .ai-details { display: grid; gap: 8px; padding-top: 4px; border-top: 1px dashed var(--line); }
-.ai-legs-list { display: grid; gap: 7px; max-height: 310px; overflow-y: auto; padding-right: 2px; }
-@media (max-width: 980px) { .ai-legs-list { max-height: none; overflow: visible; padding-right: 0; } }
+.ai-legs-list { display: grid; gap: 7px; }
 .ai-leg-card { background: var(--card); border: 1px solid var(--line); border-left: 3px solid var(--line); border-radius: 10px; padding: 8px 10px; display: grid; gap: 5px; }
 .ai-leg-card.won { border-left-color: var(--won); }
 .ai-leg-card.lost { border-left-color: var(--lost); }

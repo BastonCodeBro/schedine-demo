@@ -176,7 +176,7 @@ function renderSlipBox() {
         <div class="meta">${ME ? `Saldo disponibile: ${eur(ME.bankroll)}` : "Accedi o registrati gratis con 1.000 €"}</div></div>
       ${CART.length ? `<button class="seg" id="bsClear" style="margin-left:auto">Svuota</button>` : ""}
     </div>
-    ${CART.length ? `<div class="bs-legs">${CART.map((x, i) => {
+    ${CART.length ? `<div class="bs-legs${CART.length >= 5 ? " many" : ""}">${CART.map((x, i) => {
       const al = aiLegByEv.get(x.event_id);
       const aiPill = al ? `<button type="button" class="bs-ai-pill ${al.cls}" data-ai-focus="${esc(x.event_id)}" title="${esc(al.label)} · probabilità stimata ~${al.pPct}% (tocca per dettagli)">${al.icon}<span>${esc(al.label)}</span></button>` : "";
       return `<div class="bs-leg">
@@ -251,6 +251,8 @@ function renderSlipBox() {
     created_at: new Date().toISOString(), stake: Math.max(0, Number(String(stakeVal).replace(",", ".")) || 0), total_odds: dispOdds, status: "pending", payout: 0,
     note: noteVal.trim(), legs: CART.map(x => ({ ...x, status: "pending" })),
   });
+  const bsEl = $("betslip");
+  if (bsEl) bsEl.classList.toggle("tall", bsEl.scrollHeight > window.innerHeight - 104);
   renderCartBar();
 }
 async function submitUserSlip() {
