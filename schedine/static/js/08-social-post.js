@@ -140,7 +140,7 @@ function encodeMentions(el, text) {
   return out;
 }
 document.addEventListener("focusin", e => {
-  if (e.target && e.target.matches && e.target.matches(".cmt-form input, #upostText")) attachMentions(e.target);
+  if (e.target && e.target.matches && e.target.matches(".cmt-form input, .share-box input, #upostText")) attachMentions(e.target);
 });
 window.addEventListener("scroll", closeMentionBox, { passive: true });
 
@@ -299,7 +299,7 @@ function socialBlock(key) {
       </div>
       ${shares.length ? `<div class="soc-shares">🔁 Condiviso da ${shareNames}</div>` : ""}
       ${SHARE_BOX === key ? `<form class="share-box" data-share-form="${esc(key)}">
-          <input class="inp" name="body" maxlength="280" autocomplete="off" placeholder="Aggiungi un pensiero (facoltativo)">
+          <input class="inp" name="body" maxlength="280" autocomplete="off" placeholder="Aggiungi un pensiero (facoltativo) · @ per taggare">
           <div class="share-row"><button type="button" class="btn sm ghost" data-share-cancel>Annulla</button><button class="btn primary sm" type="submit">🔁 Condividi sul tuo profilo</button></div>
           <div class="cmt-err" hidden></div></form>` : ""}
       ${nC || open ? `<div class="thread">
@@ -493,7 +493,7 @@ async function sendComment(form) {
   } catch (e) { btn.disabled = false; showSocErr(form, e.message); }
 }
 async function sendShare(form) {
-  const key = form.dataset.shareForm, body = (form.querySelector("input").value || "").trim();
+  const key = form.dataset.shareForm, inp = form.querySelector("input"), body = encodeMentions(inp, (inp.value || "").trim());
   const token = await ensureSession();
   if (!token || !ME) { openAuthModal("login"); return; }
   const btn = form.querySelector("button[type=submit]");
@@ -501,7 +501,7 @@ async function sendShare(form) {
   try {
     const r = await fetch(`${SB_URL}/rest/v1/post_shares`, {
       method: "POST", headers: { ...sbHeaders(token), "Content-Type": "application/json", Prefer: "return=representation" },
-      body: JSON.stringify({ post_key: key, body: body ? body.slice(0, 280) : null }),
+      body: JSON.stringify({ post_key: key, body: body ? body.slice(0, 600) : null }),
     });
     const d = await r.json().catch(() => null);
     if (!r.ok) throw new Error((d && d.message) || "Condivisione non riuscita, riprova");
