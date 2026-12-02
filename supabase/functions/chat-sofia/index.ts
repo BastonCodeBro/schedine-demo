@@ -756,16 +756,40 @@ function localFallbackReply(
 ): { reply: string; picks: any[] } {
   const q = message.toLowerCase();
   const hi = userName ? `Ciao ${userName}! ` : "Ciao! ";
-  if (cart.length && /bozza|pensi|analiz|mia schedina|valuta/.test(q)) {
+  if (cart.length && /bozza|pensi|analiz|mia schedina|valuta|controlla|miglior/.test(q)) {
     const notes: string[] = [];
     for (const c of cart.slice(0, 6)) {
       const dos = Object.hasOwn(ctx.dossiers, c.event_id) ? ctx.dossiers[c.event_id] : null;
       const it = dos?.intel || ctx.intel.find((x) => x.event_id === c.event_id);
+      if (!dos && !it) {
+        notes.push(`• 🔍 **${c.home} – ${c.away}** (${pickLabel(c.market, c.selection)} @${c.odds}): nessun dossier IA su questa partita.`);
+        continue;
+      }
       const warns: string[] = [];
+      const pros: string[] = [];
+      const isHome = (c.market === "1X2" || c.market === "DNB") && c.selection === "1" || (c.market === "DC" && c.selection === "1X");
+      const isAway = (c.market === "1X2" || c.market === "DNB") && c.selection === "2" || (c.market === "DC" && c.selection === "X2");
+      const isUnder = (c.market.startsWith("OU") && c.selection === "Under") || (c.market === "GGNG" && c.selection === "NG");
+      const isOver = (c.market.startsWith("OU") && c.selection === "Over") || (c.market === "GGNG" && c.selection === "GG");
+      const flags = new Set<string>(dos?.flags || []);
+      const injH = (it?.assenze_casa?.length ? it.assenze_casa : dos?.injuries_home) || [];
+      const injA = (it?.assenze_ospite?.length ? it.assenze_ospite : dos?.injuries_away) || [];
       if (dos?.decision?.checks?.trap_prob >= 0.58) warns.push("possibile partita trappola");
-      if ((it?.assenze_casa?.length || 0) + (it?.assenze_ospite?.length || 0) >= 2) warns.push("diverse assenze");
-      if (dos?.weather?.adverse) warns.push(`meteo avverso (${dos.weather.label})`);
-      notes.push(`• **${c.home} – ${c.away}** (${pickLabel(c.market, c.selection)} @${c.odds}): ${warns.length ? "occhio a " + warns.join(", ") : "scelta solida rispetto al dossier"}.`);
+      if (isHome && injH.length >= 2) warns.push(`${injH.length} assenze in casa`);
+      if (isHome && injA.length >= 2) pros.push(`ospiti con ${injA.length} assenze`);
+      if (isAway && injA.length >= 2) warns.push(`${injA.length} assenze negli ospiti`);
+      if (isAway && injH.length >= 2) pros.push(`casa con ${injH.length} assenze`);
+      if (isHome && flags.has("home_crisis")) warns.push("casa in crisi di forma");
+      if (isAway && flags.has("away_crisis")) warns.push("ospiti in crisi di forma");
+      if (isOver && flags.has("low_scoring_env")) warns.push("squadre da pochi gol");
+      if (isUnder && flags.has("high_scoring_env")) warns.push("squadre ad alto ritmo gol");
+      if (dos?.weather?.adverse) {
+        if (isUnder) pros.push(`meteo avverso (${dos.weather.label}) favorevole all'Under`);
+        else warns.push(`meteo avverso (${dos.weather.label})`);
+      }
+      const ic = warns.length ? "⚠️" : "✅";
+      const txt = warns.length ? "occhio a " + warns.join(", ") : pros.length ? pros.join(", ") : "scelta coerente con il dossier";
+      notes.push(`• ${ic} **${c.home} – ${c.away}** (${pickLabel(c.market, c.selection)} @${c.odds}): ${txt}.`);
     }
     return { reply: `Ho controllato la tua bozza (${cart.length} selezioni):\n${notes.join("\n")}\n\nDimmi pure se vuoi cambiare qualcosa secondo il tuo stile!`, picks: [] };
   }

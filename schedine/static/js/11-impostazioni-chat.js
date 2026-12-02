@@ -343,10 +343,25 @@ function formatSofiaText(txt) {
 }
 function localSofiaReply(msg) {
   const q = msg.toLowerCase();
-  if (CART.length && (q.includes("bozza") || q.includes("pensi") || q.includes("analiz") || q.includes("mia schedina"))) {
+  if (CART.length && (q.includes("bozza") || q.includes("pensi") || q.includes("analiz") || q.includes("mia schedina") || q.includes("controlla") || q.includes("miglior"))) {
     const chk = analyzeCartAI();
-    const lines = chk?.warns?.length ? chk.warns.map(w => `• ${w}`).join("\n") : "• Nessun campanello d'allarme sui dossier attuali.";
-    return { text: `Ho dato un'occhiata alla tua bozza (${CART.length} selezioni): ${chk?.badge || "OK"} (~${chk?.probPct || "?"}%).\n${lines}`, picks: [] };
+    if (chk) {
+      const probTxt = chk.anyCashPct != null ? `a premio ~${chk.anyCashPct}%, pieno ~${chk.probPct}%` : `~${chk.probPct}%`;
+      const rows = chk.legs.map(l => {
+        const note = l.cons[0]?.text || l.pros[0] || (l.hasData ? "in linea con i modelli" : "senza dossier IA");
+        return `• ${l.icon} **${l.home} – ${l.away}** (${l.pick} @${odd(l.odds)}): ${note}`;
+      });
+      const tip = chk.actions[0] ? `\n💡 Consiglio rapido: **${chk.actions[0].label}**` : "";
+      const revPicks = chk.actions[0]?.type === "replace"
+        ? CART.map((x, idx) => idx === chk.actions[0].idx
+          ? { event_id: x.event_id, home: x.home, away: x.away, league: x.league, kickoff: x.kickoff, market: chk.actions[0].market, selection: chk.actions[0].selection, odds: chk.actions[0].odds, bookmaker: chk.actions[0].bookmaker, estimated: chk.actions[0].estimated, pick_label: pickText({ market: chk.actions[0].market, selection: chk.actions[0].selection }) }
+          : { ...x, pick_label: pickText(x) })
+        : [];
+      return {
+        text: `Ho controllato la tua bozza (${CART.length} selezioni): **${chk.badge}** (${probTxt}).\n${rows.join("\n")}${tip}`,
+        picks: revPicks,
+      };
+    }
   }
   const wantsSlip = /schedin|multipl|bollett|consigli|propon|cosa gioc|da giocare|pronostic|singol|tripla|\bdoppia\b(?! chance)|combinat|marcator|quota/.test(q);
   if (!wantsSlip) {

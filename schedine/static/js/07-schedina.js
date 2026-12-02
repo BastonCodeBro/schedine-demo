@@ -158,51 +158,7 @@ function calcSystemPreview(code, legs, stake) {
   for (const c of cols) sumMult += c.reduce((p, idx) => p * Number(legs[idx].odds || 1), 1);
   return { code, label: preset.label, columns: cols.length, unitStake: unit, effectiveOdds: sumMult / cols.length, maxPayout: unit * sumMult };
 }
-function analyzeCartAI() {
-  if (!CART.length) return null;
-  const warns = [];
-  let probProd = 1, riskPts = 0;
-  for (const x of CART) {
-    const dos = DOSSIERS[x.event_id] || {};
-    const it = dos.intel || INTEL.find(r => r.event_id === x.event_id) || {};
-    const dec = dos.decision;
-    const pEst = 1 / Math.max(1.01, Number(x.odds || 2));
-    probProd *= pEst;
-    if (dec?.checks?.trap_prob >= 0.58) {
-      warns.push(`${x.home}–${x.away}: Davide segnala alta incertezza ("partita trappola")`);
-      riskPts += 2;
-    }
-    const inj = (it.assenze_casa?.length || 0) + (it.assenze_ospite?.length || 0);
-    if (inj >= 2) {
-      warns.push(`${x.home}–${x.away}: ${inj} assenze segnalate`);
-      riskPts += 1;
-    }
-    const avoid = (it.sconsigliato_su || []).map(s => String(s).toLowerCase());
-    if (avoid.includes(String(x.selection).toLowerCase())) {
-      warns.push(`${x.home}–${x.away}: esito ${x.selection} sconsigliato dalle notizie`);
-      riskPts += 3;
-    }
-    if (dos.weather?.adverse) {
-      warns.push(`${x.home}–${x.away}: ${dos.weather.icon} ${dos.weather.label} allo stadio`);
-      riskPts += 1;
-    }
-    const fl = dos.flags || [];
-    if ((x.selection === "1" || x.selection === "1X") && fl.includes("home_crisis")) {
-      warns.push(`${x.home}: striscia negativa recente`);
-      riskPts += 2;
-    }
-    if ((x.selection === "2" || x.selection === "X2") && fl.includes("away_crisis")) {
-      warns.push(`${x.away}: striscia negativa recente`);
-      riskPts += 2;
-    }
-  }
-  const totOdds = CART.reduce((a, x) => a * x.odds, 1);
-  if (totOdds >= 12) riskPts += 2;
-  let badge = "Solida", cls = "won";
-  if (riskPts >= 5 || totOdds >= 20) { badge = "Alto rischio"; cls = "lost"; }
-  else if (riskPts >= 2 || totOdds >= 6) { badge = "Equilibrata"; cls = "pending"; }
-  return { badge, cls, probPct: Math.max(1, Math.round(probProd * 100)), warns: warns.slice(0, 4) };
-}
+/* analyzeCartAI() e UI del Check IA sono in 06b-check-ia.js */
 function renderSlipBox() {
   const totOdds = CART.reduce((a, x) => a * x.odds, 1);
   const stake = Math.max(0, Number(String(stakeVal).replace(",", ".")) || 0);
@@ -213,19 +169,24 @@ function renderSlipBox() {
   const dispOdds = sysPrev ? sysPrev.effectiveOdds : totOdds;
   const kind = CART.length === 0 ? "Nessuna selezione" : sysPrev ? sysPrev.label : CART.length === 1 ? "Singola" : `Multipla · ${CART.length}`;
   const aiCheck = analyzeCartAI();
+  const aiLegByEv = new Map((aiCheck?.legs || []).map(l => [l.event_id, l]));
   $("betslip").innerHTML = `
     <div class="slip-hd">
       <div class="hd-info"><div class="who">La tua schedina <span class="kind">${esc(kind)}</span></div>
         <div class="meta">${ME ? `Saldo disponibile: ${eur(ME.bankroll)}` : "Accedi o registrati gratis con 1.000 €"}</div></div>
       ${CART.length ? `<button class="seg" id="bsClear" style="margin-left:auto">Svuota</button>` : ""}
     </div>
-    ${CART.length ? `<div class="bs-legs">${CART.map((x, i) => `<div class="bs-leg">
-      <div style="min-width:0"><div class="leg-meta">${esc(x.league)}</div>
+    ${CART.length ? `<div class="bs-legs">${CART.map((x, i) => {
+      const al = aiLegByEv.get(x.event_id);
+      const aiPill = al ? `<button type="button" class="bs-ai-pill ${al.cls}" data-ai-focus="${esc(x.event_id)}" title="${esc(al.label)} · probabilità stimata ~${al.pPct}% (tocca per dettagli)">${al.icon}<span>${esc(al.label)}</span></button>` : "";
+      return `<div class="bs-leg">
+      <div style="min-width:0"><div class="leg-meta"><span>${esc(x.league)}</span>${aiPill}</div>
         <div style="font-weight:700;font-size:13.5px">${legCrest(x, "home", "xs")}${esc(x.home)} – ${legCrest(x, "away", "xs")}${esc(x.away)}</div>
         <div class="leg-pick" style="margin-top:2px"><span>${esc(x.market_label)}</span><span class="pick">${esc(pickText(x))}</span></div></div>
       <div class="leg-odd" style="min-width:60px;padding:5px 8px"><span class="olbl">Quota</span><span class="oval" style="font-size:15px">${odd(x.odds)}</span></div>
       <button type="button" class="bs-del" data-del="${i}" aria-label="Rimuovi ${esc(x.home)} – ${esc(x.away)}">${IC_X}</button>
-    </div>`).join("")}</div>` : `<div class="empty" style="padding:26px 16px">Clicca una quota dal palinsesto per costruire la tua schedina.</div>`}
+    </div>`;
+    }).join("")}</div>` : `<div class="empty" style="padding:26px 16px">Clicca una quota dal palinsesto per costruire la tua schedina.</div>`}
     <div class="slip-cut"></div>
     <div class="bs-body">
       ${sysOpts.length ? `<div class="sys-box">
@@ -236,11 +197,7 @@ function renderSlipBox() {
         </select>
         ${sysPrev ? `<div class="help" id="bsSysHelp" style="margin:0">${sysPrev.columns} colonne da ${eur(sysPrev.unitStake)} ciascuna</div>` : ""}
       </div>` : ""}
-      ${aiCheck ? `<div class="ai-check-box">
-        <div class="ai-check-hd"><span>🚦 Check IA</span><span class="st ${aiCheck.cls}">${esc(aiCheck.badge)} · ~${aiCheck.probPct}%</span></div>
-        ${aiCheck.warns.length ? `<ul class="ai-check-list">${aiCheck.warns.map(w => `<li>${esc(w)}</li>`).join("")}</ul>`
-          : `<div class="help" style="margin:0">Nessun segnale critico rilevato dai dossier su queste partite.</div>`}
-      </div>` : ""}
+      ${aiCheck ? renderAiCheckHTML(aiCheck) : ""}
       <div class="stake-row">
         <div class="field"><label for="bsStake">Importo (€)</label><input class="inp" id="bsStake" type="text" inputmode="decimal" autocomplete="off" value="${esc(stakeVal)}"></div>
         <div class="quick-stakes">${[5, 10, 25, 50].map(v => `<button type="button" class="seg ${String(stakeVal) === String(v) ? "on" : ""}" data-qs="${v}">${v} €</button>`).join("")}</div>
@@ -260,9 +217,16 @@ function renderSlipBox() {
         <button type="button" class="btn" id="bsCardImg" title="Scarica o condividi immagine PNG">📸 Card</button>
       </div>` : ""}
     </div>`;
-  if ($("bsClear")) $("bsClear").onclick = () => { CART = []; sysCode = ""; saveCart(); renderEvents(); renderSlipBox(); };
+  if ($("bsClear")) $("bsClear").onclick = () => { CART = []; sysCode = ""; aiCheckExpanded = false; aiCheckFocusEid = ""; saveCart(); renderEvents(); renderSlipBox(); };
   if ($("bsSys")) $("bsSys").onchange = e => { sysCode = e.target.value; renderSlipBox(); };
   $("betslip").querySelectorAll("[data-del]").forEach(b => b.onclick = () => { CART.splice(+b.dataset.del, 1); saveCart(); renderEvents(); renderSlipBox(); });
+  $("betslip").querySelectorAll("[data-ai-focus]").forEach(b => b.onclick = () => {
+    aiCheckExpanded = true;
+    aiCheckFocusEid = b.dataset.aiFocus || "";
+    renderSlipBox();
+    requestAnimationFrame(() => $("aiCheckBox")?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
+  });
+  wireAiCheckBox(aiCheck);
   $("betslip").querySelectorAll("[data-qs]").forEach(b => b.onclick = () => { stakeVal = b.dataset.qs; renderSlipBox(); });
   // Aggiorna solo i totali: ridisegnare tutta la schedina a ogni tasto spostava il cursore e invertiva le cifre.
   $("bsStake").oninput = e => {
@@ -276,6 +240,7 @@ function renderSlipBox() {
     $("bsFvPot").textContent = eur(sp ? sp.maxPayout : st * (CART.length ? tot : 0));
     if (sp && $("bsSysHelp")) $("bsSysHelp").textContent = `${sp.columns} colonne da ${eur(sp.unitStake)} ciascuna`;
     $("betslip").querySelectorAll("[data-qs]").forEach(b => b.classList.toggle("on", b.dataset.qs === clean));
+    updateAiStakeHint(st);
     renderCartBar();
   };
   $("bsNote").oninput = e => { noteVal = e.target.value; };
