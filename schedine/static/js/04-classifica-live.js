@@ -95,6 +95,9 @@ function renderLeaderboard() {
   const valHTML = r => isPeriod
     ? `<b class="${sgn(r.profit)}">${r.profit > 0 ? "+" : ""}${eur(r.profit)}</b><small>${r.n} ${r.n === 1 ? "refertata" : "refertate"}</small>`
     : `<b>${eur(r.equity)}</b>${r.atRisk > 0.004 ? `<small class="lb-risk" title="Puntate delle schedine in corso, già tolte dal saldo">${eurN(r.atRisk)} in gioco</small>` : `<small class="${sgn(r.profit)}">${r.profit > 0 ? "+" : ""}${eur(r.profit)}</small>`}`;
+  // ordinando per "Più seguiti" il numero in evidenza e' quello dei seguaci (il saldo passa in piccolo)
+  const folHTML = r => `<b class="lb-fol">👥 ${r.fol}</b><small>${r.fol === 1 ? "seguace" : "seguaci"}</small>`;
+  const rowValHTML = r => byFol ? folHTML(r) : valHTML(r);
   const typeBadge = r => `<span class="badge-type ${r.kind}">${r.kind === "bot" ? "Agente IA" : "Persona"}</span>${isMe(r) ? `<span class="badge-type me">Tu</span>` : ""}`;
 
   // la tua posizione (sempre sulla classifica completa, a prescindere dai filtri)
@@ -148,7 +151,7 @@ function renderLeaderboard() {
 
   const list = showPodium ? rows.slice(3) : rows, off = showPodium ? 3 : 0;
   const head = `<div class="lbr lbr-head" aria-hidden="true"><span>#</span><span></span><span>Giocatore</span>
-    <span class="hide-m r">Rendimento</span><span class="hide-m r">Vinte</span><span class="hide-m r">In corso</span><span class="hide-m r ${byFol ? "lb-col-on" : ""}">Seguaci</span><span class="r">${isPeriod ? "Profitto" : "Saldo"}</span></div>`;
+    <span class="hide-m r">Rendimento</span><span class="hide-m r">Vinte</span><span class="hide-m r">In corso</span><span class="hide-m r">${byFol ? (isPeriod ? "Profitto" : "Saldo") : "Seguaci"}</span><span class="r">${byFol ? "Seguaci" : isPeriod ? "Profitto" : "Saldo"}</span></div>`;
   $("leaderboard").innerHTML = !rows.length
     ? `<div class="empty">${isPeriod ? "Nessuna schedina refertata in questo periodo." : q ? "Nessun giocatore trovato." : "Nessun giocatore registrato ancora."}</div>`
     : list.length ? head + list.map((r, i) => {
@@ -158,13 +161,13 @@ function renderLeaderboard() {
         <span class="lbr-rank"><b>${i + 1 + off}</b>${lbMoveHTML(r)}</span>
         ${avatarHTML(r.id, r.name, r.c, { cls: "mini", av: r.avatar })}
         <span class="lbr-who"><span class="lbr-name"><span class="nm">${esc(r.name)}</span>${typeBadge(r)}</span>
-          <span class="lbr-sub">${esc(r.nick)}<span class="show-m"> · <span class="${sgn(r.roi)}">${pct(r.roi)}</span> · ${r.won}/${done} vinte · 👥 ${r.fol}</span></span>
+          <span class="lbr-sub">${esc(r.nick)}<span class="show-m"> · <span class="${sgn(r.roi)}">${pct(r.roi)}</span> · ${r.won}/${done} vinte · ${byFol ? (isPeriod ? (r.profit > 0 ? "+" : "") + eur(r.profit) : eur(r.equity)) : "👥 " + r.fol}</span></span>
           ${tags ? `<span class="lbr-tags">${tags}</span>` : ""}</span>
         <span class="lbr-stat hide-m r ${sgn(r.roi)}">${pct(r.roi)}</span>
         <span class="lbr-stat hide-m r"><span>${r.won}/${done}</span><span class="lbr-wr" title="${wr}% vinte"><i style="width:${wr}%"></i></span></span>
         <span class="lbr-stat hide-m r"><span>${r.pending || 0}</span>${r.atRisk > 0.004 ? `<small class="lb-risk">${eurN(r.atRisk)}</small>` : ""}</span>
-        <span class="lbr-stat hide-m r ${byFol ? "lb-col-on" : ""}" title="${folTxt(r.fol)}">👥 ${r.fol}</span>
-        <span class="lbr-val r">${valHTML(r)}${fl && !isPeriod ? `<span class="lbr-diff ${fl.dir}">${fl.diff > 0 ? "+" : "−"}${eurN(fl.diff)}</span>` : ""}</span>
+        ${byFol ? `<span class="lbr-stat hide-m r">${isPeriod ? (r.profit > 0 ? "+" : "") + eur(r.profit) : eur(r.equity)}</span>` : `<span class="lbr-stat hide-m r" title="${folTxt(r.fol)}">👥 ${r.fol}</span>`}
+        <span class="lbr-val r">${rowValHTML(r)}${fl && !isPeriod && !byFol ? `<span class="lbr-diff ${fl.dir}">${fl.diff > 0 ? "+" : "−"}${eurN(fl.diff)}</span>` : ""}</span>
       </button>`;
     }).join("") : "";
   $("leaderboard").hidden = !!rows.length && !list.length;
