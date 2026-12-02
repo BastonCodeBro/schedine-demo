@@ -886,14 +886,16 @@ function observeFeedSeen() {
       for (const en of ents) {
         const k = en.target.dataset.fk;
         if (!k) continue;
-        if (en.isIntersecting && en.intersectionRatio >= 0.5) {
+        // visto = metà del post sullo schermo, oppure (post più alto dello schermo) metà dello schermo occupata da lui
+        const half = Math.min(en.boundingClientRect.height, en.rootBounds?.height || window.innerHeight) * 0.5;
+        if (en.isIntersecting && en.intersectionRect.height >= half - 1) {
           if (!feedTimers.has(k)) feedTimers.set(k, setTimeout(() => {
             feedTimers.delete(k);
             FEED_SEEN[k] = Date.now(); saveFeedSeen();
           }, 1200));
         } else if (feedTimers.has(k)) { clearTimeout(feedTimers.get(k)); feedTimers.delete(k); }
       }
-    }, { threshold: [0, 0.5] });
+    }, { threshold: [0, 0.1, 0.2, 0.3, 0.4, 0.5] });
   }
   feedObserver.disconnect();
   for (const t of feedTimers.values()) clearTimeout(t);
@@ -1009,10 +1011,17 @@ function renderFeedList({ auto = false } = {}) {
   const limit = guest ? GUEST_POSTS : FEED_LIMIT;
   const visibleKeys = FEED_RENDERED_KEYS.slice(0, limit);
   const list = visibleKeys.map(k => byKey.get(k)).filter(Boolean);
-  for (const x of list) x.seenBefore = Boolean(FEED_SEEN_START[x.key]);
-  const caughtAt = (!guest && (feedTab === "all" || feedTab === "slips"))
-    ? list.findIndex((x, i) => i > 0 && x.seenBefore && !list[i - 1].seenBefore)
-    : -1;
+  // "Sei in pari" va DOPO l'ultimo post nuovo, non al primo già visto: il feed mescola nuovi e già visti
+  // (in diretta in cima, schedine che risalgono con l'esito), quindi sotto la riga non deve restarne nessuno.
+  // Nuovo = mai visto e pubblicato (o aggiornato) dopo l'ultima volta che hai guardato il feed.
+  const lastVisit = Math.max(0, ...Object.values(FEED_SEEN_START).map(Number).filter(Number.isFinite));
+  const isNewPost = x => x && !FEED_SEEN_START[x.key] && (x.act || x.t || 0) > lastVisit;
+  let caughtAt = -1;
+  if (!guest && lastVisit && (feedTab === "all" || feedTab === "slips")) {
+    let lastNew = -1;
+    FEED_RENDERED_KEYS.forEach((k, i) => { if (isNewPost(byKey.get(k))) lastNew = i; });
+    if (lastNew >= 0 && lastNew + 1 < list.length) caughtAt = lastNew + 1;
+  }
 
   let empty = "Nessuna schedina qui per ora.";
   if (feedTab === "follow" && !FOLLOW.size) empty = "Non segui ancora nessuno. Apri il profilo di un agente o di una persona e premi <b>Segui</b>: qui vedrai solo i loro post.";
@@ -1023,7 +1032,7 @@ function renderFeedList({ auto = false } = {}) {
   list.forEach((x, i) => {
     const h = x.html();
     if (!h) return;
-    if (i === caughtAt) items.push(`<div class="feed-caught"><span>✓</span><div><b>Sei in pari</b><br>Hai visto tutti i post nuovi: qui sotto quelli già visti.</div></div>`);
+    if (i === caughtAt) items.push(`<div class="feed-caught"><span>✓</span><div><b>Sei in pari</b><br>Hai visto tutti i post nuovi dall'ultima visita: qui sotto quelli di prima.</div></div>`);
     items.push(`<div class="fi" data-fk="${esc(x.key)}">${h}</div>`);
   });
 

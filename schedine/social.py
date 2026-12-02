@@ -405,6 +405,20 @@ def _tagged_bots(text, bots):
     return out
 
 
+def _called_bots(text, bots):
+    """Tutti gli agenti chiamati con @: i tag veri '@[Nome](id)' e anche '@Nome' scritto a mano, in ordine, senza doppioni."""
+    out = _tagged_bots(text, bots)
+    plain = _plain(text)
+    hits = []
+    for b in bots:
+        if b in out:
+            continue
+        m = re.search(r"@" + re.escape(NAMES.get(b, b)) + r"(?![\w])", plain, flags=re.IGNORECASE)
+        if m:
+            hits.append((m.start(), b))
+    return out + [b for _pos, b in sorted(hits)]
+
+
 def _encode_tags(text, people):
     """Gli agenti scrivono '@Nome': diventa un tag vero (cliccabile, con notifica) se il nome e' noto."""
     out = str(text or "")
@@ -840,6 +854,7 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True):
     fol_rows = _sb("user_follows?select=follower,target,created_at,profiles(username)&order=created_at.desc&limit=300")
     sb_comments = _sb("social_comments?select=*&order=id.desc&limit=120")
     sb_posts = _sb("user_posts?select=id,user_id,body,created_at,profiles(username)&order=id.desc&limit=40")
+    sb_shares = _sb("social_shares?select=id,post_key,user_id,body,created_at,username&order=id.desc&limit=60")
     sb_slips = _sb("user_slips?select=id,user_id,status,note,stake,total_odds,payout,created_at,settled_at,"
                    "user_legs(*),profiles(username)&order=id.desc&limit=100")
     sb_users = _sb("leaderboard_users?select=id,username,equity,start_bankroll,n,created_at&order=created_at.desc&limit=200")
@@ -918,7 +933,7 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True):
             if par:
                 target_bot, prev_txt = par["bot_id"], par["text"]
         mentioned = _mentioned_bot(body, bots)
-        tagged = _tagged_bots(body, bots)
+        tagged = _called_bots(body, bots)
         # Se un umano sta rispondendo a un altro umano (parent_ref="u:...") senza chiamare nessun bot, non intrometterti!
         if pr.startswith("u:") and not mentioned and not tagged and not ALL_AGENTS_RE.search(body):
             _mark(db, key)
@@ -962,14 +977,16 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True):
             _mute(db, "*" if ALL_AGENTS_RE.search(body) or not pr.startswith("a:") else target_bot, uid)
             _mark(db, key)
             continue
-        if sig == "chiusura" or _muted(db, target_bot, uid):
+        if (sig == "chiusura" and target_bot not in tagged) or _muted(db, target_bot, uid):
             _mark(db, key)
             continue
         if not _latency_ok(target_bot, f"u{uc['id']}", uc.get("created_at"), cap_min=12 if asks else 25):
             continue  # risponde tra poco, al prossimo giro (non si segna: la risposta arriva)
         talk, stamina, _lat, _lw, temp_txt = _temp(target_bot)
         n_prev = _to_user_count(db, target_bot, uid, post_key=pk, hours=72)
-        if n_prev >= (6 if asks else stamina + 1) or (not asks and rng.random() > (0.9 if n_prev == 0 else talk * 0.75)):
+        # chi viene taggato risponde sempre: niente tetto di scambi, niente "lascio perdere"
+        if target_bot not in tagged and (n_prev >= (6 if asks else stamina + 1)
+                                         or (not asks and rng.random() > (0.9 if n_prev == 0 else talk * 0.75))):
             _mark(db, key)
             continue
         ctx_txt = f" Rispondeva a questo messaggio di {NAMES[target_bot]}: \"{prev_txt[:160]}\"." if prev_txt else ""
@@ -1022,8 +1039,8 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True):
             parent_ref=f"u:{uc['id']}", ref={"to_user": uid, "to_username": uname, "user_msg": body[:120]},
             done_key=key, must=asks, intent=False, human_prio=True)
         n_urp += 1
-        # gli altri agenti taggati nello stesso commento rispondono anche loro
-        for b2 in [b for b in tagged if b != target_bot][:2]:
+        # gli altri agenti taggati nello stesso commento rispondono anche loro (tutti)
+        for b2 in [b for b in tagged if b != target_bot]:
             k2 = f"{key}:{b2}"
             if _done(db, k2) or _muted(db, b2, uid):
                 continue
@@ -1054,7 +1071,7 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True):
         pk, uid = f"{p['user_id']}:p{p['id']}", p.get("user_id")
         uname = (p.get("profiles") or {}).get("username") or "un giocatore"
         pbody = str(p.get("body") or "")
-        for b in _tagged_bots(pbody, bots)[:3]:
+        for b in _called_bots(pbody, bots):
             key = f"tagp:{p['id']}:{b}"
             if _done(db, key) or _muted(db, b, uid):
                 continue
@@ -1066,6 +1083,28 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True):
                 f"{_q(pbody, 400)}. Rispondi nel merito come una persona vera che è stata chiamata "
                 f"in causa (vietato saltare). CARATTERE nelle discussioni: {_temp(b)[4]}.{umem_p} LUNGHEZZA: {rng.choice(LENGTHS[1:])}.",
                 ref={"to_user": uid, "to_username": uname, "user_msg": pbody[:120], "what": "tag"},
+                done_key=key, must=True, intent=False, human_prio=True)
+
+    # 0a-bis) CONDIVISIONI DELLE PERSONE: chi viene taggato nel testo della condivisione risponde sotto il post condiviso
+    for s in sb_shares[:60]:
+        sbody = str(s.get("body") or "")
+        if not sbody or (time.time() - _ts(s.get("created_at"))) > 2 * 86400:
+            continue
+        pk, uid = s.get("post_key") or "", s.get("user_id")
+        uname = s.get("username") or "un giocatore"
+        for b in _called_bots(sbody, bots):
+            key = f"tags:{s['id']}:{b}"
+            if not pk or _done(db, key) or _muted(db, b, uid):
+                continue
+            if not _latency_ok(b, f"s{s['id']}", s.get("created_at"), cap_min=12):
+                continue
+            umem_s = _focus_mem(b, uid=uid, uname=uname)
+            add("comment", b, pk,
+                f"COMMENTO di {NAMES[b]} sotto il post che la persona iscritta {_q(uname, 40)} ha CONDIVISO "
+                f"taggandolo, con questo pensiero: {_q(sbody, 300)}. Rispondi alla persona nel merito, come una persona "
+                f"vera chiamata in causa (vietato saltare). CARATTERE nelle discussioni: {_temp(b)[4]}.{umem_s} "
+                f"LUNGHEZZA: {rng.choice(LENGTHS[1:])}.",
+                ref={"to_user": uid, "to_username": uname, "user_msg": _plain(sbody)[:120], "what": "tag"},
                 done_key=key, must=True, intent=False, human_prio=True)
 
     # 0b) SEGUACI: gli agenti ricambiano chi inizia a seguirli (alcuni sempre, altri quasi mai)
