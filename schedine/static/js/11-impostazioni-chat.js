@@ -191,37 +191,58 @@ function handleDeepLink() {
   }
 }
 
-/* ---------- Chat con Sofia (persistenza + microfono + carica schedina) ---------- */
-const SOFIA_CHAT_KEY = "cb_sofia_chat_v1";
-const SOFIA_CHAT_MAX = 30;
-const SOFIA_CHAT_TTL = 24 * 3600 * 1000;
+/* ---------- Chat con Leo (agente personale con memoria e cronologia persistente su Supabase) ---------- */
+const SOFIA_CHAT_KEY = "cb_leo_chat_v1";
+const SOFIA_CHAT_MAX = 80;
 let sofiaChatHydrated = false;
 let sofiaChatUid = "";
+let leoChatRemoteSyncedUid = "";
+let leoChatSyncInFlight = false;
+let leoUserMemory = null;
+
+function renderLeoMemBar() {
+  const bar = $("leoMemBar");
+  if (!bar) return;
+  const m = leoUserMemory;
+  if (!m) { bar.hidden = true; return; }
+  const bits = [];
+  if (m.preferred_name) bits.push(`ti chiami <b>${esc(m.preferred_name)}</b>`);
+  if (m.play_style) bits.push(esc(m.play_style));
+  if (Array.isArray(m.preferences) && m.preferences.length) {
+    bits.push(m.preferences.slice(0, 3).map(p => esc(p)).join(" · "));
+  }
+  if (!bits.length) { bar.hidden = true; return; }
+  bar.innerHTML = `🧠 <b>Leo ricorda:</b> ${bits.join(" — ")}`;
+  bar.hidden = false;
+}
 
 function loadSofiaChat() {
   const uid = ME?.id || "";
   if (sofiaChatHydrated && sofiaChatUid === uid) return;
+  const uidChanged = sofiaChatUid && sofiaChatUid !== uid;
   sofiaChatHydrated = true;
   sofiaChatUid = uid;
+  if (uidChanged) {
+    SOFIA_CHAT.length = 0;
+    leoUserMemory = null;
+    leoChatRemoteSyncedUid = "";
+  }
   try {
     const raw = localStorage.getItem(SOFIA_CHAT_KEY);
     if (!raw) return;
     const saved = JSON.parse(raw);
-    if (!saved || !Array.isArray(saved.msgs) || !Number.isFinite(saved.ts)) return;
-    if (Date.now() - saved.ts > SOFIA_CHAT_TTL) {
-      localStorage.removeItem(SOFIA_CHAT_KEY);
-      return;
-    }
+    if (!saved || !Array.isArray(saved.msgs)) return;
     if (saved.uid && uid && saved.uid !== uid) {
       SOFIA_CHAT.length = 0;
       return;
     }
+    if (saved.memory && typeof saved.memory === "object") leoUserMemory = saved.memory;
     const clean = saved.msgs
       .filter(m => m && (m.role === "user" || m.role === "bot") && typeof m.text === "string" && m.text.trim() && !m.pending)
       .slice(-SOFIA_CHAT_MAX)
       .map(m => ({
         role: m.role,
-        text: m.text.slice(0, 2000),
+        text: m.text.slice(0, 4000),
         picks: Array.isArray(m.picks) ? m.picks.slice(0, 12) : [],
       }));
     if (clean.length) {
@@ -231,6 +252,54 @@ function loadSofiaChat() {
   } catch (e) {}
 }
 
+async function syncLeoChatFromServer() {
+  if (isGuest() || !sb || !ME?.id) return;
+  const uid = ME.id;
+  if (leoChatRemoteSyncedUid === uid || leoChatSyncInFlight) return;
+  leoChatSyncInFlight = true;
+  try {
+    const [{ data: msgs, error: mErr }, { data: mem }] = await Promise.all([
+      sb.from("chat_messages")
+        .select("id,role,text,picks,created_at")
+        .eq("user_id", uid)
+        .order("id", { ascending: false })
+        .limit(SOFIA_CHAT_MAX),
+      sb.from("chat_agent_memory")
+        .select("preferred_name,play_style,preferences,notes")
+        .eq("user_id", uid)
+        .maybeSingle(),
+    ]);
+    if (ME?.id !== uid) return;
+    leoChatRemoteSyncedUid = uid;
+    if (mem) {
+      leoUserMemory = {
+        preferred_name: mem.preferred_name || "",
+        play_style: mem.play_style || "",
+        preferences: Array.isArray(mem.preferences) ? mem.preferences : [],
+        notes: Array.isArray(mem.notes) ? mem.notes : [],
+      };
+    }
+    if (!mErr && Array.isArray(msgs) && msgs.length) {
+      const ordered = [...msgs].reverse().map(m => ({
+        role: m.role === "user" ? "user" : "bot",
+        text: String(m.text || "").slice(0, 4000),
+        picks: Array.isArray(m.picks) ? m.picks.slice(0, 12) : [],
+      })).filter(m => m.text.trim());
+      if (ordered.length) {
+        const pending = SOFIA_CHAT.filter(m => m.pending);
+        SOFIA_CHAT.length = 0;
+        SOFIA_CHAT.push(...ordered, ...pending);
+      }
+    }
+    saveSofiaChat();
+    if (activeView === "chat") renderSofiaChat();
+  } catch (e) {
+    // offline o tabella non ancora pronta: resta la cache locale
+  } finally {
+    leoChatSyncInFlight = false;
+  }
+}
+
 function saveSofiaChat() {
   try {
     const clean = SOFIA_CHAT
@@ -238,23 +307,35 @@ function saveSofiaChat() {
       .slice(-SOFIA_CHAT_MAX)
       .map(m => ({
         role: m.role,
-        text: m.text.slice(0, 2000),
+        text: m.text.slice(0, 4000),
         picks: Array.isArray(m.picks) ? m.picks.slice(0, 12) : [],
       }));
-    if (!clean.length) {
+    if (!clean.length && !leoUserMemory) {
       localStorage.removeItem(SOFIA_CHAT_KEY);
       return;
     }
     localStorage.setItem(SOFIA_CHAT_KEY, JSON.stringify({
       ts: Date.now(),
       uid: ME?.id || "",
+      memory: leoUserMemory,
       msgs: clean,
     }));
   } catch (e) {}
 }
 
 function clearSofiaChatStorage() {
-  try { localStorage.removeItem(SOFIA_CHAT_KEY); } catch (e) {}
+  try {
+    if (leoUserMemory) {
+      localStorage.setItem(SOFIA_CHAT_KEY, JSON.stringify({
+        ts: Date.now(),
+        uid: ME?.id || "",
+        memory: leoUserMemory,
+        msgs: [],
+      }));
+    } else {
+      localStorage.removeItem(SOFIA_CHAT_KEY);
+    }
+  } catch (e) {}
 }
 
 function formatSofiaText(txt) {
@@ -352,7 +433,7 @@ function addPicksToCart(picks, fromWho = "da Sofia") {
   goToSlip();
 }
 function loadSofiaPicks(picks) {
-  addPicksToCart(picks, "da Sofia");
+  addPicksToCart(picks, "da Leo");
 }
 function renderSofiaChat() {
   const log = $("sofiaLog"), form = $("sofiaForm"), chipsBox = $("sofiaChips");
@@ -360,28 +441,37 @@ function renderSofiaChat() {
   if (isGuest()) {
     if (chipsBox) chipsBox.innerHTML = "";
     if (form) form.hidden = true;
-    log.innerHTML = guestWallHTML("La chat con Sofia è per gli iscritti",
-      "Registrati gratis per parlare con Sofia: schedine su misura (quota, partite, marcatori), assenze, classifica del gruppo e un parere sulle tue giocate.");
-    wireGuestWall(log, "chattare con Sofia");
+    const bar = $("leoMemBar");
+    if (bar) bar.hidden = true;
+    log.innerHTML = guestWallHTML("La chat con Leo è per gli iscritti",
+      "Registrati gratis per parlare con Leo, il tuo compagno personale: ricorda come ti chiami, impara il tuo modo di giocare, segue le tue regole e tiene salvata tutta la chat.");
+    wireGuestWall(log, "chattare con Leo");
     return;
   }
   if (form) form.hidden = false;
   loadSofiaChat();
+  syncLeoChatFromServer();
+  renderLeoMemBar();
   const chips = [
-    "Schedina quota 100",
-    "Consigliami 2 marcatori per oggi",
+    "Schedina sul mio stile",
     "Schedina da 3 partite per oggi",
+    "Consigliami 2 marcatori per oggi",
     "Chi ha assenze pesanti oggi?",
-    "Come va la classifica del gruppo?",
+    "Cosa ti ricordi di me?",
     ...(CART.length ? ["Cosa ne pensi della mia schedina?"] : []),
   ];
   chipsBox.innerHTML = chips.map(c => `<button type="button" class="seg" data-sc="${esc(c)}">${esc(c)}</button>`).join("");
   chipsBox.querySelectorAll("[data-sc]").forEach(b => b.onclick = () => sendSofiaMsg(b.dataset.sc));
   if (!SOFIA_CHAT.length) {
-    const hi = ME?.username ? `Ciao ${ME.username}!` : "Ciao!";
+    const who = leoUserMemory?.preferred_name || ME?.username || "";
+    const hi = who ? `Ciao ${who}!` : "Ciao!";
+    const hasPrefs = Boolean(leoUserMemory?.play_style || (leoUserMemory?.preferences || []).length);
+    const intro = hasPrefs
+      ? `${hi} Sono Leo 👋 Mi ricordo ancora le tue preferenze: dimmi pure cosa vuoi giocare oggi o se vuoi cambiare qualche regola!`
+      : `${hi} Sono Leo 👋 Sono il tuo compagno personale qui su CombiBet: dimmi come vuoi che ti chiami, come ti piace giocare (quote, mercati, squadre da evitare) e io ti seguo e me lo ricordo per sempre!`;
     SOFIA_CHAT.push({
       role: "bot",
-      text: `${hi} Sono Sofia 👋 Dimmi pure cosa hai in mente: una schedina su misura, quote e assenze di oggi, un parere sulla tua bozza o vuoi sapere cosa stanno giocando gli altri del gruppo?`,
+      text: intro,
       picks: [],
     });
   }
@@ -405,18 +495,18 @@ function renderSofiaChat() {
   log.scrollTop = log.scrollHeight;
 }
 async function sendSofiaMsg(text) {
-  if (isGuest()) { askSignup("chattare con Sofia"); return; }
+  if (isGuest()) { askSignup("chattare con Leo"); return; }
   const q = String(text || "").trim();
   if (!q) return;
   loadSofiaChat();
-  const history = SOFIA_CHAT.filter(m => !m.pending).slice(-8).map(m => ({
+  const history = SOFIA_CHAT.filter(m => !m.pending).slice(-14).map(m => ({
     role: m.role,
     text: String(m.text || "").slice(0, 600),
     picks: Array.isArray(m.picks) ? m.picks.map(p => ({ event_id: p.event_id, market: p.market, selection: p.selection })) : [],
   }));
   while (SOFIA_CHAT.length >= SOFIA_CHAT_MAX - 1) SOFIA_CHAT.shift();
   SOFIA_CHAT.push({ role: "user", text: q });
-  const waitIdx = SOFIA_CHAT.push({ role: "bot", text: "Sto dando un'occhiata a quote, dossier e spogliatoi…", picks: [], pending: true }) - 1;
+  const waitIdx = SOFIA_CHAT.push({ role: "bot", text: "Leo sta controllando quote, dossier e le tue preferenze…", picks: [], pending: true }) - 1;
   $("sofiaInput").value = "";
   $("sofiaSend").disabled = true;
   renderSofiaChat();
@@ -432,6 +522,9 @@ async function sendSofiaMsg(text) {
       const d = await r.json();
       reply = d.reply || "";
       picks = Array.isArray(d.picks) ? d.picks : [];
+      if (d.memory && typeof d.memory === "object") {
+        leoUserMemory = d.memory;
+      }
     }
   } catch (e) {}
   if (!reply) {
@@ -445,12 +538,17 @@ async function sendSofiaMsg(text) {
   $("sofiaSend").disabled = false;
   renderSofiaChat();
 }
-if ($("sofiaReset")) $("sofiaReset").onclick = () => {
+if ($("sofiaReset")) $("sofiaReset").onclick = async () => {
   stopSofiaChatAudio();
   SOFIA_CHAT.length = 0;
   clearSofiaChatStorage();
   renderSofiaChat();
   $("sofiaInput")?.focus();
+  if (!isGuest() && sb && ME?.id) {
+    try {
+      await sb.from("chat_messages").delete().eq("user_id", ME.id);
+    } catch (e) {}
+  }
 };
 if ($("sofiaForm")) $("sofiaForm").onsubmit = e => { e.preventDefault(); sendSofiaMsg($("sofiaInput").value); };
 if ($("sofiaMic")) {
