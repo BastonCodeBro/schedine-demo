@@ -18,16 +18,20 @@ ALL_BOTS: list = []
 # Portafogli che giocano col carattere invece che coi numeri: le loro schedine sono strane quanto loro,
 # su qualsiasi partita di qualsiasi campionato (anche con quote stimate, marcatori compresi). Puntate piccole.
 
-def _quirky_pool(cands, used, ctx, odds=(1.30, 13.0), markets=None):
-    out = []
+def _quirky_pool(cands, used, ctx, odds=(1.30, 13.0), markets=None, prefer_real=True):
+    pool = []
     for c in cands:
         if c.event["id"] in used:
             continue
         if markets and c.market not in markets:
             continue
         if odds[0] <= c.odds <= odds[1]:
-            out.append(c)
-    return out
+            pool.append(c)
+    if prefer_real:
+        real_pool = [c for c in pool if c.real]
+        if len(real_pool) >= 4:
+            return real_pool
+    return pool
 
 
 def _team_has(name, words):
@@ -61,7 +65,7 @@ class ElLoco(Bot):
         return m.startswith(("AH", "HOU", "AOU", "HTOU"))
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
-        pool = [c for c in _quirky_pool(cands, used, ctx, odds=(2.2, 13.0)) if self._crazy(c)]
+        pool = [c for c in _quirky_pool(cands, used, ctx, odds=(2.2, 13.0), prefer_real=False) if self._crazy(c)]
         by_ev = {}
         for c in pool:
             by_ev.setdefault(c.event["id"], []).append(c)

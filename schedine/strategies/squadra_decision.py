@@ -2,9 +2,19 @@
 import calendar
 import time
 
-from ..dossier import dossier_guardrail
-from .base import Bot, _avg_sm, _build_combo_slip, _express, _learn, _multi_label, _unique_by_event
-from .decision import _dec_checks, _dec_compose, _dec_extra_clarity, _dec_p, _decision_ok
+from ..dossier import CORE_LEAGUES, dossier_guardrail
+from .base import (
+    Bot,
+    _avg_sm,
+    _build_combo_slip,
+    _express,
+    _learn,
+    _model_prob,
+    _multi_label,
+    _unique_by_event,
+    record_market_use,
+)
+from .decision import _conf_key, _dec_checks, _dec_compose, _dec_extra_clarity, _dec_p, _dec_p_raw, _decision_ok
 
 
 # --- La squadra del Decision Model: cinque modi diversi di leggere le stesse valutazioni ----------
@@ -40,7 +50,8 @@ def _dec_value(bot_id, c, p_view, w, ctx, mcache, *, min_ev, item=None, express=
     if not ok:
         return None
     dos = (ctx.get("dossiers") or {}).get(c.event["id"])
-    g_ok, g_pen, _ = dossier_guardrail(dos, item, c.market, c.sel, c.odds, model_p=p_view, market_p=p_mkt)
+    dixon_p = _model_prob(c, ctx, mcache)
+    g_ok, g_pen, _ = dossier_guardrail(dos, item, c.market, c.sel, c.odds, model_p=dixon_p, market_p=p_mkt)
     if not g_ok:
         return None
     ev = p_final * c.odds - 1
@@ -60,9 +71,24 @@ class Ugo(Bot):
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
         mcache, pool = {}, []
+        dossiers = ctx.get("dossiers") or {}
         for c, dec, trap, clarity in _dec_scan(cands, used, ctx, ("1X2", "DC", "DNB", "OU1.5", "OU2.5", "OU3.5", "GGNG"),
                                                (1.40, 3.20)):
-            if trap > 0.60 or clarity < 1.5 + _dec_extra_clarity(c.event):
+            views = dec.get("views") or {}
+            # Ugo si basa SOLO sui numeri: non dipende da trap/clarity di 'full' se contaminati da 'news'
+            if "news" not in views:
+                if trap > 0.65 or clarity < 1.4 + _dec_extra_clarity(c.event):
+                    continue
+            if c.event.get("provider") != "sim":
+                dos = dossiers.get(c.event["id"]) or {}
+                hs = dos.get("home_stats") or {}
+                aws = dos.get("away_stats") or {}
+                min_g = 5 if c.event.get("league_key") in CORE_LEAGUES else 6
+                has_stats = hs.get("n", 0) >= min_g and aws.get("n", 0) >= min_g
+                if not (has_stats or dos.get("model_lh") is not None):
+                    continue
+            stats_conf = ((views.get("stats") or {}).get("conf") or {}).get(_conf_key(c.market))
+            if stats_conf is not None and float(stats_conf) < 0.40:
                 continue
             p_s = _dec_p(dec, "stats", c.market, c.sel)
             if p_s is None:
@@ -75,8 +101,10 @@ class Ugo(Bot):
             if res:
                 pool.append(res)
         pool.sort(key=lambda x: x[0], reverse=True)
-        return _dec_compose(bankroll, pool, ctx, pct=0.020, label="dei Numeri",
-                            reason="Solo statistiche, niente chiacchiere: i numeri danno margine")
+        out = _dec_compose(bankroll, pool, ctx, pct=0.020, label="dei Numeri",
+                           reason="Solo statistiche, niente chiacchiere: i numeri danno margine")
+        record_market_use(ctx, self.id, [c for _, legs, _, _ in out for c in legs])
+        return out
 
 
 class Lorenza(Bot):
@@ -92,18 +120,23 @@ class Lorenza(Bot):
                                                (1.45, 3.60)):
             if "news" not in (dec.get("views") or {}) or trap > 0.65 or clarity < 1.3 + _dec_extra_clarity(c.event):
                 continue
-            p_f, p_s = _dec_p(dec, "full", c.market, c.sel), _dec_p(dec, "stats", c.market, c.sel)
+            # Confronta probabilita' grezze pre-calibrazione per misurare il vero shift delle notizie
+            p_f_raw = _dec_p_raw(dec, "full", c.market, c.sel)
+            p_s_raw = _dec_p_raw(dec, "stats", c.market, c.sel)
+            p_n_raw = _dec_p_raw(dec, "news", c.market, c.sel)
+            p_n = _dec_p(dec, "news", c.market, c.sel)
             p_e = _dec_p(dec, "ens", c.market, c.sel)
-            if p_f is None or p_s is None or p_e is None:
+            if p_f_raw is None or p_s_raw is None or p_n is None or p_e is None:
                 continue
-            shift = p_f - p_s  # quanto le notizie spingono verso questo esito
-            if shift < 0.04:
+            shift = p_f_raw - p_s_raw  # quanto le notizie spostano davvero la lettura
+            if shift < 0.04 or (p_n_raw is not None and p_n_raw < p_s_raw):
                 continue
-            gap = p_e - (c.sharp or c.prob)
+            p_view = 0.65 * p_e + 0.35 * p_n
+            gap = p_view - (c.sharp or c.prob)
             if not 0.02 <= gap <= 0.15:
                 continue
             item = (ctx.get("intel") or {}).get(c.event["id"])
-            res = _dec_value(self.id, c, p_e, 0.40, ctx, mcache, min_ev=0.015, item=item)
+            res = _dec_value(self.id, c, p_view, 0.40, ctx, mcache, min_ev=0.015, item=item)
             if res:
                 pool.append((res[0] + shift, res[1], res[2], res[3]))
         pool.sort(key=lambda x: x[0], reverse=True)

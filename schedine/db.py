@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS results (
     home TEXT, away TEXT, hg INTEGER, ag INTEGER
 );
 CREATE INDEX IF NOT EXISTS ix_results_league ON results(league_key, day);
-CREATE TABLE IF NOT EXISTS intel (event_id TEXT PRIMARY KEY, at REAL, data TEXT);
+CREATE TABLE IF NOT EXISTS intel (event_id TEXT PRIMARY KEY, at REAL, data TEXT, score_json TEXT, extra_json TEXT);
 CREATE TABLE IF NOT EXISTS dossiers (event_id TEXT PRIMARY KEY, at REAL, data TEXT);
 CREATE TABLE IF NOT EXISTS decisions (
     event_id TEXT PRIMARY KEY, at REAL, model TEXT, input_tokens INTEGER,
@@ -88,6 +88,11 @@ class DB:
         ):
             if col_name not in dcols:
                 self.conn.execute(f"ALTER TABLE decisions ADD COLUMN {col_name} {col_type}")
+        icols = {r[1] for r in self.conn.execute("PRAGMA table_info(intel)")}
+        if "score_json" not in icols:
+            self.conn.execute("ALTER TABLE intel ADD COLUMN score_json TEXT")
+        if "extra_json" not in icols:
+            self.conn.execute("ALTER TABLE intel ADD COLUMN extra_json TEXT")
         self.conn.commit()
 
     # --- helpers -------------------------------------------------------
@@ -162,10 +167,20 @@ class DB:
                 self.conn.commit()
 
     def prune_events(self):
-        """Libera spazio: le quote degli eventi chiusi non servono piu'. Preserva lo storico decisions per calibrazione."""
+        """Libera spazio: le quote degli eventi chiusi non servono piu'. Preserva storico decisions e intel per calibrazione."""
         with self.lock:
-            self.conn.execute("DELETE FROM intel WHERE event_id NOT IN (SELECT id FROM events WHERE status='open') "
-                              "AND event_id NOT IN (SELECT DISTINCT event_id FROM legs)")
+            self.conn.execute(
+                """UPDATE intel
+                   SET score_json = COALESCE(score_json, (SELECT e.score_json FROM events e WHERE e.id=intel.event_id AND e.status='finished')),
+                       extra_json = COALESCE(extra_json, (SELECT e.extra_json FROM events e WHERE e.id=intel.event_id))
+                   WHERE score_json IS NULL
+                     AND event_id IN (SELECT id FROM events WHERE status='finished' AND score_json IS NOT NULL)"""
+            )
+            self.conn.execute(
+                """DELETE FROM intel
+                   WHERE event_id NOT IN (SELECT event_id FROM intel ORDER BY at DESC LIMIT 1000)
+                     AND event_id NOT IN (SELECT id FROM events WHERE status='open')
+                     AND event_id NOT IN (SELECT DISTINCT event_id FROM legs)""")
             self.conn.execute("DELETE FROM dossiers WHERE event_id NOT IN (SELECT id FROM events WHERE status='open') "
                               "AND event_id NOT IN (SELECT DISTINCT event_id FROM legs)")
             self.conn.execute(

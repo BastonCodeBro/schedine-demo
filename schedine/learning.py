@@ -2,11 +2,15 @@
 import json
 import math
 import threading
+import time
 from collections import defaultdict
+from datetime import datetime, timedelta, timezone
 
-from .markets import market_probabilities
+from .markets import EST_BOOK, market_probabilities
 
 _cache_lock = threading.Lock()
+_PROFILE_WINDOW_DAYS = 90
+_COOLDOWN_DAYS = 14
 
 
 def odds_bucket(odds):
@@ -20,7 +24,21 @@ def odds_bucket(odds):
 
 
 def _new_stat():
-    return {"n_closed": 0, "won": 0, "flat": 0.0, "clv_n": 0, "clv_sum": 0.0}
+    return {"n_closed": 0, "won": 0, "flat": 0.0, "clv_n": 0, "clv_sum": 0.0, "last_closed_ts": 0.0}
+
+
+def _parse_iso_ts(val):
+    if not val:
+        return 0.0
+    try:
+        s = str(val).strip()[:19].replace("Z", "")
+        dt = datetime.strptime(s, "%Y-%m-%dT%H:%M:%S" if len(s) >= 19 else "%Y-%m-%dT%H:%M")
+        return dt.replace(tzinfo=timezone.utc).timestamp()
+    except Exception:
+        try:
+            return datetime.strptime(str(val)[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+        except Exception:
+            return 0.0
 
 
 def _summarize(st):
@@ -32,28 +50,47 @@ def _summarize(st):
         "flat_roi": (100.0 * st["flat"] / n) if n else 0.0,
         "clv_n": cn,
         "avg_clv": (st["clv_sum"] / cn) if cn else 0.0,
+        "last_closed_ts": st.get("last_closed_ts", 0.0),
     }
 
 
 class BotProfile:
-    """Profilo di rendimento storico per singolo portafoglio: adatta filtri e puntate."""
+    """Profilo di rendimento storico per singolo portafoglio: adatta filtri e puntate
+    su finestra mobile (90 giorni), senza CLV falsato da quote stimate e senza ban eterni."""
 
     def __init__(self, db, bot_id):
         self.bot_id = bot_id
+        self.now_ts = time.time()
         self.global_stats = _new_stat()
         self.by_bucket = defaultdict(_new_stat)
         self.by_market = defaultdict(_new_stat)
         self.by_league = defaultdict(_new_stat)
         self.league_names = {}
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=_PROFILE_WINDOW_DAYS)).strftime("%Y-%m-%dT%H:%M:%S")
         rows = db.q(
-            """SELECT l.market, l.odds, l.close_prob, l.status, e.league_key, e.league
+            """SELECT l.market, l.odds, l.bookmaker, l.close_prob, l.status,
+                      s.created_at, s.settled_at, e.league_key, e.league
                FROM legs l
                JOIN slips s ON s.id=l.slip_id
                LEFT JOIN events e ON e.id=l.event_id
-               WHERE s.bot_id=? AND (l.status IN ('won','lost')
-                     OR (l.close_prob IS NOT NULL AND l.close_prob > 0))""",
-            (bot_id,),
+               WHERE s.bot_id=? AND s.created_at >= ?
+                 AND (l.status IN ('won','lost')
+                      OR (l.close_prob IS NOT NULL AND l.close_prob > 0))""",
+            (bot_id, cutoff),
         )
+        # Se nella finestra 90gg ci sono meno di 20 leg, usa tutto lo storico disponibile
+        if len(rows) < 20:
+            rows = db.q(
+                """SELECT l.market, l.odds, l.bookmaker, l.close_prob, l.status,
+                          s.created_at, s.settled_at, e.league_key, e.league
+                   FROM legs l
+                   JOIN slips s ON s.id=l.slip_id
+                   LEFT JOIN events e ON e.id=l.event_id
+                   WHERE s.bot_id=?
+                     AND (l.status IN ('won','lost')
+                          OR (l.close_prob IS NOT NULL AND l.close_prob > 0))""",
+                (bot_id,),
+            )
         for r in rows:
             odds = float(r["odds"] or 0)
             if odds <= 1:
@@ -69,32 +106,47 @@ class BotProfile:
             if r["status"] in ("won", "lost"):
                 won = r["status"] == "won"
                 delta = (odds - 1.0) if won else -1.0
+                ts = _parse_iso_ts(r.get("settled_at") or r.get("created_at"))
                 for t in targets:
                     t["n_closed"] += 1
                     t["won"] += int(won)
                     t["flat"] += delta
+                    if ts > t["last_closed_ts"]:
+                        t["last_closed_ts"] = ts
             cp = r.get("close_prob")
-            if cp and cp > 0:
+            book = r.get("bookmaker") or ""
+            # Esclude le quote stimate (EST_BOOK) dal CLV: incorporano 7-10% di aggio fisso
+            if cp and cp > 0 and book != EST_BOOK:
                 clv = (odds * cp - 1.0) * 100.0
                 for t in targets:
                     t["clv_n"] += 1
                     t["clv_sum"] += clv
 
+    def _in_cooldown(self, s):
+        """Sblocco morbido: se un gruppo fermo non gioca da >= 14 giorni, torna esplorabile."""
+        last_ts = s.get("last_closed_ts") or 0.0
+        if last_ts <= 0:
+            return True
+        return (self.now_ts - last_ts) < (_COOLDOWN_DAYS * 86400)
+
     def _check_group(self, raw_stat, label):
         s = _summarize(raw_stat)
-        if s["n_closed"] >= 15 and s["flat_roi"] < -25.0 and (s["clv_n"] < 8 or s["avg_clv"] < -2.0):
-            return False, 0.0, 1.0, f"bloccata {label}"
+        # Soglia severa (n>=25): pausa temporanea con sblocco automatico dopo 14gg, altrimenti freno morbido
+        if s["n_closed"] >= 25 and s["flat_roi"] < -25.0 and (s["clv_n"] < 10 or s["avg_clv"] < -2.0):
+            if self._in_cooldown(s):
+                return False, 0.0, 1.0, f"pausa {label}"
+            return True, 0.025, 0.40, f"ri-test prudente {label}"
         pen, mult, tag = 0.0, 1.0, ""
-        if s["n_closed"] >= 12 and s["flat_roi"] < -12.0 and (s["clv_n"] == 0 or s["avg_clv"] < 1.0):
+        if s["n_closed"] >= 16 and s["flat_roi"] < -15.0 and (s["clv_n"] == 0 or s["avg_clv"] < 0.5):
             pen += 0.015
             mult *= 0.70
             tag = f"freno {label}"
-        if s["clv_n"] >= 8:
+        if s["clv_n"] >= 10:
             if s["avg_clv"] < -2.5:
                 mult *= 0.75
                 pen += 0.01
                 tag = tag or f"CLV negativo su {label}"
-            elif s["avg_clv"] > 1.5 and (s["n_closed"] < 10 or s["flat_roi"] >= -10.0):
+            elif s["avg_clv"] > 1.5 and (s["n_closed"] < 15 or s["flat_roi"] >= -10.0):
                 mult *= 1.12
                 tag = f"premiata {label}"
         return True, pen, mult, tag
@@ -117,10 +169,15 @@ class BotProfile:
         lid = c.event.get("league_key")
         if lid and lid in self.by_league:
             ls = _summarize(self.by_league[lid])
-            if ls["n_closed"] >= 8 and ls["flat_roi"] < -30.0 and (ls["clv_n"] == 0 or ls["avg_clv"] < -1.0):
-                return False, 0.0, 0.0, f"campionato {self.league_names.get(lid, lid)} bloccato"
+            if ls["n_closed"] >= 20 and ls["flat_roi"] < -30.0 and (ls["clv_n"] == 0 or ls["avg_clv"] < -1.0):
+                lname = self.league_names.get(lid, lid)
+                if self._in_cooldown(ls):
+                    return False, 0.0, 0.0, f"campionato {lname} in pausa"
+                ev_pen += 0.02
+                mult *= 0.45
+                reasons.append(f"ri-test {lname}")
         gs = _summarize(self.global_stats)
-        if gs["n_closed"] >= 25 and gs["flat_roi"] < -10.0 and (gs["clv_n"] == 0 or gs["avg_clv"] < 0.0):
+        if gs["n_closed"] >= 30 and gs["flat_roi"] < -12.0 and (gs["clv_n"] == 0 or gs["avg_clv"] < 0.0):
             mult *= 0.75
             reasons.append("prudenza globale")
         return True, round(min(0.04, ev_pen), 4), round(max(0.35, min(1.25, mult)), 3), "; ".join(reasons)
@@ -133,26 +190,28 @@ class BotProfile:
                 ok, pen, mult, _ = self._check_group(raw, k)
                 s = _summarize(raw)
                 if not ok:
-                    avoided.append(f"{prefix}{k} (bloccata)")
+                    avoided.append(f"{prefix}{k} (in pausa)")
                 elif pen > 0:
-                    avoided.append(f"{prefix}{k} (CLV {s['avg_clv']:+.1f}%)")
+                    avoided.append(f"{prefix}{k} (ROI {s['flat_roi']:+.0f}%"
+                                   + (f", CLV {s['avg_clv']:+.1f}%" if s["clv_n"] else "") + ")")
                 elif mult > 1.0:
                     favored.append(f"{prefix}{k} (CLV {s['avg_clv']:+.1f}%)")
         for lid, raw in self.by_league.items():
             ls = _summarize(raw)
-            if ls["n_closed"] >= 8 and ls["flat_roi"] < -30.0 and (ls["clv_n"] == 0 or ls["avg_clv"] < -1.0):
-                avoided.append(f"{self.league_names.get(lid, lid)} (bloccato)")
-        global_mult = 0.75 if (gs["n_closed"] >= 25 and gs["flat_roi"] < -10.0 and (gs["clv_n"] == 0 or gs["avg_clv"] < 0.0)) else 1.0
-        active = gs["clv_n"] >= 8 or gs["n_closed"] >= 12
+            if ls["n_closed"] >= 20 and ls["flat_roi"] < -30.0 and (ls["clv_n"] == 0 or ls["avg_clv"] < -1.0):
+                st_lbl = "in pausa" if self._in_cooldown(ls) else "prudenza"
+                avoided.append(f"{self.league_names.get(lid, lid)} ({st_lbl})")
+        global_mult = 0.75 if (gs["n_closed"] >= 30 and gs["flat_roi"] < -12.0 and (gs["clv_n"] == 0 or gs["avg_clv"] < 0.0)) else 1.0
+        active = gs["clv_n"] >= 10 or gs["n_closed"] >= 16
         if not active:
-            note = (f"Raccolta dati in corso ({gs['n_closed']}/12 selezioni refertate, "
-                    f"{gs['clv_n']}/8 con CLV): il profilo adatterà filtri e puntate appena ci saranno abbastanza esiti.")
-        elif gs["n_closed"] < 12:
+            note = (f"Raccolta dati in corso ({gs['n_closed']}/16 selezioni refertate, "
+                    f"{gs['clv_n']}/10 con CLV): il profilo adatterà filtri e puntate appena ci saranno abbastanza esiti.")
+        elif gs["n_closed"] < 16:
             note = (f"Apprendimento attivo sul CLV ({gs['clv_n']} giocate misurate, "
                     f"CLV medio {gs['avg_clv']:+.1f}%): in attesa delle prime refertazioni per calibrare i risultati.")
         else:
-            note = (f"Auto-apprendimento attivo su {gs['n_closed']} selezioni chiuse "
-                    f"(ROI flat {gs['flat_roi']:+.1f}%"
+            note = (f"Auto-apprendimento attivo su {gs['n_closed']} selezioni chiuse (ultimi {_PROFILE_WINDOW_DAYS}gg, "
+                    f"ROI flat {gs['flat_roi']:+.1f}%"
                     + (f", CLV {gs['avg_clv']:+.1f}%" if gs["clv_n"] else "") + ").")
         return {
             "active": active,
@@ -197,13 +256,34 @@ def summary_for_ai(db, bot_id="ia"):
         mr = 100 * (sum(r["payout"] for r in multis) - sum(r["stake"] for r in multis)) / sum(r["stake"] for r in multis)
         sr = 100 * (sum(r["payout"] for r in syss) - sum(r["stake"] for r in syss)) / sum(r["stake"] for r in syss)
         lines.append(f"Tipo: Multiple ({len(multis)}, ROI {mr:+.1f}%) vs Sistemi ({len(syss)}, ROI {sr:+.1f}%).")
-    mkts = []
+    # Ordina i mercati per rilevanza (peggiori e migliori per impatto ROI/campione)
+    mkt_rows = []
     for k, raw in prof.by_market.items():
         s = _summarize(raw)
         if s["n_closed"] >= 3:
-            mkts.append(f"{k}: {s['n_closed']} sel, ROI {s['flat_roi']:+.0f}%" + (f", CLV {s['avg_clv']:+.1f}%" if s["clv_n"] else ""))
-    if mkts:
-        lines.append("Per mercato: " + " | ".join(mkts[:6]))
+            mkt_rows.append((abs(s["flat_roi"]) * math.log1p(s["n_closed"]), k, s))
+    mkt_rows.sort(key=lambda x: x[0], reverse=True)
+    if mkt_rows:
+        mkts = [
+            f"{k}: {s['n_closed']} sel, ROI {s['flat_roi']:+.0f}%" + (f", CLV {s['avg_clv']:+.1f}%" if s["clv_n"] else "")
+            for _, k, s in mkt_rows[:6]
+        ]
+        lines.append("Per mercato (piu' significativi): " + " | ".join(mkts))
+    lg_rows = []
+    for lid, raw in prof.by_league.items():
+        s = _summarize(raw)
+        if s["n_closed"] >= 5 and abs(s["flat_roi"]) >= 18.0:
+            lg_rows.append((s["flat_roi"], prof.league_names.get(lid, lid), s))
+    if lg_rows:
+        lg_rows.sort(key=lambda x: x[0])
+        picked = lg_rows[:2] + (lg_rows[-2:] if len(lg_rows) > 2 else [])
+        seen_l = set()
+        lg_txt = []
+        for roi_v, lname, s in picked:
+            if lname not in seen_l:
+                seen_l.add(lname)
+                lg_txt.append(f"{lname}: {s['n_closed']} sel, ROI {roi_v:+.0f}%")
+        lines.append("Campionati estremi: " + " | ".join(lg_txt))
     bkts = []
     for k, raw in prof.by_bucket.items():
         s = _summarize(raw)
@@ -224,13 +304,17 @@ def summary_for_ai(db, bot_id="ia"):
 
 
 def intel_calibration(db):
-    """Misura sui risultati reali quanto siano affidabili le stime d'impatto di Gemini sulle notizie."""
+    """Misura sui risultati reali il miglioramento medio di Brier Score delle stime di Gemini sulle notizie,
+    usando la stessa trasformazione esponenziale di intel.news_delta e lo storico preservato prima del prune."""
     rows = db.q(
-        """SELECT i.data, e.score_json, e.extra_json
-           FROM intel i JOIN events e ON e.id=i.event_id
-           WHERE e.status='finished' AND e.score_json IS NOT NULL"""
+        """SELECT i.data,
+                  COALESCE(e.score_json, i.score_json) AS score_json,
+                  COALESCE(e.extra_json, i.extra_json) AS extra_json
+           FROM intel i LEFT JOIN events e ON e.id=i.event_id
+           WHERE COALESCE(e.score_json, i.score_json) IS NOT NULL"""
     )
     samples, hits = 0, 0
+    brier_gain_sum = 0.0
     for r in rows:
         try:
             it = json.loads(r["data"] or "{}")
@@ -239,34 +323,50 @@ def intel_calibration(db):
         except Exception:
             continue
         ic = float(it.get("impatto_casa") or 0)
+        ig = float(it.get("impatto_gol") or 0)
         f = float(it.get("fiducia") or 0)
         lh, la = ex.get("lh"), ex.get("la")
-        if not sc or not lh or not la or abs(ic) < 2.0 or f < 0.4:
+        if not sc or not lh or not la or (abs(ic) < 2.0 and abs(ig) < 0.12) or f < 0.4:
             continue
         h, a = sc.get("h"), sc.get("a")
         if h is None or a is None:
             continue
         base = market_probabilities(lh, la)["1X2"]
-        shift = ic / 100.0 * f * 3.0
-        adj = market_probabilities(max(0.05, lh * (1 + shift)), max(0.05, la * (1 - shift)))["1X2"]
+        # Formula allineata esattamente a intel.news_delta (esponenziale 2.2 + impatto_gol)
+        s = (ic / 100.0) * f * 2.2
+        lh2 = max(0.08, lh * math.exp(s) + ig * f * 0.5)
+        la2 = max(0.08, la * math.exp(-s) + ig * f * 0.5)
+        adj = market_probabilities(lh2, la2)["1X2"]
         res = "1" if h > a else ("X" if h == a else "2")
         brier_base = sum((base[k] - (1.0 if k == res else 0.0)) ** 2 for k in ("1", "X", "2"))
         brier_adj = sum((adj[k] - (1.0 if k == res else 0.0)) ** 2 for k in ("1", "X", "2"))
         samples += 1
+        brier_gain_sum += (brier_base - brier_adj)
         if brier_adj < brier_base:
             hits += 1
-    if samples < 10:
-        return {"samples": samples, "hits": hits, "hit_rate": None, "scale": 1.0, "prompt_note": ""}
+    if samples < 20:
+        return {"samples": samples, "hits": hits, "hit_rate": None, "brier_gain": None, "scale": 1.0, "prompt_note": ""}
     rate = hits / samples
-    scale = round(max(0.45, min(1.30, 0.45 + 1.4 * rate)), 2)
+    mean_gain = brier_gain_sum / samples  # > 0 significa che le notizie migliorano il mercato
+    if mean_gain <= 0.0:
+        # Peggiora o pareggia il mercato: riduce l'impatto fino ad azzerarlo (0.0)
+        scale = round(max(0.0, 0.85 + mean_gain * 45.0), 2)
+    elif mean_gain < 0.002:
+        scale = 1.0
+    else:
+        scale = round(min(1.25, 1.0 + (mean_gain - 0.002) * 20.0), 2)
     note = ""
     if scale < 0.85:
-        note = (f"\nCALIBRAZIONE STORICA: finora le tue stime di impatto hanno migliorato il mercato solo nel "
-                f"{rate * 100:.0f}% dei casi ({hits}/{samples}). Sii piu' selettivo e metti 0 quando l'impatto e' dubbio.")
-    elif scale > 1.1:
-        note = (f"\nCALIBRAZIONE STORICA: le tue stime stanno battendo il mercato nel {rate * 100:.0f}% "
-                f"dei casi ({hits}/{samples}). Continua con lo stesso rigore.")
-    return {"samples": samples, "hits": hits, "hit_rate": round(rate * 100, 1), "scale": scale, "prompt_note": note}
+        note = (f"\nCALIBRAZIONE STORICA: finora le tue stime non stanno battendo il mercato "
+                f"(delta Brier {mean_gain:+.4f}, hit {rate * 100:.0f}% su {samples} gare). "
+                f"Sii molto piu' selettivo e metti 0 quando l'impatto e' gia' nelle quote o dubbio.")
+    elif scale > 1.08:
+        note = (f"\nCALIBRAZIONE STORICA: le tue stime stanno migliorando il mercato "
+                f"(delta Brier {mean_gain:+.4f}, hit {rate * 100:.0f}% su {samples} gare). Continua con lo stesso rigore.")
+    return {
+        "samples": samples, "hits": hits, "hit_rate": round(rate * 100, 1),
+        "brier_gain": round(mean_gain, 5), "scale": scale, "prompt_note": note,
+    }
 
 
 def _brier_1x2(probs, res):
@@ -300,19 +400,36 @@ def _ll_bin(p, y):
 
 
 def _fit_decision(samples):
-    """Correzioni per una serie di letture: temperatura sull'1X2, retta sul logit dei binari.
-
-    samples: lista di (probs, esiti). Le correzioni vengono 'ristrette' verso l'identita' quando le
-    partite sono poche, cosi' non si insegue il rumore."""
+    """Correzioni per una serie di letture: temperatura + bias di classe regolarizzato sull'1X2,
+    retta sul logit dei binari. Le correzioni sono 'ristrette' verso l'identita' con pochi dati."""
     from .decision_agent import _t_bin, _t_multi
     params = {}
     rows = [(p["1X2"], o["1X2"]) for p, o in samples
             if p.get("1X2") and all(k in p["1X2"] for k in ("1", "X", "2"))]
     if len(rows) >= _DEC_MIN_FIT:
-        best = min((sum(-math.log(max(0.01, _t_multi(p, a / 100)[r])) for p, r in rows), a / 100)
-                   for a in range(35, 166, 5))[1]
+        # 1) Temperatura ottimale
+        best_a = min((sum(-math.log(max(0.01, _t_multi(p, a / 100)[r])) for p, r in rows), a / 100)
+                     for a in range(35, 166, 5))[1]
         w = len(rows) / (len(rows) + _DEC_SHRINK)
-        params["1X2"] = {"a": round(1 + w * (best - 1), 3), "n": len(rows)}
+        a_shrunk = round(1 + w * (best_a - 1), 3)
+        # 2) Piccolo bias regolarizzato (L2) su 1 e X (con b2 = 0 per identificabilita') se n >= 50
+        bias_out = None
+        if len(rows) >= 50:
+            reg = 3.0
+            best_b = min(
+                (sum(-math.log(max(0.01, _t_multi(p, a_shrunk, {"1": b1 / 20, "X": bx / 20})[r])) for p, r in rows)
+                 + reg * ((b1 / 20) ** 2 + (bx / 20) ** 2), b1 / 20, bx / 20)
+                for b1 in range(-6, 7, 2) for bx in range(-6, 7, 2)
+            )
+            wb = len(rows) / (len(rows) + 100)
+            b1_s = round(wb * best_b[1], 3)
+            bx_s = round(wb * best_b[2], 3)
+            if abs(b1_s) >= 0.01 or abs(bx_s) >= 0.01:
+                bias_out = {"1": b1_s, "X": bx_s, "2": 0.0}
+        entry = {"a": a_shrunk, "n": len(rows)}
+        if bias_out:
+            entry["b"] = bias_out
+        params["1X2"] = entry
     for mkt, yes in _DEC_BIN.items():
         rows = [(float(p[mkt][yes]), bool(o[mkt])) for p, o in samples
                 if mkt in o and (p.get(mkt) or {}).get(yes) is not None]
@@ -325,9 +442,47 @@ def _fit_decision(samples):
     return params
 
 
+def _walk_forward_oos(samples, include_views=False):
+    """Calibrazione out-of-sample temporale (walk-forward a 5 blocchi cronologici):
+    ogni blocco viene calibrato usando solo le partite precedenti (o i blocchi precedenti per il primo se >= 2x min)."""
+    from .decision_agent import calibrate_probs
+    n = len(samples)
+    oos_ens = [None] * n
+    oos_views = [{} for _ in range(n)] if include_views else None
+    if n == 0:
+        return (oos_ens, oos_views) if include_views else oos_ens
+    blocks = 5
+    step = max(1, (n + blocks - 1) // blocks)
+    for b_idx in range(blocks):
+        lo = b_idx * step
+        hi = min(n, lo + step)
+        if lo >= n:
+            break
+        # Walk-forward puro: allena solo sul passato (< lo). Per il primo blocco (lo == 0) non usa dati futuri.
+        train = samples[:lo]
+        p_ens_f = _fit_decision([(d.get("probs") or {}, o) for d, o in train]) if len(train) >= _DEC_MIN_FIT else {}
+        p_views_f = {}
+        if include_views and len(train) >= 40:
+            tv = defaultdict(list)
+            for d, o in train:
+                for v, vd in (d.get("views") or {}).items():
+                    if vd.get("probs"):
+                        tv[v].append((vd["probs"], o))
+            p_views_f = {v: p for v, s in tv.items() if len(s) >= 40 and (p := _fit_decision(s))}
+        for i in range(lo, hi):
+            d_i = samples[i][0]
+            oos_ens[i] = (calibrate_probs(d_i.get("probs") or {}, p_ens_f) if p_ens_f else (d_i.get("probs") or {}))
+            if include_views:
+                for v, vd in (d_i.get("views") or {}).items():
+                    if vd.get("probs"):
+                        vp = p_views_f.get(v) or p_ens_f
+                        oos_views[i][v] = calibrate_probs(vd["probs"], vp) if vp else vd["probs"]
+    return (oos_ens, oos_views) if include_views else oos_ens
+
+
 def decision_calibration(db):
-    """Benchmark out-of-sample di gemini-decision-1 su tutte le partite valutate e refertate,
-    con la calibrazione (per l'ensemble e per ogni lettura) imparata dai risultati."""
+    """Benchmark out-of-sample (walk-forward temporale) di gemini-decision-1 su tutte le partite
+    valutate e refertate, con la calibrazione imparata dai risultati."""
     empty = {
         "evaluated_total": 0, "samples": 0, "brier_decision": None, "brier_market": None,
         "brier_dixon": None, "brier_blend": None, "brier_calibrated": None,
@@ -340,11 +495,21 @@ def decision_calibration(db):
     has = db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='decisions'")
     if not has:
         return empty
-    sig = db.one("SELECT COUNT(*) AS n, COUNT(score_json) AS s, MAX(at) AS m FROM decisions")
-    ck = (id(db), sig["n"], sig["s"], sig["m"])
+    sig = db.one(
+        """SELECT COUNT(*) AS n,
+                  COUNT(score_json) AS s,
+                  MAX(CASE WHEN score_json IS NOT NULL THEN at END) AS ms
+           FROM decisions"""
+    )
+    ck = (id(db), sig["s"], sig["ms"])
     with _cache_lock:
         if ck in _dec_cache:
-            return _dec_cache[ck]
+            cached = _dec_cache[ck]
+            if cached.get("evaluated_total") == sig["n"]:
+                return cached
+            updated = dict(cached, evaluated_total=sig["n"])
+            _dec_cache[ck] = updated
+            return updated
     total_eval = sig["n"]
     rows = db.q("SELECT data, score_json FROM decisions WHERE score_json IS NOT NULL ORDER BY at")
 
@@ -368,36 +533,16 @@ def decision_calibration(db):
     params_views = {v: _fit_decision(s) for v, s in view_samples.items() if len(s) >= 40}
     params_views = {v: p for v, p in params_views.items() if p}
 
-    # Valutazione out-of-sample (5-fold CV) per brier_calibrated, logloss_calibrated, beats_market_pct e blend_w
-    from .decision_agent import calibrate_probs
-    k_folds = 5
-    oos_ens = [None] * len(samples)
-    oos_views = [{} for _ in range(len(samples))]
-    for f in range(k_folds):
-        train_ens = [(d.get("probs") or {}, o) for i, (d, o) in enumerate(samples) if i % k_folds != f]
-        p_ens_f = _fit_decision(train_ens)
-        train_views = defaultdict(list)
-        for i, (d, o) in enumerate(samples):
-            if i % k_folds != f:
-                for v, vd in (d.get("views") or {}).items():
-                    if vd.get("probs"):
-                        train_views[v].append((vd["probs"], o))
-        p_views_f = {v: _fit_decision(s) for v, s in train_views.items() if len(s) >= 40}
-        p_views_f = {v: p for v, p in p_views_f.items() if p}
-        for i in range(f, len(samples), k_folds):
-            d_i = samples[i][0]
-            oos_ens[i] = calibrate_probs(d_i.get("probs") or {}, p_ens_f) or (d_i.get("probs") or {})
-            for v, vd in (d_i.get("views") or {}).items():
-                if vd.get("probs"):
-                    oos_views[i][v] = calibrate_probs(vd["probs"], p_views_f.get(v) or p_ens_f) or vd["probs"]
+    oos_ens, oos_views = _walk_forward_oos(samples, include_views=True)
 
     n = 0
-    b_dec = b_mkt = b_bl = b_cal = 0.0
+    b_dec = b_mkt = b_cal = 0.0
     ll_dec = ll_mkt = ll_cal = 0.0
     dix_n, b_dix = 0, 0.0
     ou_n, ou_dec, ou_mkt = 0, 0.0, 0.0
     gg_n, gg_dec, gg_mkt = 0, 0.0, 0.0
     beats = 0
+    cal_pairs = []
     bin_specs = [("<25%", 0.0, 0.25), ("25–40%", 0.25, 0.40), ("40–55%", 0.40, 0.55),
                  ("55–70%", 0.55, 0.70), ("≥70%", 0.70, 1.01)]
     bins_acc = [{"label": lbl, "n": 0, "p_sum": 0.0, "hit_sum": 0} for lbl, _, _ in bin_specs]
@@ -416,11 +561,10 @@ def decision_calibration(db):
         bd = _brier_1x2(p_dec, res)
         bm = _brier_1x2(p_mkt, res)
         bc = _brier_1x2(p_c, res)
-        p_blend = {k: 0.32 * float(p_dec[k]) + 0.68 * float(p_mkt[k]) for k in ("1", "X", "2")}
+        cal_pairs.append((p_c, p_mkt, res))
         b_dec += bd
         b_mkt += bm
         b_cal += bc
-        b_bl += _brier_1x2(p_blend, res)
         ll_dec += _logloss_1x2(p_dec, res)
         ll_mkt += _logloss_1x2(p_mkt, res)
         ll_cal += _logloss_1x2(p_c, res)
@@ -479,8 +623,13 @@ def decision_calibration(db):
     avg_b_dec = b_dec / n
     avg_b_mkt = b_mkt / n
     avg_b_cal = b_cal / n
-    # il peso di Davide nel blend col mercato segue la sua precisione DOPO la calibrazione
-    blend_w = 0.32 if n < 15 else round(max(0.15, min(0.48, 0.32 + (avg_b_mkt - avg_b_cal) * 2.5)), 3)
+    # Il peso adattivo si muove solo con n >= 30 e puo' scendere fino a 0.0 se Decision 1 peggiora il mercato
+    blend_w = 0.32 if n < 30 else round(max(0.0, min(0.48, 0.32 + (avg_b_mkt - avg_b_cal) * 3.0)), 3)
+    # brier_blend calcolato sul vero blend calibrato con blend_w
+    b_bl = sum(
+        _brier_1x2({k: blend_w * float(pc[k]) + (1.0 - blend_w) * float(pm[k]) for k in ("1", "X", "2")}, res)
+        for pc, pm, res in cal_pairs
+    )
     bins_out = [
         {
             "label": b["label"],
@@ -527,16 +676,11 @@ def decision_calibration(db):
     return out
 
 
-
 # --- Torneo dei modelli (Vera, l'Ottimizzatrice) ------------------------------------------------------
-# Sulle partite gia' refertate si mettono in gara i modi di stimare le probabilita': il mercato senza
-# margine, Dixon-Coles, Gemini Decision 1 calibrato e le loro miscele. Vince chi ha sbagliato meno
-# (log loss medio su 1X2, Over/Under 2.5 e Goal/No Goal). La calibrazione del Decision Model si stima a
-# rotazione su 4/5 delle partite e si prova sul quinto restante, cosi' nessun modello si giudica sui dati
-# con cui e' stato tarato.
 
 TOURNEY_MARKETS = {"1X2": ("1", "X", "2"), "OU2.5": ("Over", "Under"), "GGNG": ("GG", "NG")}
-TOURNEY_MIN = 40   # partite refertate necessarie prima di fidarsi di un modello diverso dal mercato
+TOURNEY_MIN = 60       # partite refertate necessarie prima di fidarsi di un modello diverso dal mercato
+TOURNEY_MARGIN = 0.003  # miglioramento minimo di log-loss rispetto al mercato per abbandonarlo
 
 
 def _tourney_models():
@@ -574,8 +718,8 @@ def model_tournament(db):
     has = db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='decisions'")
     if not has:
         return empty
-    sig = db.one("SELECT COUNT(score_json) AS s, MAX(at) AS m FROM decisions")
-    ck = (id(db), sig["s"], sig["m"])
+    sig = db.one("SELECT COUNT(score_json) AS s, MAX(CASE WHEN score_json IS NOT NULL THEN at END) AS ms FROM decisions")
+    ck = (id(db), sig["s"], sig["ms"])
     with _cache_lock:
         if ck in _tourney_cache:
             return _tourney_cache[ck]
@@ -595,46 +739,60 @@ def model_tournament(db):
             _tourney_cache[ck] = out
         return out
 
-    # Decision Model calibrato fuori campione (5 gruppi a rotazione)
-    from .decision_agent import calibrate_probs
-    k = 5
-    dec_oos = [None] * len(samples)
-    for f in range(k):
-        train = [(d.get("probs") or {}, o) for i, (d, o) in enumerate(samples) if i % k != f]
-        params = _fit_decision(train)
-        for i in range(f, len(samples), k):
-            dec_oos[i] = calibrate_probs(samples[i][0].get("probs") or {}, params) or {}
+    # Decision Model calibrato fuori campione con walk-forward temporale
+    dec_oos = _walk_forward_oos(samples, include_views=False)
 
     models = _tourney_models()
     loss = [0.0] * len(models)
-    count = 0
+    counts = [0] * len(models)
+    total_obs = 0
     for (d, o), p_dec_all in zip(samples, dec_oos):
         mk_all, dx_all = d.get("market_snap") or {}, d.get("model_snap") or {}
         for mkt, sels in TOURNEY_MARKETS.items():
             mk = mk_all.get(mkt) or {}
             if not all(s in mk for s in sels):
                 continue
-            if mkt == "1X2":
-                hit = o["1X2"]
-            else:
-                hit = sels[0] if o[mkt] else sels[1]
+            hit = o["1X2"] if mkt == "1X2" else (sels[0] if o[mkt] else sels[1])
             dec, dix = (p_dec_all or {}).get(mkt) or {}, dx_all.get(mkt) or {}
-            count += 1
+            total_obs += 1
             for j, (_, wm, wd, wx) in enumerate(models):
                 ps = {s: mix_probs((wm, wd, wx), mk.get(s), dec.get(s), dix.get(s)) for s in sels}
+                # Se un modello puro (es. Dixon-Coles su una coppa) non ha copertura, ripiega sul mercato
+                # per non subire penalita' artificiale -log(0.01) = 4.605; la copertura resta tracciata in counts
+                if any(v is None for v in ps.values()):
+                    if wm == 0.0 and wd == 0.0 and wx == 1.0:
+                        continue  # valuta Dixon-Coles solo dove ha una stima reale
+                    ps = {s: float(mk[s]) for s in sels}
                 tot = sum(v for v in ps.values() if v) or 1.0
                 p = (ps.get(hit) or 0.0) / tot
                 loss[j] += -math.log(max(0.01, min(0.99, p)))
-    if not count:
+                counts[j] += 1
+    if not total_obs:
         return empty
-    ranking = sorted(({"name": m[0], "weights": m[1:], "logloss": round(loss[j] / count, 4)}
-                      for j, m in enumerate(models)), key=lambda x: x["logloss"])
+    ranking = []
+    for j, m in enumerate(models):
+        # Esclude dal podio un modello puro che copre meno del 40% delle osservazioni
+        if counts[j] == 0 or (m[1] == 0.0 and m[2] == 0.0 and counts[j] < total_obs * 0.4):
+            continue
+        ranking.append({"name": m[0], "weights": m[1:], "logloss": round(loss[j] / counts[j], 4), "obs": counts[j]})
+    ranking.sort(key=lambda x: x["logloss"])
+    if not ranking:
+        return empty
+    mkt_entry = next(x for x in ranking if x["weights"] == (1.0, 0.0, 0.0))
+    mkt_ll = mkt_entry["logloss"]
     best = ranking[0]
-    mkt_ll = next(x["logloss"] for x in ranking if x["weights"] == (1.0, 0.0, 0.0))
-    out = {"samples": len(samples), "best": best["name"], "weights": tuple(best["weights"]),
-           "logloss_best": best["logloss"], "logloss_market": mkt_ll, "ranking": ranking[:6],
-           "note": (f"Torneo su {len(samples)} partite refertate: vince '{best['name']}' "
-                    f"(log loss {best['logloss']:.4f} contro {mkt_ll:.4f} del mercato).")}
+    # Richiede un miglioramento reale rispetto al mercato (>= TOURNEY_MARGIN) per non inseguire il rumore
+    if best["weights"] != (1.0, 0.0, 0.0) and (mkt_ll - best["logloss"]) < TOURNEY_MARGIN:
+        chosen = mkt_entry
+        note = (f"Torneo su {len(samples)} partite refertate: '{best['name']}' ({best['logloss']:.4f}) non supera "
+                f"il margine minimo sul mercato ({mkt_ll:.4f}); si usa il mercato senza margine.")
+    else:
+        chosen = best
+        note = (f"Torneo su {len(samples)} partite refertate: vince '{chosen['name']}' "
+                f"(log loss {chosen['logloss']:.4f} contro {mkt_ll:.4f} del mercato).")
+    out = {"samples": len(samples), "best": chosen["name"], "weights": tuple(chosen["weights"]),
+           "logloss_best": chosen["logloss"], "logloss_market": mkt_ll, "ranking": ranking[:6],
+           "note": note}
     with _cache_lock:
         _tourney_cache.clear()
         _tourney_cache[ck] = out

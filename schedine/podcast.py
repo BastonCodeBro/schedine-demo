@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from . import agent_memory, usage
 from .ai_agent import gemini_json
 from .markets import EST_BOOK, market_label
-from .posts import PERSONAS, pick_text, safe_public_text
+from .posts import PERSONAS, pick_text, safe_public_text, short_team
 
 TTS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 TTS_MODELS = ("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts")
@@ -65,6 +65,10 @@ BOT_VOICES = {
 }
 
 
+def _today_utc():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
 def _tts_rest(key, model, payload):
     req = urllib.request.Request(
         TTS_URL,
@@ -83,9 +87,42 @@ def _tts_rest(key, model, payload):
 
 
 _TTS_RPD_EXHAUSTED = set()
+_TTS_RPD_DATE = ""
 
 
-def synthesize_audio(key, items, voice="Kore"):
+def _get_rpd_exhausted(db=None):
+    global _TTS_RPD_DATE
+    today = _today_utc()
+    if _TTS_RPD_DATE != today:
+        _TTS_RPD_EXHAUSTED.clear()
+        _TTS_RPD_DATE = today
+    out = set(_TTS_RPD_EXHAUSTED)
+    if db is not None and hasattr(db, "get_meta"):
+        try:
+            stored = db.get_meta("tts_rpd_exhausted")
+            if isinstance(stored, dict) and stored.get("date") == today:
+                out.update(m for m in (stored.get("models") or ()) if isinstance(m, str))
+        except Exception:
+            pass
+    _TTS_RPD_EXHAUSTED.update(out)
+    return out
+
+
+def _mark_rpd_exhausted(db, model):
+    global _TTS_RPD_DATE
+    today = _today_utc()
+    if _TTS_RPD_DATE != today:
+        _TTS_RPD_EXHAUSTED.clear()
+        _TTS_RPD_DATE = today
+    _TTS_RPD_EXHAUSTED.add(model)
+    if db is not None and hasattr(db, "set_meta"):
+        try:
+            db.set_meta("tts_rpd_exhausted", {"date": today, "models": sorted(_TTS_RPD_EXHAUSTED)})
+        except Exception:
+            pass
+
+
+def synthesize_audio(key, items, voice="Kore", db=None):
     """Sintetizza audio via Gemini 3.8 TTS. Restituisce (bytes, ext, mime) o (None, None, None)."""
     speech_cfg = [{"voice": voice}]
     content = []
@@ -94,7 +131,11 @@ def synthesize_audio(key, items, voice="Kore"):
         content.append({"type": "text", "text": str(it["text"])[:700], "annotations": [ann]})
 
     raw_bytes = None
-    avail = [m for m in TTS_MODELS if m not in _TTS_RPD_EXHAUSTED] or list(TTS_MODELS)
+    exhausted = _get_rpd_exhausted(db)
+    avail = [m for m in TTS_MODELS if m not in exhausted]
+    if not avail:
+        print("[podcast] quota giornaliera TTS esaurita per oggi, salto sintesi")
+        return None, None, None
     for model in avail:
         payload = {
             "model": model,
@@ -113,7 +154,7 @@ def synthesize_audio(key, items, voice="Kore"):
                 if e.code == 429:
                     low = detail.lower()
                     if "per day" in low:
-                        _TTS_RPD_EXHAUSTED.add(model)
+                        _mark_rpd_exhausted(db, model)
                         break
                     if attempt == 0 and ("per minute" in low or model == avail[-1]):
                         time.sleep(22)
@@ -162,6 +203,58 @@ def _save_asset(db, key, mime, data_bytes):
     return True
 
 
+def _bot_bio(bid):
+    if bid in PERSONAS:
+        p = PERSONAS[bid]
+        return f"{p[0]} ({p[1]}): {p[2]}"
+    bcfg = BOT_VOICES[bid]
+    return f"{bcfg['name']}: {bcfg['persona']}"
+
+
+def _recent_transcripts(meta, bid):
+    hist = (meta.get("recent_transcripts") or {}).get(bid) or []
+    out = [str(t).strip()[:200] for t in hist if str(t or "").strip()]
+    cur_v = ((meta.get("voices") or {}).get(bid) or {}).get("text")
+    if cur_v and str(cur_v).strip()[:200] not in out:
+        out.append(str(cur_v).strip()[:200])
+    for dp in meta.get("daily_posts") or []:
+        if dp.get("bot_id") == bid and dp.get("transcript"):
+            t = str(dp["transcript"]).strip()[:200]
+            if t not in out:
+                out.append(t)
+    return out[-3:]
+
+
+def _push_transcript(meta, bid, text):
+    txt = str(text or "").strip()[:260]
+    if not txt:
+        return
+    rt = dict(meta.get("recent_transcripts") or {})
+    cur = [str(x) for x in (rt.get(bid) or []) if str(x or "").strip() and str(x) != txt]
+    cur.append(txt)
+    rt[bid] = cur[-3:]
+    meta["recent_transcripts"] = rt
+
+
+def _pick_side(market, sel):
+    m, s = str(market or ""), str(sel or "")
+    if m in ("1X2", "DNB", "HT1X2") or m.startswith("AH"):
+        return {"1": "casa", "2": "ospite", "X": "pari"}.get(s)
+    if m == "DC":
+        return {"1X": "casa", "X2": "ospite"}.get(s)
+    if m == "COMBO":
+        return {"1": "casa", "2": "ospite", "X": "pari"}.get(s[:1])
+    if m.startswith(("OU", "HTOU")) or m == "GGNG" or m == "MG":
+        if s in ("Over", "GG") or (m == "MG" and s in ("3-5", "4-6")):
+            return "gol"
+        if s in ("Under", "NG") or (m == "MG" and s in ("1-2", "1-3")):
+            return "pochi"
+    return None
+
+
+_OPPOSITE_SIDE = {"casa": "ospite", "ospite": "casa", "gol": "pochi", "pochi": "gol"}
+
+
 def update(db, cfg=None):
     """Aggiorna le note vocali degli agenti e i post audio del giorno."""
     if usage.flag("ai_paused"):
@@ -193,13 +286,15 @@ def update(db, cfg=None):
             (row["id"],),
         )
         legs_s = ", ".join(
-            f"{l['home']}-{l['away']} (giocata {pick_text(l['market'], l['selection'])} a quota {l['odds']})"
+            f"{short_team(l['home'])}-{short_team(l['away'])} (giocata {pick_text(l['market'], l['selection'])} a quota {l['odds']})"
             for l in legs
         )
+        teams = [t for l in legs for t in (l.get("home"), l.get("away")) if t]
         pending_by_bot[bot_id] = {
             "slip_id": row["id"],
             "total_odds": row["total_odds"],
             "legs": legs_s,
+            "teams": teams,
             "written_post": (row.get("post") or row.get("note") or "").strip(),
         }
         cur_v = voices_meta.get(bot_id) or {}
@@ -209,22 +304,29 @@ def update(db, cfg=None):
             need_bots[bot_id] = pending_by_bot[bot_id]
 
     if need_bots:
-        req_lines = "\n".join(
-            f"- {bid} ({BOT_VOICES[bid]['name']}, carattere: {BOT_VOICES[bid]['persona']})\n"
-            f"  Memoria recente: {agent_memory.format_memory_for_prompt(db, bid) or 'nessuna nota'}\n"
-            f"  Schedina #{info['slip_id']} (quota {info['total_odds']}): {info['legs']}\n"
-            f"  Post scritto GIA' PUBBLICATO (VIETATO ripeterlo o parafrasarlo!): \"{info['written_post']}\""
-            for bid, info in need_bots.items()
-        )
+        req_blocks = []
+        for bid, info in need_bots.items():
+            mem_txt = agent_memory.format_memory_for_prompt(db, bid, focus_teams=info["teams"])
+            prev_t = _recent_transcripts(meta, bid)
+            prev_line = f"\n  Ultimi vocali già mandati (NON ripetere attacchi o giri di frase): {' | '.join(prev_t)}" if prev_t else ""
+            req_blocks.append(
+                f"- {bid} | {_bot_bio(bid)}\n"
+                f"  Memoria recente: {mem_txt or 'nessuna nota'}\n"
+                f"  Schedina #{info['slip_id']} (quota {info['total_odds']}): {info['legs']}\n"
+                f"  Post scritto GIÀ PUBBLICATO (VIETATO ripeterlo o parafrasarlo!): \"{info['written_post']}\"{prev_line}"
+            )
+        req_lines = "\n".join(req_blocks)
         v_prompt = (
-            "Sei l'autore dei retroscena VOCALI dei 6 protagonisti di CombiBet (gioco DEMO con soli euro virtuali).\n"
-            "ATTENZIONE: ogni utente ha GIA' LETTO il post scritto sotto la schedina! Quindi il vocale NON deve MAI "
+            "Sei l'autore delle note vocali dei 6 protagonisti di CombiBet (gioco DEMO con soli euro virtuali).\n"
+            "ATTENZIONE: ogni utente ha GIÀ LETTO il post scritto sotto la schedina! Il vocale NON deve MAI "
             "ripetere o riassumere le stesse frasi del post scritto.\n"
-            "Nel vocale (2-3 frasi spontanee parlate a braccio, max 45 parole, ZERO emoji, ZERO asterischi, ZERO sigle EV/xG) "
-            "racconta invece un RETROSCENA INEDITO a voce:\n"
-            "- qual e' l'incastro o la partita piu' delicata della schedina su cui hai avuto piu' dubbi,\n"
-            "- un dettaglio pratico su ritmo gara, fattore campo, gestione del rischio o piano B,\n"
-            "- inizia come un vero vocale WhatsApp/Telegram tra amici (es. 'Piccola confidenza al volo...', 'Vi dico la verita' su questa giocata...', 'Occhio a un dettaglio che non ho scritto...').\n"
+            "Scrivi 2-3 frasi spontanee (max 45 parole, ZERO emoji, ZERO asterischi, ZERO sigle EV/xG/Kelly) con tono "
+            "naturale da nota vocale WhatsApp tra amici appassionati di calcio:\n"
+            "- racconta un retroscena inedito (il dubbio più grosso, la partita che ti fa tremare di più, un dettaglio "
+            "pratico su ritmo gara, fattore campo o gestione della puntata),\n"
+            "- usa nomi brevi e naturali delle squadre (es. Brighton, Newcastle, PSG, Lipsia, mai i nomi burocratici completi),\n"
+            "- varia SEMPRE attacco e ritmo da un personaggio all'altro e rispetto ai vocali precedenti: VIETATI gli "
+            "incipit pre-cotti, le frasi fatte da speaker radiofonico e le formule ripetute.\n"
             f"Personaggi e schedine:\n{req_lines}\n"
             'Rispondi SOLO con JSON valido: {"voices": {"<bot_id>": "testo vocale inedito..."}}'
         )
@@ -233,22 +335,23 @@ def update(db, cfg=None):
         if not isinstance(v_map, dict):
             v_map = {}
 
-        for idx, (bot_id, info) in enumerate(need_bots.items()):
+        synthesized = 0
+        for bot_id, info in need_bots.items():
             bcfg = BOT_VOICES[bot_id]
             v_text = safe_public_text(str(v_map.get(bot_id) or "").strip())
             if not v_text:
-                v_text = (
-                    f"Piccola nota a voce sulla schedina {info['slip_id']}: occhio soprattutto ai ritmi del secondo tempo "
-                    "e non esagerate mai con gli importi virtuali!"
-                )
-            if idx > 0:
+                print(f"[podcast] vocale {bcfg['name']} assente o scartato dal filtro: salto senza fallback robotico")
+                continue
+            if synthesized > 0:
                 time.sleep(1.5)
             audio_bytes, ext, mime = synthesize_audio(
                 key,
                 [{"style": bcfg["style"], "text": v_text}],
                 voice=bcfg["voice"],
+                db=db,
             )
             if audio_bytes:
+                synthesized += 1
                 s_key = f"voice_{bot_id}.{ext}"
                 for old_ext in ("mp3", "wav"):
                     if old_ext != ext:
@@ -261,6 +364,7 @@ def update(db, cfg=None):
                         "voice": bcfg["voice"],
                         "name": bcfg["name"],
                     }
+                    _push_transcript(meta, bot_id, v_text)
                     if bot_id == "ia":
                         meta["sofia_slip_id"] = info["slip_id"]
                         meta["sofia_audio_url"] = f"data/audio/{s_key}"
@@ -270,15 +374,28 @@ def update(db, cfg=None):
     meta["voices"] = voices_meta
     db.set_meta("podcast_meta", meta)
 
-    # 2. Post Audio Giornalieri sul Feed (ogni giorno i 6 agenti consigliano a voce le partite del giorno)
-    today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    cur_daily = meta.get("daily_posts") or []
-    need_daily = force or meta.get("daily_date") != today_utc or len(cur_daily) < 4
-    if need_daily:
+    # 2. Post Audio Giornalieri sul Feed: rigenera SOLO i bot mancanti del giorno
+    today_utc = _today_utc()
+    existing_by_bot = {}
+    if not force and meta.get("daily_date") == today_utc:
+        for dp in meta.get("daily_posts") or []:
+            bid = dp.get("bot_id")
+            if bid not in BOT_VOICES or not dp.get("picks"):
+                continue
+            asset_name = os.path.basename(str(dp.get("audio_url") or ""))
+            if asset_name and db.one("SELECT 1 FROM assets WHERE key=?", (asset_name,)):
+                existing_by_bot[bid] = dp
+    missing_bots = [bid for bid in BOT_VOICES if bid not in existing_by_bot]
+    if missing_bots:
         try:
-            daily = _generate_daily_audio_posts(db, cfg, key, today_utc)
-            if daily:
-                meta["daily_posts"] = daily
+            new_daily = _generate_daily_audio_posts(
+                db, cfg, key, today_utc, target_bots=missing_bots, meta=meta
+            )
+            for dp in new_daily:
+                existing_by_bot[dp["bot_id"]] = dp
+            merged = [existing_by_bot[bid] for bid in BOT_VOICES if bid in existing_by_bot]
+            if merged:
+                meta["daily_posts"] = merged
                 meta["daily_date"] = today_utc
         except Exception as e:
             print(f"[podcast] post audio errore: {type(e).__name__}: {e}")
@@ -301,6 +418,16 @@ def _pick_daily_menu(db):
            LIMIT 18""",
         (now_iso,),
     )
+    market_caps = (
+        ("1X2", 3),
+        ("DC", 2),
+        ("OU2.5", 2),
+        ("GGNG", 2),
+        ("MG", 3),
+        ("COMBO", 3),
+        ("DNB", 2),
+        ("HT1X2", 3),
+    )
     ev_map = {}
     lines = []
     for r in rows:
@@ -316,16 +443,20 @@ def _pick_daily_menu(db):
             "league": r["league"], "kickoff": r["kickoff"], "odds": odds,
         }
         opts = []
-        for m in ("1X2", "DC", "OU2.5", "GGNG", "MG", "COMBO", "DNB", "HT1X2"):
+        for m, cap in market_caps:
+            fam = []
             for sel, books in (odds.get(m) or {}).items():
                 if not books:
                     continue
-                b_name, price = max(books.items(), key=lambda kv: kv[1])
+                _b_name, price = max(books.items(), key=lambda kv: kv[1])
                 if 1.20 <= price <= 6.50:
-                    opts.append(f"{m}:{sel}@{price:.2f}")
-                if len(opts) >= 12:
+                    fam.append((abs(price - 2.15), sel, price))
+            fam.sort(key=lambda x: x[0])
+            for _, sel, price in fam[:cap]:
+                opts.append(f"{m}:{sel}@{price:.2f}")
+                if len(opts) >= 22:
                     break
-            if len(opts) >= 12:
+            if len(opts) >= 22:
                 break
         if not opts:
             continue
@@ -337,7 +468,7 @@ def _pick_daily_menu(db):
         ass = ", ".join((it.get("assenze_casa") or [])[:2] + (it.get("assenze_ospite") or [])[:2])
         ass_txt = f" | assenti: {ass}" if ass else ""
         lines.append(
-            f"id={r['id']} | {r['home']} - {r['away']} ({r['league']}, {r['kickoff'][:16]})"
+            f"id={r['id']} | {short_team(r['home'])} - {short_team(r['away'])} ({r['league']}, {r['kickoff'][:16]})"
             f"{(' | ' + sint) if sint else ''}{ass_txt}{w_txt} | quote: {', '.join(opts)}"
         )
     return ev_map, "\n".join(lines[:16])
@@ -350,26 +481,64 @@ def _best_odd(books):
     return round(float(best_o), 2), best_b, (best_b == EST_BOOK)
 
 
-def _generate_daily_audio_posts(db, cfg, key, today_utc):
+def _generate_daily_audio_posts(db, cfg, key, today_utc, target_bots=None, meta=None):
     ev_map, menu_txt = _pick_daily_menu(db)
     if not menu_txt:
         return []
-    chars = "\n".join(
-        f"- {bid} ({BOT_VOICES[bid]['name']} — {BOT_VOICES[bid]['persona']}"
-        + (f" | Memoria: {agent_memory.format_memory_for_prompt(db, bid)}" if agent_memory.format_memory_for_prompt(db, bid) else "")
-        + ")"
-        for bid in BOT_VOICES
-    )
+    bots_to_gen = [bid for bid in (target_bots or list(BOT_VOICES)) if bid in BOT_VOICES]
+    if not bots_to_gen:
+        return []
+    meta = meta if isinstance(meta, dict) else {}
+
+    menu_teams = [t for ev in ev_map.values() for t in (ev.get("home"), ev.get("away")) if t]
+    pending_sides = {bid: {} for bid in bots_to_gen}
+    char_lines = []
+    for bid in bots_to_gen:
+        p_legs = db.q(
+            """SELECT l.event_id, l.market, l.selection, l.odds, e.home, e.away
+               FROM legs l JOIN slips s ON s.id=l.slip_id JOIN events e ON e.id=l.event_id
+               WHERE s.bot_id=? AND s.status='pending' ORDER BY s.id DESC, l.id ASC LIMIT 12""",
+            (bid,),
+        )
+        p_bits = []
+        bot_teams = set(menu_teams)
+        for pl in p_legs:
+            if pl.get("home"):
+                bot_teams.add(pl["home"])
+            if pl.get("away"):
+                bot_teams.add(pl["away"])
+            side = _pick_side(pl.get("market"), pl.get("selection"))
+            if side and pl.get("event_id"):
+                pending_sides[bid].setdefault(str(pl["event_id"]), set()).add(side)
+            p_bits.append(
+                f"{short_team(pl['home'])}-{short_team(pl['away'])} ({pick_text(pl['market'], pl['selection'])} @{float(pl.get('odds') or 0):.2f})"
+            )
+        pending_txt = "; ".join(p_bits) if p_bits else "nessuna schedina attiva"
+        mem_txt = agent_memory.format_memory_for_prompt(db, bid, focus_teams=bot_teams)
+        prev_t = _recent_transcripts(meta, bid)
+        prev_txt = f" | Ultimi vocali da NON ripetere: {' // '.join(prev_t)}" if prev_t else ""
+        char_lines.append(
+            f"- {bid} | {_bot_bio(bid)}"
+            f" | Schedina attiva oggi: {pending_txt}"
+            + (f" | Memoria: {mem_txt}" if mem_txt else "")
+            + prev_txt
+        )
+    chars = "\n".join(char_lines)
     prompt = (
         "Sei il regista dei Post Audio Giornalieri sul feed social di CombiBet (gioco DEMO con soli euro virtuali).\n"
-        "Ogni personaggio pubblica oggi un vero consiglio vocale sulle partite del giorno da giocare "
-        "(come una nota audio su un social: NON descrive vecchie schedine, ma consiglia le partite di oggi!).\n"
+        "Ogni personaggio manda una vera nota vocale di consigli sulle partite di oggi, come un vocale WhatsApp "
+        "tra amici appassionati di calcio (spontaneo, naturale, mai speaker radiofonico finto).\n"
         "REGOLE:\n"
-        "- Produci 6 post distinti, uno per ciascun bot_id indicato.\n"
-        "- Varia partite e mercati (1X2, Doppia Chance, Goal/NoGoal GG/NG, Under/Over, Multigol, Combo) tra un personaggio e l'altro!\n"
+        f"- Produci {len(bots_to_gen)} post distinti, uno per ciascun bot_id indicato.\n"
+        "- REGOLA FERREA DI COERENZA: NON consigliare MAI l'opposto di una partita che hai già giocato nella tua "
+        "schedina attiva; se la citi, sii coerente con la tua giocata!\n"
+        "- Varia partite e mercati (1X2, Doppia Chance, Goal/NoGoal GG/NG, Under/Over, Multigol, Combo, DNB, 1°T) "
+        "tra un personaggio e l'altro!\n"
+        "- Usa nomi brevi e naturali delle squadre (es. Brighton, Newcastle, PSG, Lipsia), mai i nomi burocratici completi.\n"
+        "- Niente incipit pre-cotti o frasi ripetute rispetto agli ultimi vocali elencati.\n"
         "- Ogni 'title' massimo 65 caratteri (accattivante).\n"
         "- Ogni 'transcript' deve suonare parlato a voce in italiano naturale (35-55 parole), ZERO emoji, ZERO asterischi, "
-        "ZERO sigle tecniche (EV/xG), citando chiaramente le partite e le giocate consigliate oggi (e ricordando con tono leggero i soldi virtuali).\n"
+        "ZERO sigle tecniche (EV/xG/Kelly), citando chiaramente le partite e le giocate consigliate oggi (e ricordando con tono leggero i soldi virtuali).\n"
         "- Ogni post ha 'picks': 2 o 3 selezioni ESATTE prese solo dal menu qui sotto (event_id, market, selection esatti).\n\n"
         f"Personaggi:\n{chars}\n\n"
         f"Partite di oggi disponibili:\n{menu_txt}\n\n"
@@ -384,28 +553,45 @@ def _generate_daily_audio_posts(db, cfg, key, today_utc):
     by_bot = {}
     for p in raw_posts:
         bid = str((p or {}).get("bot_id") or "").strip()
-        if bid in BOT_VOICES and bid not in by_bot:
+        if bid in bots_to_gen and bid not in by_bot:
             by_bot[bid] = p
 
     out = []
     now_ts = time.time()
-    for idx, (bid, bcfg) in enumerate(BOT_VOICES.items()):
-        p = by_bot.get(bid) or {}
+    for idx, bid in enumerate(bots_to_gen):
+        bcfg = BOT_VOICES[bid]
+        p = by_bot.get(bid)
+        if not isinstance(p, dict):
+            print(f"[podcast] post audio {bcfg['name']} non generato dall'LLM: salto")
+            continue
         transcript = safe_public_text(str(p.get("transcript") or "").strip())
         title = safe_public_text(str(p.get("title") or "").strip())[:90] or f"Il consiglio di {bcfg['name']} per oggi"
         if not transcript:
             continue
+        raw_picks = [pk for pk in (p.get("picks") or [])[:4] if isinstance(pk, dict)]
+        if not raw_picks:
+            print(f"[podcast] post audio {bcfg['name']} scartato: nessun pick indicato")
+            continue
         valid_picks = []
         seen_ev = set()
-        for pk in (p.get("picks") or [])[:4]:
-            eid = str((pk or {}).get("event_id") or "").strip()
-            mkt = str((pk or {}).get("market") or "").strip()
-            sel = str((pk or {}).get("selection") or "").strip()
+        dropped = False
+        for pk in raw_picks:
+            eid = str(pk.get("event_id") or "").strip()
+            mkt = str(pk.get("market") or "").strip()
+            sel = str(pk.get("selection") or "").strip()
             if not eid or eid in seen_ev or eid not in ev_map:
+                dropped = True
+                continue
+            p_side = _pick_side(mkt, sel)
+            my_sides = pending_sides.get(bid, {}).get(eid) or set()
+            if p_side and _OPPOSITE_SIDE.get(p_side) in my_sides:
+                print(f"[podcast] pick contraddittorio per {bcfg['name']} su {eid} ({mkt}:{sel}): scarto post")
+                dropped = True
                 continue
             books = (ev_map[eid]["odds"].get(mkt) or {}).get(sel)
             price, b_name, est = _best_odd(books)
             if not price or price <= 1.0:
+                dropped = True
                 continue
             seen_ev.add(eid)
             ev = ev_map[eid]
@@ -426,12 +612,20 @@ def _generate_daily_audio_posts(db, cfg, key, today_utc):
                 "estimated": est,
             })
 
+        if not valid_picks or dropped:
+            print(
+                f"[podcast] post audio {bcfg['name']} scartato per coerenza "
+                f"({len(valid_picks)}/{len(raw_picks)} pick validi)"
+            )
+            continue
+
         if out:
             time.sleep(1.5)
         audio_bytes, ext, mime = synthesize_audio(
             key,
             [{"style": bcfg["style"], "text": transcript}],
             voice=bcfg["voice"],
+            db=db,
         )
         if not audio_bytes:
             continue
@@ -442,6 +636,7 @@ def _generate_daily_audio_posts(db, cfg, key, today_utc):
         if not _save_asset(db, a_key, mime, audio_bytes):
             continue
 
+        _push_transcript(meta, bid, transcript)
         nick = PERSONAS[bid][1] if bid in PERSONAS else ""
         created_iso = datetime.fromtimestamp(now_ts - idx * 180, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         out.append({

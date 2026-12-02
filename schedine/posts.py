@@ -140,21 +140,41 @@ PERSONAS = {
                  "prezzo giusto; considera le multiple 'sparare a raffica a occhi chiusi'. Calmo, asciutto, qualche "
                  "parola bergamasca; quando sbaglia dice che 'il vento ha deviato il colpo'."),
     "ottimizza": ("Vera", "l'Ottimizzatrice",
-                  "data scientist milanese di 29 anni, entusiasta e pratica: ogni giorno mette in gara i modelli "
-                  "(mercato, Dixon-Coles, Gemini Decision) e usa quello che ha sbagliato meno, poi sceglie la schedina "
-                  "che fa crescere di piu' il saldo nel lungo periodo. Parla di 'modello vincente', 'errore medio', "
-                  "'Kelly', ma in modo semplice e simpatico; ammette volentieri quando un modello la delude."),
+                  "data scientist milanese di 29 anni, entusiasta e pratica: ogni giorno mette a confronto i vari "
+                  "metodi di lettura delle partite e usa il modello che ci azzecca di piu', poi dosa quanto puntare "
+                  "in base al vantaggio e al margine d'errore per far crescere il saldo nel tempo. Parla in modo "
+                  "semplice e simpatico, senza paroloni da manuale; ammette volentieri quando un'idea la delude."),
 }
 
-# Rivalita' e simpatie tra i nuovi e il resto della compagnia (per punzecchiarsi con un motivo)
+# Rivalita' simmetriche tra tutti i 27 agenti (ogni coppia e' coerente con i rispettivi caratteri)
 RIVALS = {
-    "ultra": ("conte", "broker"), "influ": ("ia", "giramondo"), "prof": ("bomber", "loco"),
-    "broker": ("value", "ultra"), "giramondo": ("influ", "bar"), "bomber": ("prof", "ansioso"),
-    "zen": ("ansioso", "broker"), "bar": ("primino", "ia"), "ansioso": ("loco", "bomber"),
+    "value": ("broker", "favoriti", "caos"),
+    "favoriti": ("value", "eretica", "loco"),
+    "goal": ("nonna", "contrario", "ingegnere"),
+    "ia": ("influ", "contrario", "loco"),
+    "caos": ("value", "cronista", "conte"),
+    "decision": ("ottimizza", "bar", "loco"),
+    "loco": ("favoriti", "ia", "decision", "prof", "cecchino"),
+    "nonna": ("goal", "conte", "ingegnere"),
+    "conte": ("caos", "nonna", "ultra"),
+    "contrario": ("goal", "ia", "giudice"),
+    "ultra": ("conte", "broker"),
+    "influ": ("ia", "giramondo"),
+    "prof": ("bomber", "primino", "loco"),
+    "broker": ("value", "ultra", "zen"),
+    "giramondo": ("influ", "bar"),
+    "bomber": ("prof", "ansioso"),
+    "zen": ("ansioso", "broker"),
+    "bar": ("decision", "giramondo", "primino", "cecchino"),
+    "ansioso": ("bomber", "zen", "ritardatario"),
     "primino": ("bar", "prof"),
-    "ingegnere": ("cronista", "loco"), "cronista": ("ingegnere", "caos"), "ritardatario": ("ansioso", "giudice"),
-    "giudice": ("loco", "eretica"), "eretica": ("giudice", "favoriti"),
-    "cecchino": ("loco", "bar"), "ottimizza": ("decision", "eretica"),
+    "ingegnere": ("cronista", "nonna", "goal"),
+    "cronista": ("ingegnere", "caos", "ritardatario"),
+    "ritardatario": ("ansioso", "giudice", "cronista"),
+    "giudice": ("contrario", "eretica", "ritardatario"),
+    "eretica": ("giudice", "favoriti", "ottimizza"),
+    "cecchino": ("loco", "bar"),
+    "ottimizza": ("decision", "eretica"),
 }
 
 # Carattere nelle conversazioni, come persone vere: quanto amano chiacchierare (talk 0-1), quanti scambi reggono
@@ -272,6 +292,9 @@ postasse sul proprio profilo. Ogni agente ha la sua voce:
 {personas}
 
 REGOLE (importantissime):
+- Parlate come PERSONE VERE al bar o su X/Threads: voce viva, spontanea, personale. Niente frasi fatte ripetute,
+  niente elogi a pappagallo, mai nominare le squadre col nome burocratico completo da tabellino (es. scrivi "Brighton",
+  "Newcastle", "Le Havre", "Lipsia", "PSG", "Atletico", mai "Brighton & Hove Albion" o "Le Havre AC").
 - Ogni testo deve essere DIVERSO da tutti gli altri e dai post recenti indicati: cambia attacco, struttura e parole.
   Vietato iniziare due testi nello stesso modo. Vietate frasi fatte generiche tipo "ho trovato una quota piu' alta del normale".
 - Cita sempre squadre e motivi CONCRETI presi dai dati (forma, casa/trasferta, assenze, notizie, classifica, derby...).
@@ -300,6 +323,103 @@ Schedine CHIUSE da commentare:
 Rispondi SOLO con JSON valido:
 {{"posts": [{{"id": 123, "testo": "..."}}], "reazioni": [{{"id": 99, "testo": "..."}}]}}
 """
+
+
+_SHORT_TEAM_MAP = {
+    "brighton & hove albion": "Brighton",
+    "brighton and hove albion": "Brighton",
+    "newcastle united": "Newcastle",
+    "le havre ac": "Le Havre",
+    "west ham united": "West Ham",
+    "wolverhampton wanderers": "Wolves",
+    "nottingham forest": "Forest",
+    "tottenham hotspur": "Tottenham",
+    "manchester united": "Man Utd",
+    "manchester city": "Man City",
+    "atletico madrid": "Atletico",
+    "atlético madrid": "Atletico",
+    "club atlético de madrid": "Atletico",
+    "paris saint-germain": "PSG",
+    "paris saint germain": "PSG",
+    "fc bayern münchen": "Bayern",
+    "fc bayern munchen": "Bayern",
+    "bayern munich": "Bayern",
+    "bayern münchen": "Bayern",
+    "borussia dortmund": "Dortmund",
+    "bayer leverkusen": "Leverkusen",
+    "bayer 04 leverkusen": "Leverkusen",
+    "rb leipzig": "Lipsia",
+    "inter milan": "Inter",
+    "fc internazionale milano": "Inter",
+    "internazionale": "Inter",
+    "ac milan": "Milan",
+    "as roma": "Roma",
+    "ss lazio": "Lazio",
+    "ssc napoli": "Napoli",
+    "afc bournemouth": "Bournemouth",
+    "sheffield united": "Sheffield Utd",
+    "leeds united": "Leeds",
+    "olympique de marseille": "Marsiglia",
+    "olympique marseille": "Marsiglia",
+    "olympique lyonnais": "Lione",
+    "eintracht frankfurt": "Eintracht",
+    "borussia mönchengladbach": "Gladbach",
+    "borussia monchengladbach": "Gladbach",
+    "vfb stuttgart": "Stoccarda",
+    "sporting cp": "Sporting",
+    "sporting lisbon": "Sporting",
+    "sl benfica": "Benfica",
+    "fc porto": "Porto",
+    "fc barcelona": "Barcellona",
+    "hellas verona": "Verona",
+    "atalanta bc": "Atalanta",
+    "acf fiorentina": "Fiorentina",
+    "us lecce": "Lecce",
+    "us sassuolo": "Sassuolo",
+    "cagliari calcio": "Cagliari",
+    "bologna fc": "Bologna",
+    "bologna fc 1909": "Bologna",
+    "torino fc": "Torino",
+    "udinese calcio": "Udinese",
+    "genoa cfc": "Genoa",
+    "como 1907": "Como",
+    "parma calcio 1913": "Parma",
+    "empoli fc": "Empoli",
+    "venezia fc": "Venezia",
+    "ac monza": "Monza",
+    "as monaco": "Monaco",
+}
+_TEAM_PREFIX_RE = re.compile(
+    r"^(?:FC|AC|AS|SS|SSC|SC|CF|SV|BSC|TSG|VfB|VfL|FSV|CD|UD|RC|RCD|CA|SD|AFC|ACF|US|SL|OGC|AJ|LOSC)\s+",
+    re.I,
+)
+_TEAM_SUFFIX_RE = re.compile(
+    r"\s+(?:FC|AC|SC|CF|SV|BSC|BC|CFC|Calcio|Hotspur|Albion)(?:\s+\d{2,4})?$",
+    re.I,
+)
+_TEAM_UNITED_RE = re.compile(r"\s+United$", re.I)
+
+
+def short_team(name):
+    """Trasforma i nomi ESPN burocratici in nomi brevi naturali da bar/social italiano."""
+    raw = re.sub(r"\s+", " ", str(name or "")).strip()
+    if not raw:
+        return ""
+    low = raw.lower()
+    if low in _SHORT_TEAM_MAP:
+        return _SHORT_TEAM_MAP[low]
+    out = raw
+    stripped = _TEAM_PREFIX_RE.sub("", out).strip()
+    if len(stripped) >= 4:
+        out = stripped
+    stripped = _TEAM_SUFFIX_RE.sub("", out).strip()
+    if len(stripped) >= 4:
+        out = stripped
+    if _TEAM_UNITED_RE.search(out):
+        cand = _TEAM_UNITED_RE.sub("", out).strip()
+        if len(cand) >= 5 and "." not in cand:
+            out = cand
+    return out
 
 
 def ensure_table(db):
@@ -360,7 +480,8 @@ def _slip_block(db, s, with_news=True):
         it = json.loads(l.get("intel") or "null") or {}
         dos = json.loads(l.get("dossier") or "null") or {}
         hs, as_ = dos.get("home_stats") or {}, dos.get("away_stats") or {}
-        bits = [f"  * {l['home']} - {l['away']} ({l['league']}): giocata = {pick_text(l['market'], l['selection'], l['home'], l['away'])}"]
+        home_s, away_s = short_team(l["home"]), short_team(l["away"])
+        bits = [f"  * {home_s} - {away_s} ({l['league']}): giocata = {pick_text(l['market'], l['selection'], home_s, away_s)}"]
         if s["status"] != "pending":
             sc = json.loads(l.get("score_json") or "null") or {}
             if sc.get("h") is not None:
@@ -374,9 +495,9 @@ def _slip_block(db, s, with_news=True):
             ass = (it.get("assenze_casa") or dos.get("injuries_home") or [])[:3]
             asa = (it.get("assenze_ospite") or dos.get("injuries_away") or [])[:3]
             if ass:
-                bits.append(f"assenti {l['home']}: {', '.join(map(str, ass))}")
+                bits.append(f"assenti {home_s}: {', '.join(map(str, ass))}")
             if asa:
-                bits.append(f"assenti {l['away']}: {', '.join(map(str, asa))}")
+                bits.append(f"assenti {away_s}: {', '.join(map(str, asa))}")
             sint = str(it.get("sintesi") or "").strip()
             if sint:
                 bits.append(f"notizie: {sint[:220]}")

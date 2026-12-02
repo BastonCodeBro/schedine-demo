@@ -177,34 +177,70 @@ def _repair_json(s):
 
 
 def _salvage_json(s):
-    """Ultima risorsa: tiene gli elementi scritti bene della lista principale e scarta solo quelli rotti
-    (o tagliati a meta' se la risposta si e' interrotta)."""
-    m = re.match(r'\s*\{\s*"([^"]+)"\s*:\s*\[', s)
-    if not m:
-        return None
-    key, dec, items, pos, keys0 = m.group(1), json.JSONDecoder(strict=False), [], m.end(), None
-    while True:
-        nxt = s.find("{", pos)
-        if nxt < 0:
-            break
-        try:
-            obj, end = dec.raw_decode(s, nxt)
-        except ValueError:
+    """Ultima risorsa: recupera gli elementi validi di tutte le liste top-level (es. 'testi' e 'ricordi')
+    scartando solo quelli rotti o tagliati a meta'."""
+    dec = json.JSONDecoder(strict=False)
+    out = {}
+    for m in re.finditer(r'"([a-zA-Z0-9_]+)"\s*:\s*\[', s):
+        key = m.group(1)
+        if key in out:
+            continue
+        pos = m.end()
+        items, keys0 = [], None
+        depth = 1
+        i = pos
+        n = len(s)
+        in_str = False
+        esc = False
+        end_arr = n
+        while i < n and depth > 0:
+            ch = s[i]
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+            else:
+                if ch == '"':
+                    in_str = True
+                elif ch == "[":
+                    depth += 1
+                elif ch == "]":
+                    depth -= 1
+                    if depth == 0:
+                        end_arr = i
+                        break
+            i += 1
+        chunk = s[pos:end_arr]
+        cpos = 0
+        while True:
+            nxt = chunk.find("{", cpos)
+            if nxt < 0:
+                break
             try:
-                frag_end = s.find("\n  }", nxt)
-                frag_end = s.find("}", nxt) if frag_end < 0 else frag_end + 4
-                obj = json.loads(_repair_json(s[nxt:frag_end]), strict=False)
-                end = frag_end
+                obj, end = dec.raw_decode(chunk, nxt)
             except ValueError:
-                pos = nxt + 1
-                continue
-        if isinstance(obj, dict) and (keys0 is None or len(set(obj) & keys0) >= max(1, len(keys0) // 2)):
-            keys0 = keys0 or set(obj)
-            items.append(obj)
-            pos = end
-        else:
-            pos = nxt + 1
-    return {key: items} if items else None
+                try:
+                    frag_end = chunk.find("\n  }", nxt)
+                    frag_end = chunk.find("}", nxt) if frag_end < 0 else frag_end + 4
+                    if frag_end < 0:
+                        break
+                    obj = json.loads(_repair_json(chunk[nxt:frag_end]), strict=False)
+                    end = frag_end
+                except ValueError:
+                    cpos = nxt + 1
+                    continue
+            if isinstance(obj, dict) and (keys0 is None or len(set(obj) & keys0) >= max(1, len(keys0) // 2)):
+                keys0 = keys0 or set(obj)
+                items.append(obj)
+                cpos = end
+            else:
+                cpos = nxt + 1
+        if items:
+            out[key] = items
+    return out or None
 
 
 def _parse_json_text(text):
@@ -406,7 +442,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                     use_search=use_search,
                     use_url_context=use_url,
                     thinking_level=thinking_level,
-                    temperature=0.95 if role == "posts" else 0.3,  # testi social piu' vari e umani
+                    temperature=0.95 if role == "posts" else (0.80 if role == "podcast" else 0.3),  # testi social e podcast piu' naturali
                     # mai aspettare un modello lento oltre il tempo rimasto: meglio passare al successivo
                     timeout=max(25, min(150, budget_s - (time.time() - started))),
                 )
@@ -526,7 +562,7 @@ def _try_external(ent, prompt, role, label, left, errors, pause, db):
     limit = ROLE_MAX_LATENCY.get(role, 60)
     timeout = max(20, min(left - 5, max(limit, _latency(db).get(tag, 0)) * 1.3 if ent.get("slow") else limit * 1.2))
     body = {"model": ent["model"], "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.95 if role == "posts" else 0.3, "max_tokens": 8192,
+            "temperature": 0.95 if role == "posts" else (0.80 if role == "podcast" else 0.3), "max_tokens": 8192,
             "response_format": {"type": "json_object"}}
     for attempt in range(2):
         t0 = time.time()
@@ -581,15 +617,20 @@ EXTRA_PER_EVENT = 11
 
 
 def _track_record(db, bot_id="ia"):
-    from . import agent_memory
-    from .learning import summary_for_ai
+    """Storico puramente quantitativo per guidare Sofia: nessuna memoria social/emotiva nel betting."""
+    from .learning import BotProfile, summary_for_ai
     base = summary_for_ai(db, bot_id)
     try:
-        mem = agent_memory.format_memory_for_prompt(db, bot_id)
-        if mem:
-            return f"{base}\nMemoria personale recente: {mem}"
+        rep = BotProfile(db, bot_id).report()
+        bits = []
+        if rep.get("avoided"):
+            bits.append("Evita / frena: " + ", ".join(rep["avoided"]))
+        if rep.get("favored"):
+            bits.append("Punti di forza: " + ", ".join(rep["favored"]))
+        if bits:
+            return base + "\nSintesi calibrazione: " + " | ".join(bits)
     except Exception as e:
-        print(f"[sofia] memoria non letta: {type(e).__name__}: {e}")
+        print(f"[sofia] profilo quantitativo non letto: {type(e).__name__}: {e}")
     return base
 
 
@@ -707,11 +748,11 @@ REGOLE FERREE DI QUALITÀ:
 4. Ragiona su un orizzonte di 2-3 giorni: puoi combinare partite di oggi, domani e dopodomani per costruire schedine solide e coinvolgenti:
    - "multipla": da 2 a 5 selezioni (doppie, triple, quadruple) su quote coerenti (1.30-3.20).
    - "sistema": da 3 a 5 selezioni con correzione d'errore ("2/3", "3/4", "4/5", "3/5"), integrali ("trixie", "yankee") oppure con fisse ("fisse", mettendo le 1-2 fisse come prime selezioni nella lista e specificando "fisse": 1 o 2).
-5. Verifica con la ricerca Google eventuali formazioni ufficiali o assenze dell'ultima ora se possibile.
+5. {search_hint}
 6. Se non trovi almeno 2 selezioni davvero convincenti, restituisci 0 schedine.
-7. USA TUTTI I MERCATI: per ogni partita scegli il mercato che esprime meglio la tua lettura (favorita che domina -> AH-1.5, HOU1.5 o SCORER sul suo bomber;
-   partita aperta -> GG, MG:3-5, COMBO o SCORER; partita bloccata -> NG, MG:1-3, Under o HTOU; outsider solida -> DC/DNB/AH+1.5).
-   Non fare schedine composte solo da 1X2 e Over/Under: varia i mercati tra le selezioni, includendo anche i Marcatori (SCORER) quando un attaccante in forma affronta una difesa fragile.
+7. USA I MERCATI PIÙ ADATTI: per ogni partita scegli il mercato che esprime meglio la tua lettura con quota competitiva (favorita netta -> 1X2, DNB, AH-1.5 o HOU1.5;
+   partita aperta -> GG, Over 2.5, MG:3-5 o COMBO; partita bloccata -> NG, MG:1-3, Under 2.5 o HTOU; outsider solida -> DC/DNB/AH+1.5).
+   Varia i mercati con buon senso senza forzare esiti ad alto margine: usa i Marcatori (SCORER) solo in via opzionale quando un bomber titolare in grande forma affronta una difesa fragile.
 
 Componi da 0 a {left} schedine (preferisci 1 sistema ragionato + 1 multipla, o 2 multiple/sistemi diversi).
 Puntata per schedina tra 1.0 e 3.5 (% del saldo).
@@ -736,6 +777,7 @@ def ask_gemini(cands, bankroll, used, ctx):
     from .dossier import dossier_guardrail
     from .markets import market_probabilities
     from .posts import safe_public_text
+    from .strategies.base import _learn
 
     db = ctx["db"]
     if not (gemini_key(ctx) or os.environ.get("NVIDIA_API_KEY") or os.environ.get("GROQ_API_KEY")):
@@ -748,8 +790,15 @@ def ask_gemini(cands, bankroll, used, ctx):
     if not index:
         return []
     left = min(ctx["left"], 3)
-    prompt = PROMPT.format(bankroll=bankroll, left=left, menu=menu, history=_track_record(db))
-    data, info = gemini_json(prompt, db, ctx.get("cfg"), search=True, label="sofia", role="sofia")
+    cfg = ctx.get("cfg")
+    paid_search = bool((cfg or {}).get("gemini_paid_search") or os.environ.get("GEMINI_PAID_SEARCH", "").lower() == "true")
+    search_hint = (
+        "Verifica con la ricerca Google eventuali formazioni ufficiali o assenze dell'ultima ora se possibile."
+        if paid_search else
+        "Basati SOLO sui dati e dossier forniti sopra: non inventare formazioni, infortuni o notizie non citati."
+    )
+    prompt = PROMPT.format(bankroll=bankroll, left=left, menu=menu, history=_track_record(db), search_hint=search_hint)
+    data, info = gemini_json(prompt, db, cfg, search=True, label="sofia", role="sofia")
     if data is None:
         db.set_meta("ai_status", "Errore Gemini (riprovo al prossimo giro). " + info)
         db.set_meta("ai_next_call", time.time() + 50 * 60)
@@ -770,6 +819,9 @@ def ask_gemini(cands, bankroll, used, ctx):
                 continue
             eid = c.event["id"]
             if eid in seen_slip or eid in used_in_call:
+                continue
+            learn_ok, _, _ = _learn(ctx, "ia", c)
+            if not learn_ok:
                 continue
             if eid not in mcache and ratings:
                 lam = ratings.predict(c.event)

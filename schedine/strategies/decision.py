@@ -10,6 +10,7 @@ from .base import (
     _multi_label,
     _unique_by_event,
     news_adj,
+    record_market_use,
 )
 
 
@@ -37,6 +38,11 @@ def _conf_key(market):
     return "1X2" if market in ("1X2", "DNB", "DC") else market
 
 
+def _check_val(checks, key, default):
+    v = (checks or {}).get(key)
+    return float(default) if v is None else float(v)
+
+
 def _dec_p(dec, view, market, sel):
     """Probabilita' dell'esito secondo una lettura ('ens' = media calibrata, 'full', 'stats', 'news')."""
     src = dec.get("probs") if view == "ens" else ((dec.get("views") or {}).get(view) or {}).get("probs")
@@ -44,9 +50,20 @@ def _dec_p(dec, view, market, sel):
     return float(p) if p is not None else None
 
 
+def _dec_p_raw(dec, view, market, sel):
+    """Probabilita' grezza pre-calibrazione secondo una lettura ('ens', 'full', 'stats', 'news')."""
+    if view == "ens":
+        src = dec.get("probs_raw") or dec.get("probs")
+    else:
+        vd = (dec.get("views") or {}).get(view) or {}
+        src = vd.get("probs_raw") or vd.get("probs")
+    p = ((src or {}).get(market) or {}).get(sel)
+    return float(p) if p is not None else None
+
+
 def _dec_checks(dec):
     ch = dec.get("checks") or {}
-    return (float(ch.get("trap_prob") or 0.5), float(ch.get("data_clarity") or 0.0))
+    return (_check_val(ch, "trap_prob", 0.5), _check_val(ch, "data_clarity", 0.0))
 
 
 def _dec_compose(bankroll, picks, ctx, *, pct, label, reason, cap=0.03, sys_min_odds=1.90):
@@ -83,7 +100,7 @@ class Davide(Bot):
         if not decisions:
             return []
         dcal = ctx.get("decision_cal") or {}
-        w_dec = float(dcal.get("blend_weight") or 0.32)
+        w_dec = float(dcal["blend_weight"]) if dcal.get("blend_weight") is not None else 0.32
         dossiers = ctx.get("dossiers") or {}
         mcache = {}
         pool = []
@@ -97,12 +114,12 @@ class Davide(Bot):
                 continue
             dec = decisions[eid]
             checks = dec.get("checks") or {}
-            trap_prob = float(checks.get("trap_prob") or 0.5)
-            data_clarity = float(checks.get("data_clarity") or 0.0)
-            home_edge = float(checks.get("home_edge") or 2.0)
-            goal_tempo = float(checks.get("goal_tempo") or 1.5)
-            home_risk = float(checks.get("home_risk") or 0.0)
-            away_risk = float(checks.get("away_risk") or 0.0)
+            trap_prob = _check_val(checks, "trap_prob", 0.5)
+            data_clarity = _check_val(checks, "data_clarity", 0.0)
+            home_edge = _check_val(checks, "home_edge", 2.0)
+            goal_tempo = _check_val(checks, "goal_tempo", 1.5)
+            home_risk = _check_val(checks, "home_risk", 0.0)
+            away_risk = _check_val(checks, "away_risk", 0.0)
             if trap_prob > 0.65 or data_clarity < 1.2 + _dec_extra_clarity(c.event):
                 continue
             if c.market == "OU3.5" and ((c.sel == "Over" and goal_tempo < 1.9) or (c.sel == "Under" and goal_tempo > 1.6)):
@@ -130,13 +147,13 @@ class Davide(Bot):
                 if goal_tempo > 1.45:
                     continue
 
-            conf = float((dec.get("conf") or {}).get(_conf_key(c.market)) or 0.0)
+            conf = _check_val(dec.get("conf"), _conf_key(c.market), 0.0)
             min_conf = 0.42 if c.market in ("1X2", "DNB", "DC") else 0.56
             if conf < min_conf:
                 continue
 
             p_dec = (dec.get("probs") or {}).get(c.market, {}).get(c.sel)
-            if not p_dec:
+            if p_dec is None:
                 continue
             p_mkt = c.sharp or c.prob
             gap = p_dec - p_mkt
@@ -156,7 +173,7 @@ class Davide(Bot):
             if not ok:
                 continue
             dos = dossiers.get(eid)
-            g_ok, g_pen, _ = dossier_guardrail(dos, item, c.market, c.sel, c.odds, model_p=p_dec, market_p=p_mkt)
+            g_ok, g_pen, _ = dossier_guardrail(dos, item, c.market, c.sel, c.odds, model_p=mp, market_p=p_mkt)
             if not g_ok:
                 continue
 
@@ -244,4 +261,5 @@ class Davide(Bot):
                 sm=_avg_sm(picks, lambda x: x[5]),
                 kind_label="Doppia Calibrata",
             ))
+        record_market_use(ctx, self.id, [c for _, legs, _, _ in out for c in legs])
         return out

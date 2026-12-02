@@ -191,7 +191,72 @@ function handleDeepLink() {
   }
 }
 
-/* ---------- Chat IA (assistente + microfono + carica schedina) ---------- */
+/* ---------- Chat con Sofia (persistenza + microfono + carica schedina) ---------- */
+const SOFIA_CHAT_KEY = "cb_sofia_chat_v1";
+const SOFIA_CHAT_MAX = 30;
+const SOFIA_CHAT_TTL = 24 * 3600 * 1000;
+let sofiaChatHydrated = false;
+let sofiaChatUid = "";
+
+function loadSofiaChat() {
+  const uid = ME?.id || "";
+  if (sofiaChatHydrated && sofiaChatUid === uid) return;
+  sofiaChatHydrated = true;
+  sofiaChatUid = uid;
+  try {
+    const raw = localStorage.getItem(SOFIA_CHAT_KEY);
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    if (!saved || !Array.isArray(saved.msgs) || !Number.isFinite(saved.ts)) return;
+    if (Date.now() - saved.ts > SOFIA_CHAT_TTL) {
+      localStorage.removeItem(SOFIA_CHAT_KEY);
+      return;
+    }
+    if (saved.uid && uid && saved.uid !== uid) {
+      SOFIA_CHAT.length = 0;
+      return;
+    }
+    const clean = saved.msgs
+      .filter(m => m && (m.role === "user" || m.role === "bot") && typeof m.text === "string" && m.text.trim() && !m.pending)
+      .slice(-SOFIA_CHAT_MAX)
+      .map(m => ({
+        role: m.role,
+        text: m.text.slice(0, 2000),
+        picks: Array.isArray(m.picks) ? m.picks.slice(0, 12) : [],
+      }));
+    if (clean.length) {
+      SOFIA_CHAT.length = 0;
+      SOFIA_CHAT.push(...clean);
+    }
+  } catch (e) {}
+}
+
+function saveSofiaChat() {
+  try {
+    const clean = SOFIA_CHAT
+      .filter(m => m && !m.pending && typeof m.text === "string" && m.text.trim())
+      .slice(-SOFIA_CHAT_MAX)
+      .map(m => ({
+        role: m.role,
+        text: m.text.slice(0, 2000),
+        picks: Array.isArray(m.picks) ? m.picks.slice(0, 12) : [],
+      }));
+    if (!clean.length) {
+      localStorage.removeItem(SOFIA_CHAT_KEY);
+      return;
+    }
+    localStorage.setItem(SOFIA_CHAT_KEY, JSON.stringify({
+      ts: Date.now(),
+      uid: ME?.id || "",
+      msgs: clean,
+    }));
+  } catch (e) {}
+}
+
+function clearSofiaChatStorage() {
+  try { localStorage.removeItem(SOFIA_CHAT_KEY); } catch (e) {}
+}
+
 function formatSofiaText(txt) {
   return esc(txt).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
 }
@@ -200,7 +265,16 @@ function localSofiaReply(msg) {
   if (CART.length && (q.includes("bozza") || q.includes("pensi") || q.includes("analiz") || q.includes("mia schedina"))) {
     const chk = analyzeCartAI();
     const lines = chk?.warns?.length ? chk.warns.map(w => `• ${w}`).join("\n") : "• Nessun campanello d'allarme sui dossier attuali.";
-    return { text: `Valutazione della tua bozza (${CART.length} selezioni): ${chk?.badge || "OK"} (~${chk?.probPct || "?"}%).\n${lines}`, picks: [] };
+    return { text: `Ho dato un'occhiata alla tua bozza (${CART.length} selezioni): ${chk?.badge || "OK"} (~${chk?.probPct || "?"}%).\n${lines}`, picks: [] };
+  }
+  const wantsSlip = /schedin|multipl|bollett|consigli|propon|cosa gioc|da giocare|pronostic|singol|tripla|\bdoppia\b(?! chance)|combinat|marcator|quota/.test(q);
+  if (!wantsSlip) {
+    if (/classifica|prim[oa]|saldo|collegh|chi vince/.test(q) && Array.isArray(S?.bots) && S.bots.length) {
+      const top = [...S.bots].sort((a, b) => (b.equity || 0) - (a.equity || 0)).slice(0, 5);
+      const rows = top.map((b, i) => `${i + 1}. **${b.name}** (${Math.round(b.equity || 0)} €, ROI ${b.roi >= 0 ? "+" : ""}${b.roi}%)`).join("\n");
+      return { text: `Ecco la top 5 del gruppo in questo momento:\n${rows}`, picks: [] };
+    }
+    return { text: "In questo momento fatico a collegarmi al server, ma sono qui! Chiedimi una schedina su misura o riprova tra qualche secondo per un'analisi completa.", picks: [] };
   }
   const evMap = playableEvents();
   const wantScorer = /marcat|segn|bomber|attaccant/.test(q);
@@ -247,11 +321,11 @@ function localSofiaReply(msg) {
   }
   if (!picks.length) return { text: "Al momento non ho quote aperte pronte per questa richiesta.", picks: [] };
   return {
-    text: `Ecco la proposta richiesta:\n${lines.join("\n")}\nQuota totale stimata: **${odd(tot)}** (solo euro virtuali).`,
+    text: `Ecco una proposta al volo dal palinsesto:\n${lines.join("\n")}\nQuota totale stimata: **${odd(tot)}** (solo euro virtuali).`,
     picks,
   };
 }
-function addPicksToCart(picks, fromWho = "dalla chat IA") {
+function addPicksToCart(picks, fromWho = "da Sofia") {
   if (!Array.isArray(picks) || !picks.length) return;
   const evMap = playableEvents();
   let added = 0;
@@ -278,7 +352,7 @@ function addPicksToCart(picks, fromWho = "dalla chat IA") {
   goToSlip();
 }
 function loadSofiaPicks(picks) {
-  addPicksToCart(picks, "dalla chat IA");
+  addPicksToCart(picks, "da Sofia");
 }
 function renderSofiaChat() {
   const log = $("sofiaLog"), form = $("sofiaForm"), chipsBox = $("sofiaChips");
@@ -286,23 +360,30 @@ function renderSofiaChat() {
   if (isGuest()) {
     if (chipsBox) chipsBox.innerHTML = "";
     if (form) form.hidden = true;
-    log.innerHTML = guestWallHTML("La chat IA è per gli iscritti",
-      "Registrati gratis per chiedere alla chat IA schedine su misura (quota, partite, marcatori), assenze e un parere sulle tue giocate.");
-    wireGuestWall(log, "usare la chat IA");
+    log.innerHTML = guestWallHTML("La chat con Sofia è per gli iscritti",
+      "Registrati gratis per parlare con Sofia: schedine su misura (quota, partite, marcatori), assenze, classifica del gruppo e un parere sulle tue giocate.");
+    wireGuestWall(log, "chattare con Sofia");
     return;
   }
   if (form) form.hidden = false;
+  loadSofiaChat();
   const chips = [
     "Schedina quota 100",
     "Consigliami 2 marcatori per oggi",
     "Schedina da 3 partite per oggi",
     "Chi ha assenze pesanti oggi?",
+    "Come va la classifica del gruppo?",
     ...(CART.length ? ["Cosa ne pensi della mia schedina?"] : []),
   ];
   chipsBox.innerHTML = chips.map(c => `<button type="button" class="seg" data-sc="${esc(c)}">${esc(c)}</button>`).join("");
   chipsBox.querySelectorAll("[data-sc]").forEach(b => b.onclick = () => sendSofiaMsg(b.dataset.sc));
   if (!SOFIA_CHAT.length) {
-    SOFIA_CHAT.push({ role: "bot", text: "Ciao! Chiedimi una schedina su misura (quota totale, numero di partite, campionato o marcatori), info sulle assenze o un parere sulla tua bozza. Puoi anche chiedermi di modificare la schedina che ti ho proposto.", picks: [] });
+    const hi = ME?.username ? `Ciao ${ME.username}!` : "Ciao!";
+    SOFIA_CHAT.push({
+      role: "bot",
+      text: `${hi} Sono Sofia 👋 Dimmi pure cosa hai in mente: una schedina su misura, quote e assenze di oggi, un parere sulla tua bozza o vuoi sapere cosa stanno giocando gli altri del gruppo?`,
+      picks: [],
+    });
   }
   const evMap = playableEvents();
   log.innerHTML = SOFIA_CHAT.map((m, idx) => {
@@ -324,16 +405,18 @@ function renderSofiaChat() {
   log.scrollTop = log.scrollHeight;
 }
 async function sendSofiaMsg(text) {
-  if (isGuest()) { askSignup("usare la chat IA"); return; }
+  if (isGuest()) { askSignup("chattare con Sofia"); return; }
   const q = String(text || "").trim();
   if (!q) return;
+  loadSofiaChat();
   const history = SOFIA_CHAT.filter(m => !m.pending).slice(-8).map(m => ({
     role: m.role,
     text: String(m.text || "").slice(0, 600),
     picks: Array.isArray(m.picks) ? m.picks.map(p => ({ event_id: p.event_id, market: p.market, selection: p.selection })) : [],
   }));
+  while (SOFIA_CHAT.length >= SOFIA_CHAT_MAX - 1) SOFIA_CHAT.shift();
   SOFIA_CHAT.push({ role: "user", text: q });
-  const waitIdx = SOFIA_CHAT.push({ role: "bot", text: "Sto studiando palinsesto, marcatori e quote...", picks: [], pending: true }) - 1;
+  const waitIdx = SOFIA_CHAT.push({ role: "bot", text: "Sto dando un'occhiata a quote, dossier e spogliatoi…", picks: [], pending: true }) - 1;
   $("sofiaInput").value = "";
   $("sofiaSend").disabled = true;
   renderSofiaChat();
@@ -357,12 +440,15 @@ async function sendSofiaMsg(text) {
     picks = fb.picks || [];
   }
   SOFIA_CHAT[waitIdx] = { role: "bot", text: reply, picks };
+  if (SOFIA_CHAT.length > SOFIA_CHAT_MAX) SOFIA_CHAT.splice(0, SOFIA_CHAT.length - SOFIA_CHAT_MAX);
+  saveSofiaChat();
   $("sofiaSend").disabled = false;
   renderSofiaChat();
 }
 if ($("sofiaReset")) $("sofiaReset").onclick = () => {
   stopSofiaChatAudio();
   SOFIA_CHAT.length = 0;
+  clearSofiaChatStorage();
   renderSofiaChat();
   $("sofiaInput")?.focus();
 };

@@ -10,8 +10,8 @@ separate della stessa partita, perche' la Decisions API rende meglio quando rice
 
 La media pesata delle tre letture (ensemble) e' la lettura di Davide; le letture singole le usano gli agenti
 che giocano su un aspetto preciso (Ugo i numeri, Lorenza l'effetto delle notizie, Gianna l'unanimita'...).
-Ogni lettura risponde a 14 domande (1X2, Over 1.5/2.5/3.5, Goal/No Goal, gol di casa e ospite, gol nel primo
-tempo, vantaggio, ritmo, rischi, trappola, chiarezza): le domande in piu' costano solo il proprio testo,
+Ogni lettura completa risponde a 13 domande (1X2, Over 1.5/2.5/3.5, Goal/No Goal, gol di casa e ospite,
+vantaggio, ritmo, rischi casa/ospite, trappola, chiarezza): le domande in piu' costano solo il proprio testo,
 perche' l'input condiviso si conta una volta per richiesta.
 
 Le partite si rivalutano quando i dati cambiano: ogni 4 ore sotto le 14 ore dal fischio d'inizio, ogni 16
@@ -147,8 +147,8 @@ def gemini_decide(input_text, questions, db, cfg=None, label="decision", timeout
     for attempt in range(3):
         _throttle(est)
         try:
-            _count_call(db)
             resp = _post_decision(key, body, timeout=timeout)
+            _count_call(db)
             used = int(((resp or {}).get("usage") or {}).get("total_input_tokens") or est)
             _window.append((time.time(), used))
             return resp, None
@@ -337,8 +337,6 @@ def _news(it):
         bits.append(f"Summary: {it['sintesi']}")
     if it.get("notizie_chiave"):
         bits.append("Key facts: " + "; ".join(str(x) for x in it["notizie_chiave"][:4]))
-    if it.get("sconsigliato_su"):
-        bits.append("Red flags on outcomes: " + ", ".join(str(x) for x in it["sconsigliato_su"]))
     if it.get("fiducia") is not None:
         try:
             bits.append(f"News reliability: {round(float(it['fiducia']) * 100)}%")
@@ -354,7 +352,7 @@ def _injuries(dos, it):
 
 
 def _build_blind_input(ev, dos, intel_item):
-    """Lettura completa: tutto il Dossier, ESCLUDENDO tassativamente quote e mercato."""
+    """Lettura completa: tutto il Dossier, ESCLUDENDO tassativamente quote, mercato e consigli bookmaker."""
     dos = dos or {}
     inj_h, inj_a = _injuries(dos, intel_item)
     parts = _header(ev) + [
@@ -364,7 +362,6 @@ def _build_blind_input(ev, dos, intel_item):
         _h2h(dos), _dixon(dos),
         ("AUTOMATIC_FLAGS: " + ", ".join(dos["flags"])) if dos.get("flags") else None,
         _weather(dos), *_lineups(dos),
-        f"STAT_NOTE: {dos['af_advice']}" if dos.get("af_advice") else None,
         _news(intel_item),
     ]
     return "\n".join(p for p in parts if p)
@@ -378,7 +375,6 @@ def _build_stats_input(ev, dos):
         _fmt_team("HOME", ev["home"], dos.get("home_stats") or {}, dos.get("rank_home") or {}, dos.get("espn_form_home"), None),
         _fmt_team("AWAY", ev["away"], dos.get("away_stats") or {}, dos.get("rank_away") or {}, dos.get("espn_form_away"), None),
         _h2h(dos), _dixon(dos), _weather(dos),
-        f"STAT_NOTE: {dos['af_advice']}" if dos.get("af_advice") else None,
     ]
     return "\n".join(p for p in parts if p)
 
@@ -492,34 +488,44 @@ def _derive(p1, px, p2, binaries):
     return probs
 
 
+def _num(d, key, default):
+    val = (d or {}).get(key)
+    if val is None:
+        return float(default)
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return float(default)
+
+
 def _parse_answers(resp):
     """Una lettura: probabilita', fiducia e controlli dalle risposte della Decisions API."""
     ans = (resp or {}).get("answers") or {}
     r1 = ans.get("result_1x2") or {}
     pr = r1.get("probabilities") or {}
-    p1 = float(pr.get("home_win") or 0.0)
-    px = float(pr.get("draw") or 0.0)
-    p2 = float(pr.get("away_win") or 0.0)
+    p1 = _num(pr, "home_win", 0.0)
+    px = _num(pr, "draw", 0.0)
+    p2 = _num(pr, "away_win", 0.0)
     defaults = {"OU1.5": 0.72, "OU2.5": 0.5, "OU3.5": 0.28, "GGNG": 0.5, "HOU0.5": 0.75, "AOU0.5": 0.66}
     binaries, conf = {}, {}
     for q, mkt in BIN_QUESTIONS.items():
         a = ans.get(q)
         if not a:
             continue
-        p = _clip(a.get("noul") if a.get("noul") is not None else defaults[mkt])
+        p = _clip(_num(a, "noul", defaults[mkt]))
         binaries[mkt] = p
-        conf[mkt] = round(float(a.get("confidence") or max(p, 1.0 - p)), 4)
+        conf[mkt] = round(_num(a, "confidence", max(p, 1.0 - p)), 4)
     probs = _derive(p1, px, p2, binaries)
     if not probs:
         return None
-    conf["1X2"] = round(float(r1.get("confidence") or max(probs["1X2"].values())), 4)
+    conf["1X2"] = round(_num(r1, "confidence", max(probs["1X2"].values())), 4)
     checks = None if "home_edge" not in ans else {
-        "home_edge": round(float((ans.get("home_edge") or {}).get("score") or 2.0), 3),
-        "goal_tempo": round(float((ans.get("goal_tempo") or {}).get("score") or 1.5), 3),
-        "home_risk": round(float((ans.get("home_risk") or {}).get("score") or 1.0), 3),
-        "away_risk": round(float((ans.get("away_risk") or {}).get("score") or 1.0), 3),
-        "trap_prob": round(float((ans.get("trap_match") or {}).get("noul") or 0.5), 3),
-        "data_clarity": round(float((ans.get("data_clarity") or {}).get("score") or 1.5), 3),
+        "home_edge": round(_num(ans.get("home_edge"), "score", 2.0), 3),
+        "goal_tempo": round(_num(ans.get("goal_tempo"), "score", 1.5), 3),
+        "home_risk": round(_num(ans.get("home_risk"), "score", 1.0), 3),
+        "away_risk": round(_num(ans.get("away_risk"), "score", 1.0), 3),
+        "trap_prob": round(_num(ans.get("trap_match"), "noul", 0.5), 3),
+        "data_clarity": round(_num(ans.get("data_clarity"), "score", 1.5), 3),
     }
     tokens = int(((resp or {}).get("usage") or {}).get("total_input_tokens") or 0)
     return {"probs": probs, "conf": conf, "checks": checks, "tokens": tokens}
@@ -539,8 +545,9 @@ def _ensemble(views):
     return _derive(one["1"], one["X"], one["2"], binaries)
 
 
-def _t_multi(p, a):
-    q = {k: max(1e-4, float(v)) ** a for k, v in p.items()}
+def _t_multi(p, a, bias=None):
+    bias = bias or {}
+    q = {k: math.exp(a * math.log(max(1e-4, float(v))) + float(bias.get(k, 0.0))) for k, v in p.items()}
     s = sum(q.values())
     return {k: v / s for k, v in q.items()}
 
@@ -552,13 +559,13 @@ def _t_bin(p, a, b):
 
 
 def calibrate_probs(probs, params):
-    """Applica la calibrazione imparata dai risultati: temperatura sull'1X2, logistica sui binari."""
+    """Applica la calibrazione imparata dai risultati: temperatura (+ eventuale bias) sull'1X2, logistica sui binari."""
     if not probs or not params:
         return probs
     one = probs.get("1X2")
     if one and all(k in one for k in ("1", "X", "2")):
         if params.get("1X2"):
-            one = _t_multi(one, params["1X2"]["a"])
+            one = _t_multi(one, params["1X2"]["a"], params["1X2"].get("b"))
         p1, px, p2 = float(one["1"]), float(one["X"]), float(one["2"])
     else:
         return probs
@@ -894,6 +901,7 @@ def news_relevance(db, ev, lines, cfg=None):
     resp, err = gemini_decide(json.dumps(payload, ensure_ascii=False), questions, db, cfg=cfg, label="decision:news")
     if err or not resp:
         return None
-    p = round(float(((resp.get("answers") or {}).get("relevant") or {}).get("noul") or 0.0), 3)
+    p = round(_num((resp.get("answers") or {}).get("relevant"), "noul", 0.0), 3)
     db.x("INSERT OR REPLACE INTO decision_cls(key, at, data) VALUES(?,?,?)", (key, time.time(), json.dumps({"p": p})))
+    db.x("DELETE FROM decision_cls WHERE at < ?", (time.time() - 10 * 86400,))
     return p

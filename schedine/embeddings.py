@@ -1,22 +1,46 @@
-"""Similarita' semantica tra partite via Google Gemini Embedding 2 (piano gratuito).
+"""Similarita' statistica tra partite via k-NN numerico locale (0 chiamate API).
 
-Indicizza il profilo tecnico (senza quote) delle partite dei campionati principali
-con `gemini-embedding-2` (256 dimensioni L2-normalizzate, ~1 KB per partita in SQLite)
-e trova precedenti storici simili gia' conclusi per arricchire Dossier, Sofia e UI.
+Calcola un vettore numerico standardizzato locale dalle feature quantitative del Dossier
+(forma, gol fatti/subiti, rendimento casa/trasferta, differenza classifica, gol attesi
+Dixon-Coles, tassi Over 2.5 e GG, tipo competizione) salvato in SQLite (`match_embeddings`,
+14 float32 L2-normalizzati = 56 byte per partita) e trova i precedenti storici piu' simili
+gia' conclusi per arricchire Dossier, Sofia e UI.
 """
 import json
 import math
-import os
 import struct
 import time
-import urllib.error
-import urllib.request
 from datetime import datetime, timedelta, timezone
 
 from .dossier import CORE_LEAGUES
 
-BATCH_EMBED_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-2:batchEmbedContents"
-DIM = 256
+# Versione v2: 14 feature quantitative standardizzate (vecchi vettori Gemini 256-dim vengono ignorati/rigenerati)
+VEC_VERSION = "v2"
+DIM = 14
+
+CUP_LEAGUES = {"775", "776", "20296", "606", "3956", "3918", "3920", "3951", "3954"}
+CUP_WORDS = ("cup", "coppa", "copa", "pokal", "coupe", "champions", "europa", "conference", "libertadores")
+
+
+def _clip(x, lo=-3.0, hi=3.0):
+    return min(hi, max(lo, float(x)))
+
+
+def _form_ppg(form_str):
+    """Fallback PPG dalla stringa forma ESPN (es. 'WWDLW')."""
+    if not form_str:
+        return None
+    pts, n = 0, 0
+    for ch in str(form_str).upper():
+        if ch == "W":
+            pts += 3
+            n += 1
+        elif ch == "D":
+            pts += 1
+            n += 1
+        elif ch == "L":
+            n += 1
+    return (pts / n) if n else None
 
 
 def pack_vec(vec):
@@ -38,7 +62,80 @@ def cosine_sim(a, b):
     return sum(x * y for x, y in zip(a, b))
 
 
+def _is_cup(ev):
+    if str(ev.get("league_key") or "") in CUP_LEAGUES:
+        return True
+    lg = str(ev.get("league") or "").lower()
+    return any(w in lg for w in CUP_WORDS)
+
+
+def build_feature_vec(ev, dos):
+    """Estrae il vettore numerico standardizzato a 14 dimensioni dal Dossier (senza quote).
+
+    Restituisce None se il Dossier non contiene segnali quantitativi sufficienti.
+    """
+    dos = dos or {}
+    hs = dos.get("home_stats") or {}
+    aws = dos.get("away_stats") or {}
+    rh = dos.get("rank_home") or {}
+    ra = dos.get("rank_away") or {}
+    ex = ev.get("extra") or {}
+
+    has_stats = hs.get("n", 0) >= 3 or aws.get("n", 0) >= 3
+    has_model = dos.get("model_lh") is not None and dos.get("model_la") is not None
+    has_rank = bool(rh.get("rank") and ra.get("rank"))
+    if not (has_stats or has_model or has_rank):
+        return None
+
+    ppg_h = float(hs["ppg5"]) if hs.get("n") else (_form_ppg(dos.get("espn_form_home")) or 1.35)
+    ppg_a = float(aws["ppg5"]) if aws.get("n") else (_form_ppg(dos.get("espn_form_away")) or 1.35)
+    gf_h = float(hs.get("gf5", 1.35)) if hs.get("n") else 1.35
+    ga_h = float(hs.get("ga5", 1.30)) if hs.get("n") else 1.30
+    gf_a = float(aws.get("gf5", 1.30)) if aws.get("n") else 1.30
+    ga_a = float(aws.get("ga5", 1.35)) if aws.get("n") else 1.35
+
+    split_h = float(hs.get("split_ppg", ppg_h)) if hs.get("split_n") else ppg_h
+    split_a = float(aws.get("split_ppg", ppg_a)) if aws.get("split_n") else ppg_a
+
+    rank_diff = 0.0
+    if has_rank:
+        try:
+            tot = max(10.0, float(rh.get("total") or ra.get("total") or 20.0))
+            rank_diff = ((float(ra["rank"]) - float(rh["rank"])) / tot) * 2.5
+        except (TypeError, ValueError):
+            rank_diff = 0.0
+
+    lh = float(dos["model_lh"]) if dos.get("model_lh") is not None else float(ex.get("lh") or 1.45)
+    la = float(dos["model_la"]) if dos.get("model_la") is not None else float(ex.get("la") or 1.15)
+
+    ov_h = float(hs.get("over25_10", 0.50)) if hs.get("n") else 0.50
+    ov_a = float(aws.get("over25_10", 0.50)) if aws.get("n") else 0.50
+    gg_h = float(hs.get("btts_10", 0.50)) if hs.get("n") else 0.50
+    gg_a = float(aws.get("btts_10", 0.50)) if aws.get("n") else 0.50
+
+    vec = [
+        _clip((ppg_h - 1.35) / 0.75),
+        _clip((ppg_a - 1.35) / 0.75),
+        _clip((gf_h - 1.35) / 0.70),
+        _clip((ga_h - 1.30) / 0.70),
+        _clip((gf_a - 1.30) / 0.70),
+        _clip((ga_a - 1.35) / 0.70),
+        _clip(((split_h - split_a) - 0.35) / 0.90),
+        _clip(rank_diff),
+        _clip((lh - 1.45) / 0.55),
+        _clip((la - 1.15) / 0.55),
+        _clip(((lh - la) - 0.30) / 0.80),
+        _clip((0.5 * (ov_h + ov_a) - 0.50) / 0.22),
+        _clip((0.5 * (gg_h + gg_a) - 0.50) / 0.22),
+        0.8 if _is_cup(ev) else -0.2,
+    ]
+    if sum(x * x for x in vec) < 1e-6:
+        return None
+    return vec
+
+
 def build_profile_text(ev, dos):
+    """Rappresentazione testuale compatta del profilo tecnico (mantenuta per compatibilita'/debug)."""
     dos = dos or {}
     hs = dos.get("home_stats") or {}
     aws = dos.get("away_stats") or {}
@@ -50,48 +147,12 @@ def build_profile_text(ev, dos):
             rank_diff = str(int(ra["rank"]) - int(rh["rank"]))
         except (TypeError, ValueError):
             pass
-    w = dos.get("weather") or {}
-    w_txt = f"{w.get('label', '')} rain={w.get('rain_mm', 0)} wind={w.get('wind_kmh', 0)}" if w else "n/a"
     return (
-        f"task: sentence similarity | query: league={ev.get('league', '')} ({ev.get('country', '')}) | "
-        f"rank_diff={rank_diff or 'n/a'} | "
-        f"form_home={hs.get('form5', '?')} ppg={hs.get('ppg5', 0):.2f} gf={hs.get('gf5', 0):.2f} ga={hs.get('ga5', 0):.2f} | "
-        f"form_away={aws.get('form5', '?')} ppg={aws.get('ppg5', 0):.2f} gf={aws.get('gf5', 0):.2f} ga={aws.get('ga5', 0):.2f} | "
-        f"split_home={hs.get('split_ppg', 0):.2f} split_away={aws.get('split_ppg', 0):.2f} | "
-        f"over25_home={round(hs.get('over25_10', 0.5) * 100)}% over25_away={round(aws.get('over25_10', 0.5) * 100)}% | "
-        f"dixon_coles={dos.get('model_lh', '?')}-{dos.get('model_la', '?')} | "
-        f"rest={hs.get('rest_days', '?')}d/{aws.get('rest_days', '?')}d | "
-        f"weather={w_txt} | flags={','.join(dos.get('flags') or ())}"
+        f"league={ev.get('league', '')} ({ev.get('country', '')}) | rank_diff={rank_diff or 'n/a'} | "
+        f"home ppg={hs.get('ppg5', 0):.2f} gf={hs.get('gf5', 0):.2f} ga={hs.get('ga5', 0):.2f} | "
+        f"away ppg={aws.get('ppg5', 0):.2f} gf={aws.get('gf5', 0):.2f} ga={aws.get('ga5', 0):.2f} | "
+        f"dixon={dos.get('model_lh', '?')}-{dos.get('model_la', '?')}"
     )
-
-
-def _embed_batch(key, texts):
-    """Calcola gli embedding di un elenco di profili in una sola chiamata HTTP batch."""
-    if not texts:
-        return []
-    body = {
-        "requests": [
-            {
-                "model": "models/gemini-embedding-2",
-                "content": {"parts": [{"text": t}]},
-                "outputDimensionality": DIM,
-            }
-            for t in texts
-        ]
-    }
-    req = urllib.request.Request(
-        BATCH_EMBED_URL,
-        data=json.dumps(body).encode("utf-8"),
-        method="POST",
-        headers={"Content-Type": "application/json", "x-goog-api-key": key},
-    )
-    with urllib.request.urlopen(req, timeout=30) as r:
-        data = json.loads(r.read().decode("utf-8"))
-    out = []
-    for emb in (data.get("embeddings") or []):
-        vals = (emb or {}).get("values") or []
-        out.append(vals if len(vals) >= 64 else None)
-    return out
 
 
 def sync_scores(db):
@@ -123,15 +184,17 @@ def sync_scores(db):
             db.conn.commit()
 
 
-def compute_similar(open_rows, hist_rows, min_sim=0.72, top_k=8):
+def compute_similar(open_rows, hist_rows, min_sim=0.70, top_k=8):
     """Calcola statistiche dai precedenti storici piu' simili per ciascuna partita aperta."""
     if len(hist_rows) < 3:
         return {}
     out = {}
     for eid, vec in open_rows.items():
+        if not vec or len(vec) != DIM:
+            continue
         scored = []
         for h in hist_rows:
-            if h["event_id"] == eid:
+            if h["event_id"] == eid or len(h["vec"]) != DIM:
                 continue
             sim = cosine_sim(vec, h["vec"])
             if sim >= min_sim:
@@ -174,66 +237,59 @@ def compute_similar(open_rows, hist_rows, min_sim=0.72, top_k=8):
     return out
 
 
-def update_and_match(db, open_events, dossiers, cfg=None, max_calls=20):
-    """Indicizza le nuove partite Core League (se GEMINI_API_KEY presente) e calcola i precedenti simili."""
-    from . import usage
-    if usage.flag("ai_paused"):
-        return {}
+def update_and_match(db, open_events, dossiers, cfg=None, key=None, max_calls=200):
+    """Indicizza le partite con vettori numerici locali (0 chiamate API) e calcola i precedenti simili."""
     sync_scores(db)
-    key = os.environ.get("GEMINI_API_KEY") or (cfg or {}).get("gemini_api_key", "")
-    existing = {
-        r["event_id"]: unpack_vec(r["vec"])
-        for r in db.q("SELECT event_id, vec FROM match_embeddings")
-        if r.get("vec")
-    }
+    dossiers = dossiers or {}
+    now = datetime.now(timezone.utc)
+    lo = (now - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M")
+    hi = (now + timedelta(hours=72)).strftime("%Y-%m-%dT%H:%M")
 
-    blocked_until = float(db.get_meta("embed_blocked_until", 0) or 0)
-    if key and time.time() >= blocked_until:
-        now = datetime.now(timezone.utc)
-        lo = (now - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M")
-        hi = (now + timedelta(hours=72)).strftime("%Y-%m-%dT%H:%M")
-        todo = [
-            ev for ev in open_events
-            if ev.get("league_key") in CORE_LEAGUES
-            and ev["id"] in dossiers
-            and ev["id"] not in existing
-            and lo < (ev.get("kickoff") or "")[:16] <= hi
-        ][:max_calls]
+    # Ricalcola localmente i vettori v2 (veloce e aggiornato con rank/forma recenti)
+    open_vecs = {}
+    rows_to_save = []
+    now_ts = time.time()
+    count = 0
+    for ev in open_events:
+        eid = ev["id"]
+        if eid not in dossiers:
+            continue
+        if ev.get("league_key") not in CORE_LEAGUES and not dossiers[eid].get("is_core"):
+            continue
+        if not (lo < (ev.get("kickoff") or "")[:16] <= hi):
+            continue
+        if max_calls and count >= max_calls:
+            break
+        vec = build_feature_vec(ev, dossiers[eid])
+        if not vec:
+            continue
+        blob = pack_vec(vec)
+        open_vecs[eid] = unpack_vec(blob)
+        rows_to_save.append((
+            eid, (ev.get("kickoff") or "")[:10], ev.get("league_key", ""),
+            ev["home"], ev["away"], None, blob, now_ts,
+        ))
+        count += 1
 
-        if todo:
-            try:
-                texts = [build_profile_text(ev, dossiers[ev["id"]]) for ev in todo]
-                vecs = _embed_batch(key, texts)
-                rows_to_save = []
-                now_ts = time.time()
-                for ev, vals in zip(todo, vecs):
-                    if not vals:
-                        continue
-                    eid = ev["id"]
-                    blob = pack_vec(vals)
-                    existing[eid] = unpack_vec(blob)
-                    rows_to_save.append((
-                        eid, (ev.get("kickoff") or "")[:10], ev.get("league_key", ""),
-                        ev["home"], ev["away"], None, blob, now_ts,
-                    ))
-                if rows_to_save:
-                    with db.lock:
-                        db.conn.executemany(
-                            "INSERT OR REPLACE INTO match_embeddings(event_id, day, league_key, home, away, score_json, vec, at) "
-                            "VALUES(?,?,?,?,?,?,?,?)",
-                            rows_to_save,
-                        )
-                        db.conn.commit()
-                    print(f"[embeddings] indicizzate {len(rows_to_save)} partite con gemini-embedding-2 (batch)")
-            except urllib.error.HTTPError as e:
-                print(f"[embeddings] errore HTTP {e.code}: {e.reason}")
-                if e.code == 429:
-                    db.set_meta("embed_blocked_until", time.time() + 1800)
-            except Exception as e:
-                print(f"[embeddings] errore batch embedding ({type(e).__name__}): {e}")
+    if rows_to_save:
+        with db.lock:
+            db.conn.executemany(
+                """INSERT INTO match_embeddings(event_id, day, league_key, home, away, score_json, vec, at)
+                   VALUES(?,?,?,?,?,?,?,?)
+                   ON CONFLICT(event_id) DO UPDATE SET
+                     day=excluded.day, league_key=excluded.league_key,
+                     home=excluded.home, away=excluded.away,
+                     vec=excluded.vec, at=excluded.at""",
+                rows_to_save,
+            )
+            db.conn.commit()
 
+    # Legge solo i precedenti storici con vettori della stessa dimensione v2 (ignora vecchi 256-dim senza crash)
     hist_rows = []
     for r in db.q("SELECT event_id, home, away, score_json, vec FROM match_embeddings WHERE score_json IS NOT NULL"):
+        vec = unpack_vec(r.get("vec"))
+        if len(vec) != DIM:
+            continue
         try:
             sc = json.loads(r["score_json"])
             if sc and "h" in sc and "a" in sc:
@@ -242,10 +298,9 @@ def update_and_match(db, open_events, dossiers, cfg=None, max_calls=20):
                     "home": r["home"],
                     "away": r["away"],
                     "score": sc,
-                    "vec": unpack_vec(r["vec"]),
+                    "vec": vec,
                 })
         except Exception:
             continue
 
-    open_vecs = {ev["id"]: existing[ev["id"]] for ev in open_events if ev["id"] in existing}
     return compute_similar(open_vecs, hist_rows)

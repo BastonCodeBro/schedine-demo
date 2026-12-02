@@ -290,8 +290,20 @@ def _view_probs(c, p_view, cache, min_delta=0.008):
     return cache[key]
 
 
+def record_market_use(ctx, bot_id, legs):
+    """Registra le famiglie di mercato effettivamente scelte da un bot dopo la selezione finale."""
+    run_all = ctx.setdefault("_mkt_run", {})
+    run = run_all.setdefault(bot_id, {})
+    for c in legs or ():
+        fam = mkt_family(c.market)
+        run[fam] = run.get(fam, 0) + 1
+
+
+commit_express_run = record_market_use
+
+
 def _family_penalty(ctx, bot_id, market):
-    """Spinge a ruotare i mercati: penalizza le famiglie gia' giocate spesso negli ultimi giorni."""
+    """Spinge a ruotare i mercati: penalizza moderatamente le famiglie gia' giocate spesso (tetto 0.03)."""
     hist = ctx.setdefault("_mkt_hist", {})
     if bot_id not in hist:
         cnt = {}
@@ -306,22 +318,25 @@ def _family_penalty(ctx, bot_id, market):
                 cnt = {}
         hist[bot_id] = cnt
     cnt = hist[bot_id]
-    run = ctx.setdefault("_mkt_run", {})
+    run_all = ctx.setdefault("_mkt_run", {})
+    run = run_all.get(bot_id) if isinstance(run_all.get(bot_id), dict) else {}
     ctx.setdefault("_day", time.strftime("%Y-%m-%d"))
     fam = mkt_family(market)
     tot = sum(cnt.values())
     share = cnt.get(fam, 0) / tot if tot >= 4 else 0.0
-    jitter = (zlib.crc32(f"{bot_id}|{market}|{ctx.get('_day', '')}".encode()) % 1000) / 1000 * 0.015
-    return 0.10 * share + 0.02 * run.get(fam, 0) + jitter
+    jitter = (zlib.crc32(f"{bot_id}|{market}|{ctx.get('_day', '')}".encode()) % 1000) / 1000 * 0.008
+    return min(0.03, 0.02 * share + 0.01 * run.get(fam, 0) + jitter)
 
 
 def _express(bot_id, c, p, ev, sm, ctx, mcache, *, odds_rng, p_rng, min_ev, exclude=(), max_ratio=1.3,
-             align=0.01, min_delta=0.008, p_weight=0.0):
+             align=0.01, min_delta=0.008, p_weight=0.0, commit=False):
     """Sceglie il mercato con cui giocare la stessa lettura della partita.
 
     c, p, ev, sm: la selezione trovata dal portafoglio sul mercato principale. Restituisce
     (selezione, probabilita', valore atteso, moltiplicatore puntata) sul mercato scelto,
-    che puo' essere quello di partenza se nessun altro lo esprime meglio."""
+    che puo' essere quello di partenza se nessun altro lo esprime meglio.
+    Non muta ctx['_mkt_run'] durante la valutazione (commit=False di default): chiamare
+    record_market_use(ctx, bot_id, legs) una volta scelte le selezioni finali."""
     options = [(ev + p_weight * p - _family_penalty(ctx, bot_id, c.market), c, p, ev, sm)]
     view = _view_probs(c, p, ctx.setdefault("_view_cache", {}), min_delta=min_delta)
     if view:
@@ -358,7 +373,6 @@ def _express(bot_id, c, p, ev, sm, ctx, mcache, *, odds_rng, p_rng, min_ev, excl
                 continue
             options.append((ev_a + p_weight * pv - _family_penalty(ctx, bot_id, a.market), a, pv, ev_a, a_sm))
     best = max(options, key=lambda o: o[0])
-    run = ctx.setdefault("_mkt_run", {})
-    fam = mkt_family(best[1].market)
-    run[fam] = run.get(fam, 0) + 1  # la selezione successiva tendera' a un altro mercato
+    if commit:
+        record_market_use(ctx, bot_id, (best[1],))
     return best[1], best[2], best[3], best[4]

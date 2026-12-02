@@ -47,8 +47,7 @@ BATCH = 6
 PROMPT = """Sei l'analista calcistico capo di una squadra di scommettitori (gioco DEMO con soldi virtuali).
 Per ogni partita hai il DOSSIER COMPLETO: quote e movimento mercato, forma ultime 5 e 10 gare, rendimento
 separato casa/trasferta, classifica, scontri diretti (H2H), giorni di riposo, gol attesi del modello statistico,
-eventuali formazioni/infortuni ufficiali, notizie da testate sportive e social.
-Se possibile usa anche la ricerca Google per verificare assenze, squalifiche e probabili formazioni dell'ultima ora.
+eventuali formazioni/infortuni ufficiali, notizie da testate sportive e social.{search_hint}
 
 Valuta con rigore calcistico:
 - assenze pesanti (infortuni, squalifiche, nazionali) di titolari chiave
@@ -182,22 +181,29 @@ def _headlines(info, limit=6):
 
 
 def _needs_core_refresh(db, events):
-    """True se ci sono partite CORE_LEAGUES nelle prossime 48 ore ancora prive di analisi recente."""
+    """True se ci sono partite CORE_LEAGUES nelle prossime 48 ore ancora prive di analisi recente
+    e non gia' tentate nelle ultime 2 ore."""
     now = datetime.now(timezone.utc)
+    now_ts = time.time()
     lo = (now + timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M")
     mid = (now + timedelta(hours=14)).strftime("%Y-%m-%dT%H:%M")
     hi = (now + timedelta(hours=48)).strftime("%Y-%m-%dT%H:%M")
-    have_near = {r["event_id"] for r in db.q("SELECT event_id FROM intel WHERE at > ?", (time.time() - 6 * 3600,))}
-    have_far = {r["event_id"] for r in db.q("SELECT event_id FROM intel WHERE at > ?", (time.time() - 16 * 3600,))}
+    have_near = {r["event_id"] for r in db.q("SELECT event_id FROM intel WHERE at > ?", (now_ts - 4 * 3600,))}
+    have_far = {r["event_id"] for r in db.q("SELECT event_id FROM intel WHERE at > ?", (now_ts - 16 * 3600,))}
+    attempted = db.get_meta("intel_attempted") or {}
+    recent_try = {eid for eid, ts in attempted.items() if now_ts - float(ts or 0) < EVERY}
     for ev in events:
         if ev.get("league_key") not in CORE_LEAGUES:
+            continue
+        eid = ev["id"]
+        if eid in recent_try:
             continue
         k = (ev.get("kickoff") or "")[:16]
         if not (lo < k < hi):
             continue
-        if k < mid and ev["id"] not in have_near:
+        if k < mid and eid not in have_near:
             return True
-        if k >= mid and ev["id"] not in have_far:
+        if k >= mid and eid not in have_far:
             return True
     return False
 
@@ -206,14 +212,18 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, af_data=None)
     """Aggiorna l'analisi per le partite fino a 72h (priorita' alle Core Leagues). Restituisce (intel_map, summaries, af_data)."""
     force = os.environ.get("AI_FORCE", "").lower() == "true"
     key = os.environ.get("GEMINI_API_KEY") or (cfg or {}).get("gemini_api_key", "")
+    has_ext = bool(os.environ.get("NVIDIA_API_KEY") or os.environ.get("GROQ_API_KEY") or os.environ.get("OPENROUTER_API_KEY"))
     last_at = db.get_meta("intel_last", 0)
     need_core = _needs_core_refresh(db, events)
-    if not key or (time.time() - last_at < EVERY and not force and not need_core):
+    if not (key or has_ext) or (time.time() - last_at < EVERY and not force and not need_core):
         return load(db), {}, af_data or {}
 
     now = datetime.now(timezone.utc)
-    fresh_near = {r["event_id"] for r in db.q("SELECT event_id FROM intel WHERE at > ?", (time.time() - 4 * 3600,))}
-    fresh_far = {r["event_id"] for r in db.q("SELECT event_id FROM intel WHERE at > ?", (time.time() - 16 * 3600,))}
+    now_ts = time.time()
+    fresh_near = {r["event_id"] for r in db.q("SELECT event_id FROM intel WHERE at > ?", (now_ts - 4 * 3600,))}
+    fresh_far = {r["event_id"] for r in db.q("SELECT event_id FROM intel WHERE at > ?", (now_ts - 16 * 3600,))}
+    attempted = {eid: ts for eid, ts in (db.get_meta("intel_attempted") or {}).items() if now_ts - float(ts or 0) < 24 * 3600}
+    recent_try = {eid for eid, ts in attempted.items() if now_ts - float(ts or 0) < EVERY}
     prio = set(priority_ids or ())
     pool = []
     for ev in events:
@@ -222,6 +232,8 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, af_data=None)
             continue
         is_near = k < now + timedelta(hours=14)
         if ev["id"] in (fresh_near if is_near else fresh_far):
+            continue
+        if not force and ev["id"] in recent_try:
             continue
         is_core = ev.get("league_key") in CORE_LEAGUES
         books = len(set().union(*[set(b) for b in ev["odds"].get("1X2", {}).values()]) or [])
@@ -258,10 +270,23 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, af_data=None)
     try:
         from . import decision_agent
         rel = {}
+        to_score = []
         for ev in chosen:
             info = infos.get(ev["id"]) or {}
             lines = [str(x) for x in (info.get("notizie_espn") or []) + (info.get("notizie") or []) + (info.get("social") or [])]
-            rel[ev["id"]] = decision_agent.news_relevance(db, ev, lines, cfg=cfg)
+            if lines:
+                to_score.append((ev, lines))
+            else:
+                rel[ev["id"]] = 0.0
+        if to_score:
+            with ThreadPoolExecutor(max_workers=4) as rpool:
+                futs = {rpool.submit(decision_agent.news_relevance, db, ev, lines, cfg=cfg): ev["id"] for ev, lines in to_score}
+                for fut in as_completed(futs):
+                    eid = futs[fut]
+                    try:
+                        rel[eid] = fut.result()
+                    except Exception:
+                        rel[eid] = None
         chosen.sort(key=lambda e: rel.get(e["id"]) if rel.get(e["id"]) is not None else 0.5, reverse=True)
         known = [v for v in rel.values() if v is not None]
         if known:
@@ -271,19 +296,29 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, af_data=None)
 
     from .learning import intel_calibration
     cal_note = intel_calibration(db).get("prompt_note", "")
+    paid_search = bool((cfg or {}).get("gemini_paid_search") or os.environ.get("GEMINI_PAID_SEARCH", "").lower() == "true")
+    search_hint = (
+        "\nSe possibile usa anche la ricerca Google per verificare assenze, squalifiche e probabili formazioni dell'ultima ora."
+        if paid_search else
+        "\nBasati SOLO sui dati e sulle notizie fornite qui sotto: non inventare assenze o formazioni non presenti."
+    )
     dossiers = dossiers or {}
     saved, model_used = 0, None
     for i in range(0, len(chosen), BATCH):
         if i > 0:
             time.sleep(4)
         batch = chosen[i:i + BATCH]
+        t_try = time.time()
+        for ev in batch:
+            attempted[ev["id"]] = t_try
+        db.set_meta("intel_attempted", attempted)
         text = "\n\n".join(
             _describe(n, ev, infos.get(ev["id"], {}), dossiers.get(ev["id"]), af_data.get(ev["id"]))
             for n, ev in enumerate(batch, 1)
         )
         has_urls = any(_trusted_url(u) for ev in batch for u in ((infos.get(ev["id"]) or {}).get("urls") or []))
         data, info = gemini_json(
-            PROMPT.format(matches=text, calibration=cal_note),
+            PROMPT.format(matches=text, calibration=cal_note, search_hint=search_hint),
             db, cfg, search=True, label="intel", budget_s=300, role="intel", url_context=has_urls,
         )
         if data is None:

@@ -183,16 +183,32 @@ class TeamHistoryIndex:
         }
 
 
+def _norm_team(name):
+    return " ".join(str(name or "").lower().replace("-", " ").replace(".", " ").split())
+
+
 def _find_standing(standings_map, team_name):
     if not standings_map or not team_name:
         return None
-    low = team_name.lower()
+    low = team_name.lower().strip()
     if low in standings_map:
         return standings_map[low]
+    t_norm = _norm_team(team_name)
+    if not t_norm:
+        return None
     for k, v in standings_map.items():
-        if low in k or k in low:
+        if _norm_team(k) == t_norm:
             return v
-    return None
+    if len(t_norm) < 4:
+        return None
+    best = None
+    for k, v in standings_map.items():
+        kn = _norm_team(k)
+        if len(kn) >= 4 and (t_norm in kn or kn in t_norm):
+            diff = abs(len(kn) - len(t_norm))
+            if best is None or diff < best[0]:
+                best = (diff, v)
+    return best[1] if best else None
 
 
 def _market_move(ev):
@@ -409,9 +425,9 @@ def dossier_guardrail(dossier, intel_item, market, sel, odds, model_p=None, mark
             return False, 0.0, ["squadra ospite in crisi di forma"]
 
     # 3. Veto assenze pesanti o impatto notizie contro la giocata
-    if side == "1" and ((ic <= -2.5 and fid >= 0.55) or (inj_h >= 3 and ic < 0)):
+    if side == "1" and ((ic <= -2.5 and fid >= 0.55) or (inj_h >= 3 and ic < 0 and fid >= 0.35)):
         return False, 0.0, ["assenze/notizie negative contro la squadra di casa"]
-    if side == "2" and ((ic >= 2.5 and fid >= 0.55) or (inj_a >= 3 and ic > 0)):
+    if side == "2" and ((ic >= 2.5 and fid >= 0.55) or (inj_a >= 3 and ic > 0 and fid >= 0.35)):
         return False, 0.0, ["assenze/notizie negative contro la squadra ospite"]
 
     # 4. Veto pareggi / quote alte senza forte supporto oggettivo

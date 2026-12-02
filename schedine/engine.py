@@ -75,13 +75,21 @@ class Engine:
                 changed |= self._place_bets(open_evs)
             self.provider.resolve()
             self._sync_decision_scores()
-            changed |= self._settle()
+            settled = self._settle()
+            changed |= settled
+            if settled and self.provider.name == "real":
+                try:
+                    from . import agent_memory
+                    agent_memory.sync_factual_memory(self.db)
+                except Exception as e:
+                    print(f"[memoria] sync post-settle saltato: {type(e).__name__}: {e}")
             self.db.prune_events()
             if changed:
                 self._snapshot()
             self.ticks += 1
 
     def _place_bets(self, open_evs=None):
+        from .strategies.base import record_market_use
         all_open = open_evs if open_evs is not None else self.db.open_events()
         events = self.provider.bettable(all_open)
         if not events:
@@ -147,6 +155,7 @@ class Engine:
                     self.db.conn.commit()
                 bankroll -= stake
                 placed = True
+                record_market_use(shared, bot.id, legs)
                 for c in legs:
                     used.add(c.event["id"])
         return placed
@@ -155,8 +164,9 @@ class Engine:
         """Aggiorna quote e probabilita' piu' recenti sulle giocate aperte prima del fischio d'inizio (CLV)."""
         if self.provider.name != "real":
             return
+        from .markets import EST_BOOK
         rows = self.db.q(
-            """SELECT l.id, l.event_id, l.market, l.selection FROM legs l
+            """SELECT l.id, l.event_id, l.market, l.selection, l.bookmaker FROM legs l
                JOIN events e ON e.id=l.event_id
                WHERE l.status='pending' AND e.status='open'""")
         if not rows:
@@ -177,8 +187,10 @@ class Engine:
         lookup = {(c.event["id"], c.market, c.sel): c for c in build_candidates(events)}
         updates = []
         for r in rows:
+            if r.get("bookmaker") == EST_BOOK:
+                continue  # le quote stimate incorporano 7-10% di aggio fisso: non inquinano il CLV reale
             c = lookup.get((r["event_id"], r["market"], r["selection"]))
-            if c:
+            if c and c.real and c.book != EST_BOOK:
                 updates.append((round(c.odds, 2), round(c.sharp or c.prob, 4), r["id"]))
         if updates:
             with self.db.lock:
@@ -252,15 +264,6 @@ class Engine:
             traceback.print_exc()
             print(f"[dossier] non disponibile: {type(e).__name__}: {e}")
         similar_map = {}
-        try:
-            from . import embeddings
-            similar_map = embeddings.update_and_match(self.db, open_evs, ctx["dossiers"], cfg=self.cfg)
-            if similar_map:
-                for eid, sim in similar_map.items():
-                    if eid in ctx["dossiers"]:
-                        ctx["dossiers"][eid]["similar_matches"] = sim
-        except Exception as e:
-            print(f"[embeddings] non disponibile: {type(e).__name__}: {e}")
         priority_ids = set()
         if cands:
             from .markets import market_probabilities
@@ -301,6 +304,16 @@ class Engine:
         except Exception as e:
             traceback.print_exc()
             print(f"[intel] non disponibile: {type(e).__name__}: {e}")
+        # k-NN numerico locale sui dossier completi (dopo intel/summaries così rank_home/away sono popolati)
+        try:
+            from . import embeddings
+            similar_map = embeddings.update_and_match(self.db, open_evs, ctx["dossiers"], cfg=self.cfg)
+            if similar_map:
+                for eid, sim in similar_map.items():
+                    if eid in ctx["dossiers"]:
+                        ctx["dossiers"][eid]["similar_matches"] = sim
+        except Exception as e:
+            print(f"[embeddings] non disponibile: {type(e).__name__}: {e}")
         try:
             from . import decision_agent
             raw = decision_agent.update(
@@ -400,12 +413,12 @@ class Engine:
                 for t in ("legs", "slips", "history"):
                     self.db.conn.execute(f"DELETE FROM {t}")
                 self.db.conn.execute("DELETE FROM slip_posts")
-                for t in ("social", "social_done", "social_tries"):
+                for t in ("social", "social_done", "social_tries", "agent_follows", "agent_memory"):
                     try:
                         self.db.conn.execute(f"DELETE FROM {t}")
                     except sqlite3.OperationalError:
                         pass  # tabelle create solo dal giro social
-                self.db.conn.execute("DELETE FROM meta WHERE key IN ('ai_next_call', 'decision_next_call')")
+                self.db.conn.execute("DELETE FROM meta WHERE key = 'ai_next_call'")
                 self.db.conn.execute("UPDATE bots SET bankroll=start_bankroll")
                 for b in ALL_BOTS:
                     row = self.db.conn.execute("SELECT start_bankroll FROM bots WHERE id=?", (b.id,)).fetchone()

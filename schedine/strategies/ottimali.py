@@ -108,34 +108,49 @@ class Vera(Bot):
                 tour = {}
             ctx["_tournament"] = tour
         weights = tuple(tour.get("weights") or (1.0, 0.0, 0.0))
+        pure_mkt = weights == (1.0, 0.0, 0.0)
+        age = ctx.get("oa_age_h", 99)
         model_name = tour.get("best") or "Mercato senza margine"
         decisions = ctx.get("decisions") or {}
         dossiers = ctx.get("dossiers") or {}
         mcache = {}
         pool = []
         for c in cands:
-            if not c.real or c.market not in VERA_MARKETS or not 1.25 <= c.odds <= 4.0:
+            if not c.real or c.market not in VERA_MARKETS:
                 continue
             eid = c.event["id"]
             if eid in used or not _eligible_event(c.event, ctx):
                 continue
+            if pure_mkt and c.sharp:
+                price, book = c.best(exclude=SHARP_BOOKS + (DK,))
+                if not price or not 1.25 <= price <= 4.0:
+                    continue
+                cand = c.priced(price, book)
+            else:
+                if not 1.25 <= c.odds <= 4.0:
+                    continue
+                cand = c
             p_mkt = c.sharp or c.prob
             p_dec = (((decisions.get(eid) or {}).get("probs") or {}).get(c.market) or {}).get(c.sel)
-            p_dix = _model_prob(c, ctx, mcache) if weights[2] > 0 else None
-            p = learning.mix_probs(weights, p_mkt, p_dec, p_dix)
-            if p is None or p < 0.25:
+            p_dix = _model_prob(c, ctx, mcache)
+            p = learning.mix_probs(weights, p_mkt, p_dec, p_dix if weights[2] > 0 else None)
+            if p is None:
                 continue
-            ok, ev_pen, sm = _learn(ctx, self.id, c)
+            d, item = news_adj(c, ctx)
+            p = min(0.95, max(0.05, p + 0.5 * d))
+            if p < 0.25:
+                continue
+            ok, ev_pen, sm = _learn(ctx, self.id, cand)
             if not ok:
                 continue
-            _, item = news_adj(c, ctx)
-            g_ok, g_pen, _ = dossier_guardrail(dossiers.get(eid), item, c.market, c.sel, c.odds,
-                                               model_p=p, market_p=p_mkt)
+            g_ok, g_pen, _ = dossier_guardrail(dossiers.get(eid), item, cand.market, cand.sel, cand.odds,
+                                               model_p=p_dix, market_p=p_mkt)
             if not g_ok:
                 continue
-            ev = p * c.odds - 1
-            if ev >= 0.015 + ev_pen + g_pen:
-                pool.append((ev, p, sm, c))
+            ev = p * cand.odds - 1
+            base_min_ev = 0.015 + (0.02 if (c.event.get("provider") != "sim" and age > 28) else 0.0)
+            if ev >= base_min_ev + ev_pen + g_pen:
+                pool.append((ev, p, sm, cand))
         pool.sort(key=lambda x: x[0], reverse=True)
         picks = _unique_by_event(pool, lambda x: x[3])[:10]
         if not picks:

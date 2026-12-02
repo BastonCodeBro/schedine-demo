@@ -178,7 +178,7 @@ class Giulia(Bot):
             ev = p * c.odds - 1
             if lo_p <= p <= 0.85 and ev >= -0.01 + ev_pen + g_pen:
                 c, p, ev, sm = _express(self.id, c, p, ev, sm, ctx, mcache, odds_rng=(1.25, 2.10),
-                                        p_rng=(0.60, 0.86), min_ev=-0.06, align=-0.002, min_delta=0.0,
+                                        p_rng=(0.60, 0.86), min_ev=-0.015, align=-0.002, min_delta=0.0,
                                         max_ratio=1.25, p_weight=0.25)
                 side_mkt = c.market in ("1X2", "DNB", "DC", "HT1X2") or c.market.startswith("AH")
                 flags = (dos.get("flags") or []) if dos else []
