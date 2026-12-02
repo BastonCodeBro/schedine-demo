@@ -80,7 +80,10 @@ function renderLeaderboard() {
   const sorters = {
     equity: (a, b) => (main(b) - main(a)) || (b.roi - a.roi) || (b.n - a.n),
     roi: (a, b) => (b.roi - a.roi) || (main(b) - main(a)),
-    wr: (a, b) => ((b.won + b.lost >= 3) - (a.won + a.lost >= 3)) || (winRate(b) - winRate(a)) || (b.won - a.won),
+    // rigorosamente per la % mostrata (arrotondata come sullo schermo); a pari % prima chi ne ha vinte di piu',
+    // poi chi ha perso meno; chi non ha ancora schedine chiuse (0/0) in fondo
+    wr: (a, b) => (Math.round(100 * winRate(b)) - Math.round(100 * winRate(a))) || ((b.won + b.lost > 0) - (a.won + a.lost > 0))
+                  || (b.won - a.won) || (a.lost - b.lost) || (main(b) - main(a)),
     n: (a, b) => (b.n - a.n) || (main(b) - main(a)),
     fol: (a, b) => (b.fol - a.fol) || (main(b) - main(a)),
   };
