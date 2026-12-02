@@ -910,11 +910,12 @@ function feedEntries(rows, daily, evMap) {
 
   for (const sl of [...rows, ...USER_SLIPS]) {
     const key = `${sl.bot_id}:${sl.id}`;
+    // "in diretta" = una sua partita si sta giocando ADESSO (dai risultati live), non "era live quando l'ha scritto"
     const isLive = sl.status === "pending" && (sl.legs || []).some(l => liveNow.has(l.event_id));
     const entry = {
       key, kind: "slip",
       t: ts0(sl.created_at),
-      act: Math.max(ts0(sl.created_at), ts0(sl.settled_at)),
+      act: ts0(sl.created_at),   // l'ordine segue l'ora mostrata sul post: l'esito arriva come aggiornamento a parte
       author: sl.bot_id,
       slip: sl,
       isLive,
@@ -927,19 +928,33 @@ function feedEntries(rows, daily, evMap) {
   const includeSocial = feedTab === "all" || feedTab === "follow";
   if (includeSocial) {
     const seenShareTarget = new Set();
+    // Post "stato" degli agenti (pensieri, umore, battute): nel feed al massimo uno per agente ogni 6 ore e, tra
+    // tutti gli agenti, uno ogni 40 minuti; gli altri restano nel profilo dell'agente. Restano sempre quelli rivolti
+    // a una persona (benvenuto, tag) e, nel tab "Seguiti", tutti quelli di chi segui.
+    const lastStatusKept = new Map();
+    let lastAnyKept = null;
+    const statuses = SOCIAL.filter(it => it.kind === "status").sort((a, b) => ts0(b.created_at) - ts0(a.created_at));
+    const statusOk = new Set();
+    for (const it of statuses) {
+      const t = ts0(it.created_at), prev = lastStatusKept.get(it.bot_id);
+      const always = feedTab === "follow" || it.ref?.to_user;
+      if (always || ((prev == null || prev - t >= STATUS_GAP_MS) && (lastAnyKept == null || lastAnyKept - t >= STATUS_GAP_ALL_MS))) {
+        statusOk.add(it);
+        if (!always) { lastStatusKept.set(it.bot_id, t); lastAnyKept = t; }
+      }
+    }
     for (const it of SOCIAL) {
       const t = ts0(it.created_at);
       if (it.kind === "update") {
         if (updateHidden(it)) continue;
-        // Evita di duplicare nel feed un aggiornamento live/esito di una schedina gia' recente:
-        // aggiorna semplicemente l'orario di attivita' della schedina originale.
+        // I momenti live e le singole partite di una schedina recente non fanno un post a parte (la schedina
+        // mostra gia' il punteggio); l'ESITO della schedina invece e' una notizia: post a parte, all'ora dell'esito.
         const parent = it.post_key ? slipByKey.get(it.post_key) : null;
-        if (parent && Math.abs(t - parent.t) < 24 * 3600_000) {
-          if (t > parent.act) parent.act = t;
-          continue;
-        }
-        out.push({ key: `upd:${it.id}`, kind: "update", it, t, act: t, author: it.bot_id, isLive: it.ref?.what === "live", html: () => updateHTML(it) });
+        const what = it.ref?.what;
+        if ((what === "live" || what === "leg") && parent && Math.abs(t - parent.t) < 24 * 3600_000) continue;
+        out.push({ key: `upd:${it.id}`, kind: "update", it, t, act: t, author: it.bot_id, isLive: false, html: () => updateHTML(it) });
       } else if (it.kind === "status") {
+        if (!statusOk.has(it)) continue;
         out.push({ key: it.post_key, kind: "status", it, t, act: t, author: it.bot_id, isLive: false, html: () => statusHTML(it) });
       } else if (it.kind === "share") {
         // Al massimo una condivisione per lo stesso post per evitare spam ripetitivo
@@ -964,17 +979,42 @@ function feedEntries(rows, daily, evMap) {
   return out;
 }
 
+const STATUS_GAP_MS = 6 * 3600_000;     // un post "stato" per agente ogni 6 ore nel feed...
+const STATUS_GAP_ALL_MS = 40 * 60_000;   // ...e, tra tutti gli agenti, uno ogni 40 minuti
+const PEOPLE_BOOST_MS = 3600_000;        // persone e chi segui: come se fossero di un'ora piu' recenti
+const MAX_STATUS_RUN = 2;                // mai piu' di 2 post "stato" degli agenti di fila
+const MAX_LIVE_PINNED = 4;               // in cima al massimo 4 schedine in diretta (le piu' recenti)
+const LIVE_PIN_MAX_AGE = 24 * 3600_000;
+
 function sortFeedClean(entries) {
-  // Ordine cronologico pulito: prima eventuali schedine con partite in diretta adesso (se recenti),
-  // poi tutto il resto in ordine rigorosamente dal piu' recente al meno recente.
+  // 1) in cima le (max 4) schedine piu' recenti con una partita in corso ADESSO; le altre in diretta restano al loro
+  //    posto, con il bollino LIVE;
+  // 2) poi tutto dal piu' recente, secondo l'ora di pubblicazione (quella scritta sul post), con un piccolo
+  //    vantaggio alle persone vere e a chi segui, cosi' non vengono sommersi dai post automatici;
+  // 3) infine i post "stato" degli agenti non stanno mai piu' di 2 di fila: il terzo scivola sotto il post successivo.
   const now = Date.now();
-  return [...entries].sort((a, b) => {
-    const aLive = a.isLive && (now - (a.act || a.t || 0) < 36 * 3600_000) ? 1 : 0;
-    const bLive = b.isLive && (now - (b.act || b.t || 0) < 36 * 3600_000) ? 1 : 0;
-    if (aLive !== bLive) return bLive - aLive;
-    return (b.act || b.t || 0) - (a.act || a.t || 0);
-  });
+  const human = x => x.author && x.author.length > 20;
+  const rankT = x => (x.t || 0) + ((human(x) || FOLLOW.has(x.author)) && now - (x.t || 0) < 24 * 3600_000 ? PEOPLE_BOOST_MS : 0);
+  const pinned = new Set(entries.filter(x => x.isLive && now - (x.t || 0) < LIVE_PIN_MAX_AGE)
+    .sort((a, b) => rankT(b) - rankT(a)).slice(0, MAX_LIVE_PINNED));
+  const live = x => pinned.has(x) ? 1 : 0;
+  const sorted = [...entries].sort((a, b) => (live(b) - live(a)) || (rankT(b) - rankT(a)));
+  const out = [], held = [];
+  let run = 0;
+  for (const x of sorted) {
+    if (x.kind === "status" && !live(x)) {
+      if (run >= MAX_STATUS_RUN) { held.push(x); continue; }
+      out.push(x); run++;
+    } else {
+      out.push(x); run = 0;
+      while (held.length && run < MAX_STATUS_RUN) { out.push(held.shift()); run++; }
+    }
+  }
+  return out.concat(held);
 }
+// firma delle schedine "in diretta adesso": quando cambia, il feed si riordina (se sei in cima)
+const feedLiveSig = list => list.filter(x => x.isLive).map(x => x.key).sort().join("|");
+let FEED_LIVE_SIG = "";
 
 function feedRefreshBlocked() {
   const feed = $("feed");
@@ -1120,10 +1160,20 @@ async function loadFeed({ auto = false } = {}) {
     FEED_TAB_ACTIVE = feedTab;
     FEED_SNAPSHOT_KEYS = new Set(sorted.map(x => x.key));
     FEED_RENDERED_KEYS = sorted.map(x => x.key);
+    FEED_LIVE_SIG = feedLiveSig(sorted);
     FEED_PENDING_NEW = [];
     renderNewPostsPill();
     renderFeedList({ auto });
     return;
+  }
+
+  // Sono arrivati i risultati live (o una partita e' iniziata/finita): le schedine in diretta salgono in cima e quelle
+  // finite tornano al loro posto. Solo se sei in cima al feed, per non spostarti il post che stai leggendo.
+  const liveSig = feedLiveSig(sorted);
+  if (liveSig !== FEED_LIVE_SIG && window.scrollY < 400) {
+    FEED_LIVE_SIG = liveSig;
+    const shown = new Set(FEED_RENDERED_KEYS);
+    FEED_RENDERED_KEYS = sorted.map(x => x.key).filter(k => shown.has(k));
   }
 
   // Aggiornamento in background mentre l'utente legge:
