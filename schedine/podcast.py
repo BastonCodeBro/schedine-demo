@@ -386,7 +386,6 @@ def update(db, cfg=None):
             if asset_name and db.one("SELECT 1 FROM assets WHERE key=?", (asset_name,)):
                 existing_by_bot[bid] = dp
     try:
-        from . import usage
         hidden = usage.bots_hidden()
     except Exception:
         hidden = set()
