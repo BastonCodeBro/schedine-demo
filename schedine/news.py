@@ -217,28 +217,29 @@ def espn_summary(espn_id, home="", away=""):
         out["ultime5"][name] = games
 
     try:
-        group = (d.get("standings") or {}).get("groups", [])[0]
-        entries = group["standings"]["entries"]
-        total_teams = len(entries)
-        for ent in entries:
-            st = {s.get("name"): s.get("displayValue") for s in ent.get("stats", [])}
-            st_num = {s.get("name"): s.get("value") for s in ent.get("stats", [])}
-            tname = str(ent.get("team") or "")
-            rank = int(st_num.get("rank") or 0) or None
-            pts = int(st_num.get("points") or 0) if st_num.get("points") is not None else st.get("points")
-            gp = int(st_num.get("gamesPlayed") or 0) if st_num.get("gamesPlayed") is not None else None
-            gd = int(st_num.get("pointDifferential") or 0) if st_num.get("pointDifferential") is not None else st.get("pointDifferential")
-            row_str = f"{st.get('rank', '?')}. {tname} {st.get('points', '?')} pt ({st.get('overall', '')}, DR {st.get('pointDifferential', '')})"
-            out["classifica"].append(row_str)
-            out["standings_map"][tname.lower()] = {
-                "team": tname,
-                "rank": rank,
-                "total": total_teams,
-                "pts": pts,
-                "gp": gp,
-                "gd": gd,
-                "overall": st.get("overall", ""),
-            }
+        groups = (d.get("standings") or {}).get("groups") or []
+        if groups:
+            entries = ((groups[0].get("standings") or {}).get("entries")) or []
+            total_teams = len(entries)
+            for ent in entries:
+                st = {s.get("name"): s.get("displayValue") for s in ent.get("stats", [])}
+                st_num = {s.get("name"): s.get("value") for s in ent.get("stats", [])}
+                tname = str(ent.get("team") or "")
+                rank = int(st_num.get("rank") or 0) or None
+                pts = int(st_num.get("points") or 0) if st_num.get("points") is not None else st.get("points")
+                gp = int(st_num.get("gamesPlayed") or 0) if st_num.get("gamesPlayed") is not None else None
+                gd = int(st_num.get("pointDifferential") or 0) if st_num.get("pointDifferential") is not None else st.get("pointDifferential")
+                row_str = f"{st.get('rank', '?')}. {tname} {st.get('points', '?')} pt ({st.get('overall', '')}, DR {st.get('pointDifferential', '')})"
+                out["classifica"].append(row_str)
+                out["standings_map"][tname.lower()] = {
+                    "team": tname,
+                    "rank": rank,
+                    "total": total_teams,
+                    "pts": pts,
+                    "gp": gp,
+                    "gd": gd,
+                    "overall": st.get("overall", ""),
+                }
     except Exception as e:
         print(f"[notizie] classifica non letta: {type(e).__name__}: {e}")
 

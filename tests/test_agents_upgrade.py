@@ -254,7 +254,8 @@ class TestDecisionLearningAndEmbeddings(unittest.TestCase):
                        "rank_home": {"rank": 2, "total": 20}, "rank_away": {"rank": 18, "total": 20},
                        "model_lh": 2.1, "model_la": 0.7},
             }
-            open_evs = [{"id": "e1", "home": "Inter", "away": "Lecce", "league_key": "730", "kickoff": "2026-12-03T18:00"}]
+            kickoff_iso = (datetime.now(timezone.utc) + timedelta(hours=12)).strftime("%Y-%m-%dT%H:%M")
+            open_evs = [{"id": "e1", "home": "Inter", "away": "Lecce", "league_key": "730", "kickoff": kickoff_iso}]
             # Inserisce 6 precedenti storici v2 nello DB per verificare il match locale
             vec = embeddings.build_feature_vec(open_evs[0], dos["e1"])
             self.assertIsNotNone(vec)

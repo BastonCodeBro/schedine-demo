@@ -210,13 +210,13 @@ async function askGemini(apiKey: string, prompt: string): Promise<{ text: string
   ];
   const cool = await loadCooldowns();
   const started = Date.now();
-  const BUDGET = 16_000; // la risposta deve arrivare in tempo utile per chi scrive
+  const BUDGET = 18_000; // la risposta deve arrivare in tempo utile per chi scrive
   for (const model of models) {
     if ((cool.get(model) || 0) > Date.now()) continue; // in pausa: lo si salta senza chiamarlo
     const left = BUDGET - (Date.now() - started);
     if (left < 4_000) break;
-    // i modelli che "pensano" hanno bisogno di qualche secondo in piu'; i piccoli rispondono in fretta
-    const timeoutMs = Math.min(left, /3\.8|3\.6/.test(model) ? 8_000 : 6_000);
+    // i modelli flash hanno bisogno di qualche secondo in piu' rispetto ai 6s precedenti
+    const timeoutMs = Math.min(left, 9_000);
     try {
       const r = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
@@ -680,6 +680,14 @@ function solveSlip(pool: CatalogEvent[], must: Set<string>, target: number, n: n
   return chosen.map((c, i) => ({ ev: c.ev, opt: pick[i] }));
 }
 
+function trimWords(text: string, max: number): string {
+  const s = String(text || "").replace(/\s+/g, " ").trim();
+  if (s.length <= max) return s;
+  const cut = s.slice(0, max - 1);
+  const sp = cut.lastIndexOf(" ");
+  return (sp > Math.floor(max * 0.5) ? cut.slice(0, sp) : cut).replace(/[,:;.\-–]+$/, "") + "…";
+}
+
 function legsToPicks(legs: Leg[], ctx: CtxData, reasons: Map<string, string>) {
   const intelByEv = new Map<string, any>();
   for (const r of ctx.intel) if (r?.event_id) intelByEv.set(r.event_id, r);
@@ -691,7 +699,7 @@ function legsToPicks(legs: Leg[], ctx: CtxData, reasons: Map<string, string>) {
       market: opt.market, market_label: ctx.labels[opt.market] || opt.market, selection: opt.selection,
       pick_label: pickLabel(opt.market, opt.selection), odds: Math.round(info.o * 100) / 100,
       bookmaker: info.b, estimated: Boolean(info.e),
-      reason: String(reasons.get(ev.id) || it?.sintesi || "quota in linea con i numeri della partita").slice(0, 120),
+      reason: trimWords(reasons.get(ev.id) || it?.sintesi || "quota in linea con i numeri della partita", 120),
     };
   });
 }
@@ -1019,6 +1027,37 @@ function compatText(d: any): string {
   return typeof txt === "string" ? txt.trim() : Array.isArray(txt) ? txt.map((p: any) => p?.text || "").join("").trim() : "";
 }
 
+function compactMessagesForGroq(messages: ChatMsg[], maxHist = 6, maxCtxChars = 9000): ChatMsg[] {
+  if (messages.length <= 2) {
+    return messages.map((m) => ({ role: m.role, content: m.content.slice(0, maxCtxChars) }));
+  }
+  const sys = messages[0];
+  const hist = messages.slice(1, -1).slice(-maxHist).map((m) => ({
+    role: m.role,
+    content: m.content.length > 320 ? m.content.slice(0, 320) + "…" : m.content,
+  }));
+  let ctxMsg = messages[messages.length - 1].content;
+  if (ctxMsg.length > maxCtxChars) {
+    const marker = "<messaggio_utente>";
+    const uIdx = ctxMsg.lastIndexOf(marker);
+    const tail = uIdx >= 0 ? ctxMsg.slice(uIdx) : "";
+    const head = uIdx >= 0 ? ctxMsg.slice(0, uIdx) : ctxMsg;
+    const budget = Math.max(800, maxCtxChars - tail.length - 32);
+    if (head.length > budget) {
+      const mIdx = head.indexOf("Palinsesto giocabile e dossier:");
+      if (mIdx >= 0) {
+        const prefix = head.slice(0, mIdx + "Palinsesto giocabile e dossier:".length);
+        const menuBody = head.slice(prefix.length);
+        const avail = Math.max(400, budget - prefix.length);
+        ctxMsg = prefix + menuBody.slice(0, avail) + "\n...(troncato per limite token)\n\n" + tail;
+      } else {
+        ctxMsg = head.slice(0, budget) + "\n...\n" + tail;
+      }
+    }
+  }
+  return [sys, ...hist, { role: "user", content: ctxMsg }];
+}
+
 /** Una chiamata a un'API compatibile OpenAI, con pausa condivisa se il modello fallisce. */
 async function askCompat(
   provider: "openrouter" | "groq",
@@ -1031,7 +1070,8 @@ async function askCompat(
   const tag = (provider === "openrouter" ? `or:${model}` : `groq:${model}`).slice(0, 80);
   const url = provider === "openrouter" ? "https://openrouter.ai/api/v1/chat/completions" : "https://api.groq.com/openai/v1/chat/completions";
   const headers: Record<string, string> = { "Content-Type": "application/json", Authorization: `Bearer ${key}` };
-  const body: Record<string, unknown> = { model, messages, max_tokens: 1500, temperature: 0.3 };
+  let sendMsgs = provider === "groq" ? compactMessagesForGroq(messages, 6, 9000) : messages;
+  const body: Record<string, unknown> = { model, messages: sendMsgs, max_tokens: 1500, temperature: 0.3 };
   if (provider === "openrouter") {
     headers["HTTP-Referer"] = "https://bastoncodebro.github.io/schedine-demo/";
     headers["X-Title"] = "CombiBet";
@@ -1043,6 +1083,16 @@ async function askCompat(
   const started = Date.now();
   try {
     let r = await fetch(url, { method: "POST", signal: mkSignal(timeoutMs), headers, body: JSON.stringify(body) });
+    if (!r.ok && r.status === 413 && provider === "groq") {
+      const retryMs = timeoutMs - (Date.now() - started);
+      if (retryMs >= 2000) {
+        sendMsgs = compactMessagesForGroq(messages, 2, 5000);
+        body.messages = sendMsgs;
+        r = await fetch(url, {
+          method: "POST", signal: mkSignal(retryMs), headers, body: JSON.stringify(body),
+        });
+      }
+    }
     if (!r.ok && r.status === 400 && (provider === "groq" || provider === "openrouter")) {
       if (provider === "groq") delete body.reasoning_format; // modello senza questa opzione: si riprova una volta senza
       else delete body.reasoning;

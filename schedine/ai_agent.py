@@ -111,7 +111,9 @@ def _candidate_models(key, wanted, last_ok, hinted=(), role="sofia", db=None):
     )
     ok = [
         n for n in names
-        if not any(b in n for b in bad) and (n not in PAID_ONLY_MODELS or n == wanted)
+        if not any(b in n for b in bad)
+        and (not n.startswith("gemini-2.") or n == wanted)
+        and (n not in PAID_ONLY_MODELS or n == wanted)
     ]
     core = sorted(
         [
@@ -491,6 +493,8 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                         time.sleep(5)
                         continue
                     pause(model, 600, "sovraccarico")
+                if e.code in (400, 403, 404):
+                    pause(model, 12 * 3600, f"non disponibile (HTTP {e.code})")
                 break
             except Exception as e:
                 errors.append(f"{model}: {type(e).__name__}: {e}")
@@ -812,8 +816,12 @@ def ask_gemini(cands, bankroll, used, ctx):
     used_in_call = set()
     orphan_legs = []
     for s in (data.get("schedine") or [])[:left]:
+        if not isinstance(s, dict):
+            continue
         legs, seen_slip = [], set()
         for sel in (s.get("selezioni") or [])[:6]:
+            if not isinstance(sel, dict):
+                continue
             c = index.get((str(sel.get("partita")), str(sel.get("mercato")), str(sel.get("esito"))))
             if not c:
                 continue

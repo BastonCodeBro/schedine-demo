@@ -326,6 +326,8 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, af_data=None)
             continue
         model_used = info
         for item in data.get("partite") or []:
+            if not isinstance(item, dict):
+                continue
             try:
                 idx = int(str(item.get("id", "M0")).lstrip("Mm")) - 1
                 if not (0 <= idx < len(batch)):
@@ -353,7 +355,11 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, af_data=None)
                 "titoli": _headlines(infos.get(eid, {})),
                 "fonti": len(infos.get(eid, {}).get("notizie") or []) + len(infos.get(eid, {}).get("notizie_espn") or []) + len(infos.get(eid, {}).get("social") or []),
             }
-            db.x("INSERT OR REPLACE INTO intel VALUES(?,?,?)", (eid, time.time(), json.dumps(clean, ensure_ascii=False)))
+            db.x(
+                """INSERT INTO intel(event_id, at, data) VALUES(?,?,?)
+                   ON CONFLICT(event_id) DO UPDATE SET at=excluded.at, data=excluded.data""",
+                (eid, time.time(), json.dumps(clean, ensure_ascii=False)),
+            )
             saved += 1
     db.set_meta("intel_last", time.time())
     if saved:

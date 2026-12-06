@@ -178,7 +178,7 @@ REGOLE FONDAMENTALI DI REALISMO UMANO:
   Se emerge un dettaglio personale utile da ricordare per i prossimi giorni (una promessa, la squadra del cuore di un utente,
   una sfida aperta), salvalo nel campo opzionale "ricordi" del JSON.
 - TAG: per taggare qualcuno scrivi @ seguito dal suo nome esatto, SENZA parentesi quadre né virgolette (es. @El Loco, @Marco).
-  Usalo quando ti rivolgi davvero a qualcuno, non in ogni testo.
+  Usalo quando ti rivolgi davvero a qualcuno, non in ogni testo. VIETATO taggare te stesso (l'autore del testo) o rivolgerti a te stesso col tuo nome.
 - SAPER LASCIAR PERDERE: solo tra colleghi, o se la persona chiude il discorso ("ok", "grazie") o è infastidita,
   puoi non rispondere e restituire {{"id": "tX", "salta": true}}. Mai saltare una domanda di una persona.
 
@@ -425,6 +425,27 @@ def _encode_tags(text, people):
     for name, pid in sorted(people.items(), key=lambda x: -len(x[0])):
         if name and pid:
             out = re.sub(r"@" + re.escape(name) + r"(?![\w\]])", lambda m, n=name, i=pid: f"@[{n}]({i})", out, flags=re.IGNORECASE)
+    return out
+
+
+def _has_self_tag(text, bot_id):
+    """True se il testo tagga l'autore stesso (@[Nome](bot_id) o @ProprioNome)."""
+    s = str(text or "")
+    for m in TAG_RE.finditer(s):
+        if m.group(2) == bot_id:
+            return True
+    own_name = NAMES.get(bot_id)
+    if own_name and re.search(r"@" + re.escape(own_name) + r"(?![\w])", _plain(s), flags=re.IGNORECASE):
+        return True
+    return False
+
+
+def _strip_self_tags(text, bot_id):
+    """Rimuove gli auto-tag lasciando il solo nome leggibile."""
+    out = TAG_RE.sub(lambda m: m.group(1) if m.group(2) == bot_id else m.group(0), str(text or ""))
+    own_name = NAMES.get(bot_id)
+    if own_name:
+        out = re.sub(r"@" + re.escape(own_name) + r"(?![\w\]])", own_name, out, flags=re.IGNORECASE)
     return out
 
 
@@ -1839,6 +1860,14 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True):
                 txt = _tidy(it.get("testo") or it.get("text"), max_len)
                 if not txt:
                     continue
+                if t_obj and _has_self_tag(txt, t_obj["bot"]):
+                    if t_obj.get("must"):
+                        txt = _strip_self_tags(txt, t_obj["bot"]).strip()
+                        if not txt:
+                            continue
+                    else:
+                        print(f"[social] scartato testo con auto-tag di {t_obj['bot']}: {txt[:80]}")
+                        continue
                 # Filtro post-generazione anti-tic e anti-duplicati (mai bloccare una risposta obbligatoria a domanda umana)
                 if t_obj and not t_obj.get("must") and _is_repetitive(txt, recent_by_bot.get(t_obj["bot"]) or []):
                     print(f"[social] scartato testo ripetitivo di {t_obj['bot']}: {txt[:80]}")
@@ -1865,7 +1894,7 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True):
             people = {NAMES[b]: b for b in bots if b != t["bot"]}
             if t["ref"].get("to_user") and t["ref"].get("to_username"):
                 people[t["ref"]["to_username"]] = t["ref"]["to_user"]
-            txt = dedupe_tags(_encode_tags(txt, people))
+            txt = _strip_self_tags(dedupe_tags(_encode_tags(txt, people)), t["bot"])
             if t.get("parent_ref"):
                 to_name = t["ref"].get("to_username") or NAMES.get(t["ref"].get("to") or "", "")
                 txt = strip_lead_tag(txt, to_name)
@@ -1930,7 +1959,13 @@ def feed(db, days=5):
     except Exception:
         return []
     out = []
-    for r in db.q("""SELECT * FROM social WHERE datetime(created_at) >= datetime('now', ?) ORDER BY id""", (f"-{int(days)} days",)):
+    for r in db.q(
+        """SELECT * FROM social
+           WHERE (kind != 'react' AND datetime(created_at) >= datetime('now', ?))
+              OR (kind = 'react' AND datetime(created_at) >= datetime('now', ?))
+           ORDER BY id""",
+        (f"-{int(days)} days", f"-{min(int(days), 3)} days"),
+    ):
         try:
             ref = json.loads(r.get("ref") or "{}")
         except Exception:

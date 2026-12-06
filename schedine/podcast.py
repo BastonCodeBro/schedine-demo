@@ -266,8 +266,30 @@ def update(db, cfg=None):
     meta = dict(db.get_meta("podcast_meta") or {})
     force = os.environ.get("PODCAST_FORCE", "").lower() == "true"
 
+    # Bonifica eventuali trascrizioni o vocali con rifiuti di sicurezza salvati prima del filtro
+    raw_rt = meta.get("recent_transcripts")
+    if isinstance(raw_rt, dict):
+        cleaned_rt = {}
+        for bid, lst in raw_rt.items():
+            if isinstance(lst, list):
+                kept = [str(x) for x in lst if safe_public_text(str(x or ""))]
+                if kept:
+                    cleaned_rt[bid] = kept
+        meta["recent_transcripts"] = cleaned_rt
+
     # 1. Note vocali personalizzate per tutti e 6 i personaggi (ciascuno con la propria voce TTS)
     voices_meta = dict(meta.get("voices") or {})
+    for bid, cur in list(voices_meta.items()):
+        if not isinstance(cur, dict) or not safe_public_text(cur.get("text") or ""):
+            voices_meta.pop(bid, None)
+            if isinstance(cur, dict) and cur.get("audio_url"):
+                asset_name = os.path.basename(str(cur.get("audio_url") or ""))
+                if asset_name:
+                    db.x("DELETE FROM assets WHERE key=?", (asset_name,))
+            if bid == "ia":
+                for k in ("sofia_slip_id", "sofia_audio_url", "sofia_text"):
+                    meta.pop(k, None)
+            print(f"[podcast] rimosso vocale non valido per {bid}")
 
     pending_by_bot = {}
     need_bots = {}
@@ -380,7 +402,7 @@ def update(db, cfg=None):
     if not force and meta.get("daily_date") == today_utc:
         for dp in meta.get("daily_posts") or []:
             bid = dp.get("bot_id")
-            if bid not in BOT_VOICES or not dp.get("picks"):
+            if bid not in BOT_VOICES or not dp.get("picks") or not safe_public_text(dp.get("transcript") or ""):
                 continue
             asset_name = os.path.basename(str(dp.get("audio_url") or ""))
             if asset_name and db.one("SELECT 1 FROM assets WHERE key=?", (asset_name,)):

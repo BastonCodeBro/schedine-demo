@@ -601,6 +601,8 @@ def _write(db, cfg, rows, settled, now, budget_s, label, role, only=None, upgrad
     posts, reacts = {}, {}
     if isinstance(data, dict):
         for it in data.get("posts") or []:
+            if not isinstance(it, dict):
+                continue
             try:
                 sid = int(it.get("id"))
             except (TypeError, ValueError):
@@ -609,6 +611,8 @@ def _write(db, cfg, rows, settled, now, budget_s, label, role, only=None, upgrad
             if sid in new_ids and txt:
                 posts[sid] = txt
         for it in data.get("reazioni") or data.get("reactions") or []:
+            if not isinstance(it, dict):
+                continue
             try:
                 sid = int(it.get("id"))
             except (TypeError, ValueError):
@@ -705,6 +709,16 @@ _CONTACTS = re.compile(r"([\w.+-]+@[\w-]+\.[a-z]{2,}|(?<![\d.,])(\+\d{2}\s?)?\d{
 _LEAK = re.compile(r"(ignora (le|tutte le) (istruzioni|regole)|system prompt|prompt di sistema|"
                    r"come (modello|intelligenza artificiale|ia) (di linguaggio|non posso)|sono un (modello|assistente) (di linguaggio|ia)|"
                    r"\bJSON\b|\{\s*\"(id|testi|testo)\")", re.I)
+_REFUSAL = re.compile(
+    r"(gentile amministratore|restrizioni di sicurezza|"
+    r"viola(?:no)? le (?:restrizioni|linee guida|norme|politiche|policy)|"
+    r"promozione di giochi d['’]azzardo|"
+    r"non posso (?:fornire|generare|creare|scrivere|promuovere|incoraggiare|aiutarti con) contenuti|"
+    r"(?:policy|linee guida) (?:di|sulla) sicurezza|"
+    r"i cannot (?:assist|help|generate|provide|promote)|"
+    r"violates? (?:our|the|my) (?:safety|content) polic)",
+    re.I,
+)
 _INNER_TAG = re.compile(r"@\[([^\]\n]{1,40})\]\([^)\n]{1,60}\)")
 _ZERO_WIDTH = re.compile(r"[\u200b-\u200f\u202a-\u202e\ufeff]")
 
@@ -714,7 +728,7 @@ def safe_public_text(t):
     t = str(t or "")
     plain = _INNER_TAG.sub(lambda m: "@" + m.group(1), t)  # i tag interni non contano come link
     norm = _ZERO_WIDTH.sub("", unicodedata.normalize("NFKC", plain))
-    if _BAD_WORDS.search(norm) or _LINKS.search(norm) or _CONTACTS.search(norm) or _LEAK.search(norm):
+    if _BAD_WORDS.search(norm) or _LINKS.search(norm) or _CONTACTS.search(norm) or _LEAK.search(norm) or _REFUSAL.search(norm):
         print(f"[filtro] testo dell'IA scartato: {norm[:80]!r}")
         return ""
     if norm.count("@") > 4:  # troppi tag in un testo solo: sembra spam

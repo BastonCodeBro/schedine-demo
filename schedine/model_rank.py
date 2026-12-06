@@ -167,7 +167,7 @@ def gemini_score(model_id, db=None):
         return 4.0, None, "stima"
     if "lite" in low:
         return 10.0, None, "stima"
-    return 15.0, None, "stima"
+    return 11.0, None, "stima"
 
 
 def _list(pname, key, base, db=None):
@@ -223,13 +223,13 @@ def aa_latency(model_id):
 #  - "efficienza": post e podcast badano al rapporto intelligenza/tempo: ogni raddoppio del tempo di risposta
 #    oltre i 20 secondi costa EFF_PER_DOUBLING punti (e ogni dimezzamento sotto ne fa guadagnare, fino a 5 s).
 STRATEGY = {"sofia": "max", "intel": "max", "posts": "efficienza", "podcast": "efficienza"}
-EFF_PER_DOUBLING = 6
+EFF_PER_DOUBLING = 3.5
 EFF_REF_S = 20
 
 
 def efficiency(score, seconds):
     import math
-    s = min(max(float(seconds or 30), 5.0), 300.0)
+    s = min(max(float(seconds or 30), 8.0), 300.0)
     return float(score) - EFF_PER_DOUBLING * math.log2(s / EFF_REF_S)
 
 

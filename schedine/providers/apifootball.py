@@ -6,6 +6,7 @@ Quando attiva, recupera con pochissime chiamate giornaliere (cache 8 ore):
   - infortuni e squalifiche ufficiali del giorno (1 chiamata per data)
   - predizioni / formazioni dettagliate per le partite prioritarie (fino al limite di quota)
 """
+import hashlib
 import json
 import time
 import urllib.error
@@ -98,15 +99,19 @@ def fetch_daily(db, key, espn_events, priority_ids=None, log=print):
     """Restituisce {espn_event_id: {'injuries_home': [...], 'injuries_away': [...], 'af_advice': str}}."""
     if not key:
         return {}
+    key_hash = hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
     now_ts = time.time()
     cache = db.get_meta("af_cache") or {}
     now_dt = datetime.now(timezone.utc)
     days = [now_dt.strftime("%Y-%m-%d"), (now_dt + timedelta(days=1)).strftime("%Y-%m-%d")]
-    if cache.get("v") == 2 and now_ts - cache.get("t", 0) < 8 * 3600 and cache.get("days") == days:
+    same_key = cache.get("key_hash") == key_hash
+    if same_key and cache.get("suspended") and now_ts - cache.get("t", 0) < 6 * 3600:
+        return {}
+    if same_key and cache.get("v") == 2 and now_ts - cache.get("t", 0) < 8 * 3600 and cache.get("days") == days:
         return cache.get("data", {})
 
     rem = db.get_meta("af_remaining")
-    if rem is not None and isinstance(rem, int) and rem < 12 and cache.get("data"):
+    if same_key and rem is not None and isinstance(rem, int) and rem < 12 and cache.get("data"):
         return cache.get("data", {})
 
     by_league = {}
@@ -126,8 +131,12 @@ def fetch_daily(db, key, espn_events, priority_ids=None, log=print):
                 rem = rem_hdr
                 db.set_meta("af_remaining", rem)
             if _has_errors(res):
+                err_txt = str(res.get("errors"))
                 log(f"[api-football] API error su /fixtures {day}: {res.get('errors')}")
                 had_error = True
+                if any(w in err_txt.lower() for w in ("suspended", "access", "token")):
+                    db.set_meta("af_cache", {"v": 2, "t": now_ts, "days": days, "data": {}, "key_hash": key_hash, "suspended": True})
+                    return {}
                 continue
         except Exception as e:
             log(f"[api-football] fixtures {day}: {type(e).__name__}: {e}")
@@ -209,6 +218,6 @@ def fetch_daily(db, key, espn_events, priority_ids=None, log=print):
 
     tot_inj = sum(len(v["injuries_home"]) + len(v["injuries_away"]) for v in out.values())
     if out or not had_error:
-        db.set_meta("af_cache", {"v": 2, "t": now_ts, "days": days, "data": out})
+        db.set_meta("af_cache", {"v": 2, "t": now_ts, "days": days, "data": out, "key_hash": key_hash})
     log(f"[api-football] abbinate {len(out)} partite, {tot_inj} infortuni/assenze (rimaste ~{rem} req)")
     return out
