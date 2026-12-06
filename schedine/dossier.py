@@ -10,7 +10,9 @@ Raccoglie in un'unica struttura per ogni partita:
 - Guardrail oggettivo (`dossier_guardrail`) che impedisce scommesse assurde o contro-segnale
 """
 import json
+import re
 import time
+import unicodedata
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 
@@ -187,6 +189,48 @@ def _norm_team(name):
     return " ".join(str(name or "").lower().replace("-", " ").replace(".", " ").split())
 
 
+def _norm_player_name(name):
+    s = unicodedata.normalize("NFD", str(name or ""))
+    s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
+    return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
+
+
+def _match_missing_scorers(injuries, scorers_meta, side):
+    """Incrocia la lista infortuni con le quote gol dei marcatori ESPN sul lato scelto ('home'|'away')."""
+    if not injuries or not isinstance(scorers_meta, dict):
+        return [], 0.0
+    inj_norms = [_norm_player_name(x) for x in injuries if str(x or "").strip()]
+    inj_norms = [x for x in inj_norms if x]
+    if not inj_norms:
+        return [], 0.0
+    hits = []
+    for pname, info in scorers_meta.items():
+        if not isinstance(info, dict) or info.get("side") != side:
+            continue
+        share = float(info.get("share") or 0.0)
+        if share < 0.10:
+            continue
+        pn = _norm_player_name(pname)
+        if not pn:
+            continue
+        tokens = pn.split()
+        last = tokens[-1] if tokens else ""
+        matched = False
+        for inj in inj_norms:
+            if re.search(rf"\b{re.escape(pn)}\b", inj):
+                matched = True
+                break
+            if len(last) >= 4 and re.search(rf"\b{re.escape(last)}\b", inj):
+                matched = True
+                break
+        if matched:
+            hits.append({"name": str(pname), "share": round(share, 3)})
+    hits.sort(key=lambda x: x["share"], reverse=True)
+    top = hits[:4]
+    total_share = round(sum(x["share"] for x in top), 3)
+    return top, total_share
+
+
 def _find_standing(standings_map, team_name):
     if not standings_map or not team_name:
         return None
@@ -331,7 +375,14 @@ def build_dossiers(db, events, ratings=None, cfg=None, summaries=None, af_data=N
 
         model_lh = round(lam[0], 2) if lam else None
         model_la = round(lam[1], 2) if lam else None
+        scorers_meta = ex.get("scorers") or prev.get("scorers_meta") or {}
+        ms_h, mshare_h = _match_missing_scorers(inj_h, scorers_meta, "home")
+        ms_a, mshare_a = _match_missing_scorers(inj_a, scorers_meta, "away")
         flags = _compute_flags(hs, aws, model_lh, model_la)
+        if mshare_h >= 0.20 and "home_key_scorer_out" not in flags:
+            flags.append("home_key_scorer_out")
+        if mshare_a >= 0.20 and "away_key_scorer_out" not in flags:
+            flags.append("away_key_scorer_out")
 
         dos = {
             "is_core": is_core,
@@ -348,6 +399,10 @@ def build_dossiers(db, events, ratings=None, cfg=None, summaries=None, af_data=N
             "lineups": lineups,
             "injuries_home": inj_h,
             "injuries_away": inj_a,
+            "missing_scorers_home": ms_h,
+            "missing_scorers_away": ms_a,
+            "missing_goal_share_home": mshare_h,
+            "missing_goal_share_away": mshare_a,
             "af_advice": af_advice,
             "model_lh": model_lh,
             "model_la": model_la,
@@ -415,6 +470,8 @@ def dossier_guardrail(dossier, intel_item, market, sel, odds, model_p=None, mark
     fid = float(it.get("fiducia") or 0)
     inj_h = len(it.get("assenze_casa") or dos.get("injuries_home") or ())
     inj_a = len(it.get("assenze_ospite") or dos.get("injuries_away") or ())
+    mshare_h = float(dos.get("missing_goal_share_home") or 0.0)
+    mshare_a = float(dos.get("missing_goal_share_away") or 0.0)
 
     # 2. Veto crisi di forma / striscia negativa sul lato giocato
     if side == "1" and "home_crisis" in flags and "away_crisis" not in flags:
@@ -424,11 +481,23 @@ def dossier_guardrail(dossier, intel_item, market, sel, odds, model_p=None, mark
         if not (ic <= -6.0 and fid >= 0.75):
             return False, 0.0, ["squadra ospite in crisi di forma"]
 
-    # 3. Veto assenze pesanti o impatto notizie contro la giocata
-    if side == "1" and ((ic <= -2.5 and fid >= 0.55) or (inj_h >= 3 and ic < 0 and fid >= 0.35)):
-        return False, 0.0, ["assenze/notizie negative contro la squadra di casa"]
-    if side == "2" and ((ic >= 2.5 and fid >= 0.55) or (inj_a >= 3 and ic > 0 and fid >= 0.35)):
-        return False, 0.0, ["assenze/notizie negative contro la squadra ospite"]
+    # 3. Veto assenze pesanti, marcatori chiave out o impatto notizie contro la giocata
+    if side == "1":
+        if mshare_h >= 0.38 and ic < 3.0:
+            return False, 0.0, ["attacco di casa decimato (marcatori chiave assenti)"]
+        if (ic <= -2.5 and fid >= 0.55) or (inj_h >= 3 and ic < 0 and fid >= 0.35):
+            return False, 0.0, ["assenze/notizie negative contro la squadra di casa"]
+        if mshare_h >= 0.22:
+            ev_pen += 0.03
+            warnings.append("marcatore chiave casa assente")
+    if side == "2":
+        if mshare_a >= 0.38 and ic > -3.0:
+            return False, 0.0, ["attacco ospite decimato (marcatori chiave assenti)"]
+        if (ic >= 2.5 and fid >= 0.55) or (inj_a >= 3 and ic > 0 and fid >= 0.35):
+            return False, 0.0, ["assenze/notizie negative contro la squadra ospite"]
+        if mshare_a >= 0.22:
+            ev_pen += 0.03
+            warnings.append("marcatore chiave ospite assente")
 
     # 4. Veto pareggi / quote alte senza forte supporto oggettivo
     if market == "1X2" and sel == "X" and odds > 3.60:
@@ -456,6 +525,9 @@ def dossier_guardrail(dossier, intel_item, market, sel, odds, model_p=None, mark
     if over_bet:
         if "low_scoring_env" in flags or ("home_scoring_drought" in flags and "away_scoring_drought" in flags):
             return False, 0.0, ["tendenza gol fortemente contraria all'Over"]
+        if mshare_h + mshare_a >= 0.35:
+            ev_pen += 0.03
+            warnings.append("marcatori chiave assenti su entrambi i lati")
         if "home_scoring_drought" in flags or "away_scoring_drought" in flags:
             ev_pen += 0.025
             warnings.append("siccita' gol recente")

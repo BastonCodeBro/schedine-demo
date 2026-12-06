@@ -41,7 +41,7 @@ def _trusted_url(url):
         return False
 
 EVERY = 2 * 3600
-MAX_MATCHES = 48
+MAX_MATCHES = 18
 BATCH = 6
 
 PROMPT = """Sei l'analista calcistico capo di una squadra di scommettitori (gioco DEMO con soldi virtuali).
@@ -147,6 +147,14 @@ def _describe(n, ev, info, dossier=None, af_item=None):
         for side, lbl in (("home", "XI casa"), ("away", "XI ospite")):
             if fm.get(side):
                 lines.append(f"  {lbl} ({fm[side].get('formation', '')}): {', '.join(fm[side].get('xi') or [])}")
+    if dos.get("missing_scorers_home"):
+        ms = ", ".join(f"{x['name']} ({round(float(x.get('share') or 0) * 100)}% gol)" for x in dos["missing_scorers_home"] if isinstance(x, dict) and x.get("name"))
+        if ms:
+            lines.append(f"  MARCATORI CHIAVE ASSENTI CASA: {ms}")
+    if dos.get("missing_scorers_away"):
+        ms = ", ".join(f"{x['name']} ({round(float(x.get('share') or 0) * 100)}% gol)" for x in dos["missing_scorers_away"] if isinstance(x, dict) and x.get("name"))
+        if ms:
+            lines.append(f"  MARCATORI CHIAVE ASSENTI OSPITE: {ms}")
     if af_item:
         if af_item.get("injuries_home"):
             lines.append("  INFORTUNI UFFICIALI CASA: " + ", ".join(af_item["injuries_home"]))
@@ -237,17 +245,18 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, af_data=None)
             continue
         is_core = ev.get("league_key") in CORE_LEAGUES
         books = len(set().union(*[set(b) for b in ev["odds"].get("1X2", {}).values()]) or [])
-        pool.append((is_core, (ev["id"] in prio), k < now + timedelta(hours=24), books, -k.timestamp(), ev))
-    pool.sort(key=lambda x: x[:5], reverse=True)
-    chosen = [p[5] for p in pool[:MAX_MATCHES]]
+        pool.append((k < now + timedelta(hours=16), is_core, (ev["id"] in prio), k < now + timedelta(hours=36), books, -k.timestamp(), ev))
+    pool.sort(key=lambda x: x[:6], reverse=True)
+    chosen = [p[6] for p in pool[:MAX_MATCHES]]
     if not chosen:
         db.set_meta("intel_last", time.time())
         return load(db), {}, af_data or {}
 
     print(f"[intel] raccolgo dossier/notizie per {len(chosen)} partite")
+    news_cache = news.prune_news_cache(db.get_meta("news_cache") or {})
     infos = {}
     with ThreadPoolExecutor(max_workers=6) as ex_pool:
-        fut_map = {ex_pool.submit(news.gather, ev): ev for ev in chosen}
+        fut_map = {ex_pool.submit(news.gather, ev, cache=news_cache): ev for ev in chosen}
         for fut in as_completed(fut_map):
             ev = fut_map[fut]
             try:
@@ -255,6 +264,7 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, af_data=None)
             except Exception as e:
                 print(f"[intel] notizie non disponibili per {ev['home']}-{ev['away']}: {e}")
                 infos[ev["id"]] = {}
+    db.set_meta("news_cache", news.prune_news_cache(news_cache))
 
     if af_data is None:
         af_key = os.environ.get("API_FOOTBALL_KEY") or ((cfg or {}).get("api_football") or {}).get("key", "")

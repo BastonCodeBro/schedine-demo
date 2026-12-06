@@ -42,6 +42,22 @@ async function fetchJson(url: string, timeoutMs = 10_000): Promise<{ ok: boolean
 async function loadContext(): Promise<CtxData> {
   if (cacheCtx && Date.now() - cacheAt < cacheTtl) return cacheCtx;
   const ts = Date.now();
+  const compactR = await fetchJson(`${DATA_BASE}/chat_context.json?t=${ts}`, 8_000);
+  if (compactR.ok && compactR.data && Array.isArray(compactR.data.events) && compactR.data.events.length > 0) {
+    const c = compactR.data;
+    const data: CtxData = {
+      dossiers: c.dossiers && typeof c.dossiers === "object" ? c.dossiers : {},
+      intel: Array.isArray(c.intel) ? c.intel : [],
+      slips: Array.isArray(c.slips) ? c.slips : [],
+      state: c.state && typeof c.state === "object" ? c.state : {},
+      events: c.events,
+      labels: c.labels && typeof c.labels === "object" ? c.labels : {},
+    };
+    cacheCtx = data;
+    cacheAt = Date.now();
+    cacheTtl = 5 * 60_000;
+    return data;
+  }
   const [dosR, intlR, slpR, stR, catR] = await Promise.all([
     fetchJson(`${DATA_BASE}/dossiers.json?t=${ts}`),
     fetchJson(`${DATA_BASE}/intel.json?t=${ts}`),
@@ -409,6 +425,10 @@ function fmtDossierExtras(dos: any, it: any, rich: boolean): string {
   const assA = fmtInj(it?.assenze_ospite?.length ? it.assenze_ospite : dos?.injuries_away, rich ? 3 : 2);
   const assAll = [...assH.map((x) => `${x}(C)`), ...assA.map((x) => `${x}(O)`)].slice(0, rich ? 5 : 3);
   if (assAll.length) parts.push(`assenti:${assAll.join(", ")}`);
+  const msH = Array.isArray(dos?.missing_scorers_home) ? dos.missing_scorers_home.map((x: any) => x?.name).filter(Boolean) : [];
+  const msA = Array.isArray(dos?.missing_scorers_away) ? dos.missing_scorers_away.map((x: any) => x?.name).filter(Boolean) : [];
+  const msAll = [...msH.map((x: string) => `${x}(C)`), ...msA.map((x: string) => `${x}(O)`)].slice(0, rich ? 4 : 2);
+  if (msAll.length) parts.push(`bomber out:${msAll.join(", ")}`);
   if (it?.sintesi) parts.push(String(it.sintesi).slice(0, rich ? 170 : 95));
   return parts.length ? ` | ${parts.join(" | ")}` : "";
 }
@@ -782,11 +802,17 @@ function localFallbackReply(
       const flags = new Set<string>(dos?.flags || []);
       const injH = (it?.assenze_casa?.length ? it.assenze_casa : dos?.injuries_home) || [];
       const injA = (it?.assenze_ospite?.length ? it.assenze_ospite : dos?.injuries_away) || [];
+      const mShareH = Number(dos?.missing_goal_share_home || 0);
+      const mShareA = Number(dos?.missing_goal_share_away || 0);
       if (dos?.decision?.checks?.trap_prob >= 0.58) warns.push("possibile partita trappola");
-      if (isHome && injH.length >= 2) warns.push(`${injH.length} assenze in casa`);
-      if (isHome && injA.length >= 2) pros.push(`ospiti con ${injA.length} assenze`);
-      if (isAway && injA.length >= 2) warns.push(`${injA.length} assenze negli ospiti`);
-      if (isAway && injH.length >= 2) pros.push(`casa con ${injH.length} assenze`);
+      if (isHome && mShareH >= 0.20) warns.push(`marcatori chiave out in casa`);
+      else if (isHome && injH.length >= 2) warns.push(`${injH.length} assenze in casa`);
+      if (isHome && mShareA >= 0.20) pros.push(`ospiti senza marcatori chiave`);
+      else if (isHome && injA.length >= 2) pros.push(`ospiti con ${injA.length} assenze`);
+      if (isAway && mShareA >= 0.20) warns.push(`marcatori chiave out negli ospiti`);
+      else if (isAway && injA.length >= 2) warns.push(`${injA.length} assenze negli ospiti`);
+      if (isAway && mShareH >= 0.20) pros.push(`casa senza marcatori chiave`);
+      else if (isAway && injH.length >= 2) pros.push(`casa con ${injH.length} assenze`);
       if (isHome && flags.has("home_crisis")) warns.push("casa in crisi di forma");
       if (isAway && flags.has("away_crisis")) warns.push("ospiti in crisi di forma");
       if (isOver && flags.has("low_scoring_env")) warns.push("squadre da pochi gol");

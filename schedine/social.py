@@ -1952,20 +1952,36 @@ def _ts(v):
         return 0.0
 
 
-def feed(db, days=5):
+def feed(db, days=5, max_comments=600, max_reacts=500):
     """Le voci social degli ultimi giorni per la dashboard (data/social.json)."""
     try:
         ensure_tables(db)
     except Exception:
         return []
-    out = []
-    for r in db.q(
+    posts = db.q(
         """SELECT * FROM social
-           WHERE (kind != 'react' AND datetime(created_at) >= datetime('now', ?))
-              OR (kind = 'react' AND datetime(created_at) >= datetime('now', ?))
+           WHERE kind IN ('status', 'update', 'share')
+             AND datetime(created_at) >= datetime('now', ?)
            ORDER BY id""",
-        (f"-{int(days)} days", f"-{min(int(days), 3)} days"),
-    ):
+        (f"-{int(days)} days",),
+    )
+    comments = db.q(
+        """SELECT * FROM social
+           WHERE kind = 'comment'
+             AND datetime(created_at) >= datetime('now', ?)
+           ORDER BY id DESC LIMIT ?""",
+        (f"-{min(int(days), 3)} days", int(max_comments)),
+    )
+    reacts = db.q(
+        """SELECT * FROM social
+           WHERE kind = 'react'
+             AND datetime(created_at) >= datetime('now', ?)
+           ORDER BY id DESC LIMIT ?""",
+        (f"-{min(int(days), 2)} days", int(max_reacts)),
+    )
+    rows = sorted(posts + comments + reacts, key=lambda r: r["id"])
+    out = []
+    for r in rows:
         try:
             ref = json.loads(r.get("ref") or "{}")
         except Exception:

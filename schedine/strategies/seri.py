@@ -263,8 +263,8 @@ class Giulia(Bot):
 class Luca(Bot):
     id, name, nick = "goal", "Luca", "il Matematico"
     description = ("Modello Dixon-Coles su 72 ore con forza separata casa/trasferta, forma recente, "
-                   "notizie e Dossier. Compone sistemi matematici (3/5, 4/5+5/5, 3/4+4/4, Yankee, Trixie) "
-                   "e multiple su quote 1.40-3.40 con vantaggio statistico reale.")
+                   "notizie e Dossier. Compone sistemi matematici (3/4+4/4, Yankee, Trixie) "
+                   "e doppie/triple su quote 1.40-2.85 con vantaggio statistico reale.")
     daily_max = 3
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
@@ -276,12 +276,12 @@ class Luca(Bot):
         for c in cands:
             if not c.real or c.market not in ("1X2", "DNB", "DC", "OU1.5", "OU2.5", "OU3.5", "GGNG"):
                 continue
-            if not 1.40 <= c.odds <= 3.40:
+            if not 1.40 <= c.odds <= 2.85:
                 continue
             if c.event["id"] in used or not _eligible_event(c.event, ctx):
                 continue
             fit = ratings.leagues.get(c.event.get("league_key"))
-            if not fit or fit["n"] < 80:
+            if not fit or fit["n"] < 100:
                 continue
             ok, ev_pen, sm = _learn(ctx, self.id, c)
             if not ok:
@@ -291,7 +291,7 @@ class Luca(Bot):
                 continue
             market_p = c.sharp or c.prob
             gap = mp - market_p
-            if not 0.03 <= gap <= 0.12:
+            if not 0.035 <= gap <= 0.11:
                 continue
             d, item = news_adj(c, ctx)
             if d < -0.005:
@@ -302,9 +302,7 @@ class Luca(Bot):
                 continue
             p = 0.72 * market_p + 0.28 * mp + d
             ev = p * c.odds - 1
-            if ev >= 0.025 + ev_pen + g_pen:
-                c, p, ev, sm = _express(self.id, c, p, ev, sm, ctx, model_cache, odds_rng=(1.40, 3.40),
-                                        p_rng=(0.28, 0.85), min_ev=0.025)
+            if ev >= 0.032 + ev_pen + g_pen and p >= 0.38:
                 pool.append((ev, gap, p, sm, c))
         pool.sort(key=lambda x: x[0], reverse=True)
         picks = _unique_by_event(pool, lambda x: x[4])
@@ -313,37 +311,27 @@ class Luca(Bot):
 
         out = []
         n = len(picks)
-        if n >= 5:
-            grp = picks[:5]
+        if n >= 4:
+            grp = picks[:4]
             c_list = [x[4] for x in grp]
-            avg_o = sum(c.odds for c in c_list) / 5
-            avg_gap = sum(x[1] for x in grp) / 5 * 100
-            sys_code = "3/5" if avg_o >= 2.05 else "4/5+5/5"
-            out.append(_build_combo_slip(
-                bankroll, 0.025, c_list,
-                f"Vantaggio medio Dixon-Coles +{avg_gap:.1f} punti sul mercato",
-                sys_code=sys_code, sm=_avg_sm(grp, lambda x: x[3]),
-            ))
-            rest = picks[5:8]
-            if len(rest) >= 2 and len(out) < ctx["left"]:
-                rc = [x[4] for x in rest]
-                rgap = sum(x[1] for x in rest) / len(rest) * 100
-                out.append(_build_combo_slip(
-                    bankroll, 0.015, rc,
-                    f"Seconda combinazione Dixon-Coles (+{rgap:.1f} punti)",
-                    sm=_avg_sm(rest, lambda x: x[3]),
-                    kind_label=f"{_multi_label(len(rc))} Dixon-Coles",
-                ))
-        elif n == 4:
-            c_list = [x[4] for x in picks]
             avg_o = sum(c.odds for c in c_list) / 4
-            avg_gap = sum(x[1] for x in picks) / 4 * 100
+            avg_gap = sum(x[1] for x in grp) / 4 * 100
             sys_code = "yankee" if avg_o >= 2.15 else "3/4+4/4"
             out.append(_build_combo_slip(
                 bankroll, 0.024, c_list,
                 f"Vantaggio medio Dixon-Coles +{avg_gap:.1f} punti sul mercato",
-                sys_code=sys_code, sm=_avg_sm(picks, lambda x: x[3]),
+                sys_code=sys_code, sm=_avg_sm(grp, lambda x: x[3]),
             ))
+            rest = picks[4:6]
+            if len(rest) >= 2 and len(out) < ctx["left"]:
+                rc = [x[4] for x in rest]
+                rgap = sum(x[1] for x in rest) / len(rest) * 100
+                out.append(_build_combo_slip(
+                    bankroll, 0.014, rc,
+                    f"Seconda doppia Dixon-Coles (+{rgap:.1f} punti)",
+                    sm=_avg_sm(rest, lambda x: x[3]),
+                    kind_label="Doppia Dixon-Coles",
+                ))
         elif n == 3:
             c_list = [x[4] for x in picks]
             avg_o = sum(c.odds for c in c_list) / 3

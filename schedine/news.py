@@ -8,6 +8,7 @@ Fonti:
   formazioni ufficiali (quando disponibili)
 - Bluesky (API pubblica): post recenti rilevanti
 """
+import copy
 import html
 import json
 import re
@@ -16,6 +17,7 @@ import time
 import urllib.parse
 import urllib.request
 import zlib
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 
 UA = "Mozilla/5.0 (compatible; CombiBet/2.0; hobby project)"
@@ -68,8 +70,14 @@ _STOP_WORDS = {
 
 _FEED_CACHE = {"t": 0.0, "items": []}
 _FEED_LOCK = threading.Lock()
+_GATHER_MEM = {}
+_GATHER_LOCK = threading.Lock()
 _MAX_READ = 10_000_000
 _MAX_DECOMPRESS = 20_000_000
+NEWS_CACHE_TTL = 3 * 3600
+NEWS_EMPTY_TTL = 2 * 3600
+SUMMARY_NEAR_TTL = 30 * 60
+SUMMARY_FAR_TTL = 2 * 3600
 
 
 def _get(url, timeout=15):
@@ -289,19 +297,58 @@ def espn_summary(espn_id, home="", away=""):
     return out
 
 
-def gather(event):
+def _is_near_kickoff(event, hours=4):
+    k = str((event or {}).get("kickoff") or "")[:16]
+    if len(k) < 16:
+        return False
+    try:
+        dt = datetime.strptime(k, "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
+        now = datetime.now(timezone.utc)
+        return now - timedelta(minutes=15) <= dt <= now + timedelta(hours=hours)
+    except Exception:
+        return False
+
+
+def prune_news_cache(cache, max_items=250, max_age=24 * 3600):
+    """Pulisce la cache persistente delle notizie rimuovendo voci scadute o eccedenti."""
+    if not isinstance(cache, dict):
+        return {}
+    cutoff = time.time() - max_age
+    valid = []
+    for k, v in cache.items():
+        if isinstance(v, dict) and isinstance(v.get("data"), dict) and float(v.get("t") or 0) > cutoff:
+            valid.append((float(v["t"]), str(k), v))
+    valid.sort(key=lambda x: x[0], reverse=True)
+    return {k: v for _, k, v in valid[:max_items]}
+
+
+def gather(event, cache=None):
     """Tutto quello che si sa di una partita da fonti gratuite: news, infortuni, RSS stampa, ESPN, social."""
     home, away = event["home"], event["away"]
+    eid = str(event.get("id") or f"{home}|{away}")
+    is_near = _is_near_kickoff(event, hours=4)
+    ttl = SUMMARY_NEAR_TTL if is_near else min(NEWS_CACHE_TTL, SUMMARY_FAR_TTL)
+    now = time.time()
+
+    with _GATHER_LOCK:
+        for src in (cache, _GATHER_MEM):
+            if isinstance(src, dict) and isinstance(src.get(eid), dict):
+                entry = src[eid]
+                et = float(entry.get("t") or 0)
+                eff_ttl = NEWS_EMPTY_TTL if (entry.get("empty") and not is_near) else ttl
+                if et and now - et < eff_ttl and isinstance(entry.get("data"), dict):
+                    return copy.deepcopy(entry["data"])
+
     hl, gl, ceid = NEWS_LOCALE.get(event.get("country"), ("en", "US", "US:en"))
     base_lang = hl.split("-")[0]
     inj_q = INJURY_TERMS.get(base_lang, INJURY_TERMS["en"])
 
     news_list = google_news(f"{home} {away}", hl, gl, ceid, days=3, limit=7)
     news_list += google_news(f'("{home}" OR "{away}") ({inj_q})', hl, gl, ceid, days=2, limit=6)
-    if len(news_list) < 5:
+    if len(news_list) < 3:
         news_list += (google_news(f'"{home}"', hl, gl, ceid, days=2, limit=4)
                       + google_news(f'"{away}"', hl, gl, ceid, days=2, limit=4))
-    if base_lang != "en" and len(news_list) < 6:
+    if base_lang != "en" and len(news_list) < 4:
         news_list += google_news(f"{home} {away} (injury OR lineup)", "en", "US", "US:en", days=3, limit=5)
 
     rss_hits, rss_urls = sports_rss_news(home, away, limit=4)
@@ -313,7 +360,7 @@ def gather(event):
     table = summ.get("classifica", [])
     pos = [r for r in table if home.lower() in r.lower() or away.lower() in r.lower()]
     urls = list(dict.fromkeys((summ.get("urls") or []) + rss_urls))[:3]
-    return {
+    out = {
         "notizie": news_list[:14],
         "urls": urls,
         "social": posts,
@@ -324,3 +371,14 @@ def gather(event):
         "formazioni": summ.get("formazioni"),
         "notizie_espn": summ.get("notizie", []),
     }
+    is_empty = not (out["notizie"] or out["notizie_espn"])
+    rec = {"t": time.time(), "empty": is_empty, "data": copy.deepcopy(out)}
+    with _GATHER_LOCK:
+        _GATHER_MEM[eid] = rec
+        if len(_GATHER_MEM) > 400:
+            oldest = sorted(_GATHER_MEM.items(), key=lambda kv: float((kv[1] or {}).get("t") or 0))
+            for ok, _ in oldest[:len(_GATHER_MEM) - 300]:
+                _GATHER_MEM.pop(ok, None)
+        if isinstance(cache, dict):
+            cache[eid] = rec
+    return out

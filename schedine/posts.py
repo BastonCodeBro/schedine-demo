@@ -721,17 +721,30 @@ _REFUSAL = re.compile(
 )
 _INNER_TAG = re.compile(r"@\[([^\]\n]{1,40})\]\([^)\n]{1,60}\)")
 _ZERO_WIDTH = re.compile(r"[\u200b-\u200f\u202a-\u202e\ufeff]")
+_FILTER_REJECTS = 0
+
+
+def reset_filter_rejects():
+    global _FILTER_REJECTS
+    _FILTER_REJECTS = 0
+
+
+def get_filter_rejects():
+    return _FILTER_REJECTS
 
 
 def safe_public_text(t):
     """Il testo se si puo' pubblicare, altrimenti '' (il chiamante usa un testo di riserva o riprova al giro dopo)."""
+    global _FILTER_REJECTS
     t = str(t or "")
     plain = _INNER_TAG.sub(lambda m: "@" + m.group(1), t)  # i tag interni non contano come link
     norm = _ZERO_WIDTH.sub("", unicodedata.normalize("NFKC", plain))
     if _BAD_WORDS.search(norm) or _LINKS.search(norm) or _CONTACTS.search(norm) or _LEAK.search(norm) or _REFUSAL.search(norm):
+        _FILTER_REJECTS += 1
         print(f"[filtro] testo dell'IA scartato: {norm[:80]!r}")
         return ""
     if norm.count("@") > 4:  # troppi tag in un testo solo: sembra spam
+        _FILTER_REJECTS += 1
         print(f"[filtro] testo dell'IA scartato (troppi tag): {norm[:80]!r}")
         return ""
     return t

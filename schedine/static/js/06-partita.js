@@ -333,17 +333,21 @@ function renderMatchModal() {
     const rh = dos.rank_home || {}, ra = dos.rank_away || {};
     const injH = it.assenze_casa?.length ? it.assenze_casa : (dos.injuries_home || []);
     const injA = it.assenze_ospite?.length ? it.assenze_ospite : (dos.injuries_away || []);
+    const msH = Array.isArray(dos.missing_scorers_home) ? dos.missing_scorers_home : [];
+    const msA = Array.isArray(dos.missing_scorers_away) ? dos.missing_scorers_away : [];
     const bets = dos.bets || liveBetsIndex().get(eventId) || [];
     const mp = dos.model_probs?.["1X2"], mkp = dos.market_1x2;
 
     const golWord = v => { const n = Number(v); return !isFinite(n) ? "" : n >= 2 ? "tanti" : n >= 1.2 ? "abbastanza" : "pochi"; };
-    const sideBox = (title, stObj, rkObj, fEspn, inj, isHome) => `
+    const fmtBombers = list => list.map(x => `${x.name} (${Math.round(Number(x.share || 0) * 100)}% gol)`).join(", ");
+    const sideBox = (title, stObj, rkObj, fEspn, inj, bombers, isHome) => `
       <div class="dos-box">
         <h4><span>${esc(title)}</span>${rkObj.rank ? `<span class="rpill">${esc(rkObj.rank)}ª in classifica</span>` : ""}</h4>
         ${(stObj.form5 || fEspn) ? `<div class="kv"><span>Ultime partite</span><b>${formBoxes(stObj.form5 || fEspn)}</b></div>` : ""}
         ${stObj.split_n ? `<div class="kv"><span>${isHome ? "In casa" : "In trasferta"}</span><b>${formBoxes(stObj.split_form5)}</b></div>` : ""}
         ${stObj.n ? `<div class="kv"><span>Gol</span><b>ne segna ${golWord(stObj.gf5)}, ne subisce ${golWord(stObj.ga5)}</b></div>` : ""}
         ${stObj.rest_days != null && stObj.rest_days <= 3 ? `<div class="kv"><span>Stanchezza</span><b>ha giocato ${esc(stObj.rest_days)} giorni fa</b></div>` : ""}
+        ${bombers.length ? `<div class="kv"><span>Bomber assenti</span><b style="color:var(--lost);text-align:right">${esc(fmtBombers(bombers))}</b></div>` : ""}
         ${inj.length ? `<div class="kv"><span>Assenti</span><b style="color:var(--lost);text-align:right">${esc(inj.join(", "))}</b></div>` : ""}
       </div>`;
 
@@ -399,7 +403,7 @@ function renderMatchModal() {
     const hasAny = hs.n || aws.n || nw.sintesi || nl.count || mkp || bets.length || sim || consCard;
     body.innerHTML = hasAny ? `
       ${intelCard}
-      <div class="dos-grid">${sideBox(home, hs, rh, dos.espn_form_home, injH, true)}${sideBox(away, aws, ra, dos.espn_form_away, injA, false)}</div>
+      <div class="dos-grid">${sideBox(home, hs, rh, dos.espn_form_home, injH, msH, true)}${sideBox(away, aws, ra, dos.espn_form_away, injA, msA, false)}</div>
       ${favCard}${simCard}${consCard}${betsCard}${followedPlaysBox(eventId, home, away, lv)}
     ` : `${followedPlaysBox(eventId, home, away, lv)}<div class="card empty">Per questa partita non c'è ancora un'analisi: gli agenti seguono i campionati principali. Prova le schede <b>Diretta</b> o <b>Classifica</b>.</div>`;
     wireFollowedPlays(body);

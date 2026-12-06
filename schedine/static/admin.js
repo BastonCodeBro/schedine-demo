@@ -1346,6 +1346,27 @@ function renderApi() {
       ${kpi("API-Football", q.apifootball_remaining != null ? num(q.apifootball_remaining) : "—", q.apifootball_limit != null ? `rimaste oggi su ${num(q.apifootball_limit)}` : "nessun dato (chiave assente)")}
     </div>
     ${last?.error ? `<div class="card" style="margin-top:12px"><h3>Errori dell'ultimo giro</h3><div class="mono">${esc(last.error)}</div></div>` : ""}
+    ${(() => {
+      const h = last?.data?.health;
+      if (!h) return "";
+      const m = h.metrics || {};
+      const stCls = h.status === "crit" ? "bad" : (h.status === "warn" ? "warn" : "good");
+      const stLbl = h.status === "crit" ? "⛔ Problema rilevato" : (h.status === "warn" ? "⚠️ Attenzione" : "✓ Tutto regolare");
+      const alList = (h.alerts || []).map(a => `<li><span class="pill ${a.level === "crit" ? "bad" : "warn"}">${esc(a.title || a.code)}</span> <span class="dim">${esc(a.detail || "")}</span></li>`).join("");
+      return `<div class="card" style="margin-top:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <h3 style="margin:0">Salute Agenti &amp; Servizi</h3>
+          <span class="pill ${stCls}">${stLbl}</span>
+        </div>
+        <p class="sub" style="margin:8px 0 4px">
+          Ultima analisi intel: <b>${m.intel_age_h != null ? esc(m.intel_age_h + "h fa") : "n/d"}</b> ·
+          API-Football: <b>${m.af_suspended ? "⛔ sospeso" : (m.af_remaining != null ? num(m.af_remaining) + " req rimaste" : "n/d")}</b> ·
+          Modelli in pausa: <b>${num(m.blocked_models || 0)}</b> ·
+          Scarti filtro: <b>${num(m.filter_rejects || 0)}</b>
+        </p>
+        ${alList ? `<ul style="margin:8px 0 0;padding-left:18px;display:flex;flex-direction:column;gap:6px">${alList}</ul>` : ""}
+      </div>`;
+    })()}
     <div class="grid g2" style="margin-top:12px">
       ${card("Esecuzioni su GitHub", gh.length ? `<div class="tw"><table><thead><tr><th>#</th><th>Avvio</th><th>Origine</th><th>Stato</th><th class="n">Durata</th></tr></thead><tbody>${gh.slice(0, 15).map(r => {
           const okk = r.conclusion === "success", run = r.status !== "completed";

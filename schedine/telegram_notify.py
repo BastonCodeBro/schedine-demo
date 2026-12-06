@@ -9,6 +9,7 @@ import html
 import json
 import os
 import re
+import time
 import urllib.request
 from .posts import pick_text
 
@@ -114,4 +115,33 @@ def notify(db):
             print(f"[telegram] sendMessage won errore: {_mask(e)}")
     if sent_won:
         db.set_meta("tg_notified_won_ids", notified_won[-500:])
+
+
+def notify_health(db, health_data):
+    """Avvisa su Telegram solo in caso di alert critici ('crit'), con cooldown di 6 ore per codice."""
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat_id or not isinstance(health_data, dict):
+        return
+    crits = [a for a in (health_data.get("alerts") or []) if isinstance(a, dict) and a.get("level") == "crit"]
+    if not crits:
+        return
+    now = time.time()
+    sent_map = db.get_meta("tg_health_sent")
+    sent_map = dict(sent_map) if isinstance(sent_map, dict) else {}
+    due = [a for a in crits if now - float(sent_map.get(str(a.get("code") or ""), 0)) >= 6 * 3600]
+    if not due:
+        return
+    lines = "\n".join(
+        f"• <b>{html.escape(str(a.get('title') or a.get('code')))}</b>: {html.escape(str(a.get('detail') or '')[:160])}"
+        for a in due[:5]
+    )
+    msg = f"🚨 <b>CombiBet Health Check ({html.escape(str(health_data.get('status') or 'crit'))})</b>\n{lines}"
+    try:
+        if _tg_post_json(token, "sendMessage", {"chat_id": chat_id, "text": msg, "parse_mode": "HTML", "disable_web_page_preview": True}):
+            for a in due:
+                sent_map[str(a.get("code") or "")] = now
+            db.set_meta("tg_health_sent", sent_map)
+    except Exception as e:
+        print(f"[telegram] notify_health errore: {_mask(e)}")
 

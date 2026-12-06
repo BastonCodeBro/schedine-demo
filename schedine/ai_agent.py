@@ -30,6 +30,9 @@ PAID_ONLY_MODELS = {
     "gemini-omni-1.1-flash",
 }
 
+SOFIA_ONLY_MODELS = {"gemini-4-hydrogen"}
+TOP_GEMINI_MODELS = {"gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"}
+
 # Modelli gratuiti dal piu' capace al meno capace. Ogni compito parte da Hydrogen e lo usa finche' ha
 # quota (non si spreca niente); quando la quota finisce scende al secondo modello piu' potente e cosi' via.
 # Alla ricarica della quota giornaliera (mezzanotte del Pacifico) Hydrogen torna subito il primo.
@@ -114,6 +117,7 @@ def _candidate_models(key, wanted, last_ok, hinted=(), role="sofia", db=None):
         if not any(b in n for b in bad)
         and (not n.startswith("gemini-2.") or n == wanted)
         and (n not in PAID_ONLY_MODELS or n == wanted)
+        and (role == "sofia" or n not in SOFIA_ONLY_MODELS or n == wanted)
     ]
     core = sorted(
         [
@@ -145,6 +149,8 @@ def _candidate_models(key, wanted, last_ok, hinted=(), role="sofia", db=None):
         if n not in names:
             continue
         if n in PAID_ONLY_MODELS and n != wanted:
+            continue
+        if role != "sofia" and n in SOFIA_ONLY_MODELS and n != wanted:
             continue
         seen.add(n)
         out.append(n)
@@ -383,12 +389,15 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
     wanted = (cfg or {}).get("gemini_model", "")
     strategy = model_rank.STRATEGY.get(role, "max")
     lat = _latency(db)
+    raw_strikes = db.get_meta("ai_err_strikes")
+    strikes = {str(k): int(v) for k, v in raw_strikes.items()} if isinstance(raw_strikes, dict) else {}
     entries = []
     for i, m in enumerate(models):
         s, tps, _src = model_rank.gemini_score(m, db)
+        prio = 1 if m == wanted else (-2 if role in ("posts", "podcast") and m in TOP_GEMINI_MODELS else 0)
         entries.append({"kind": "gemini", "model": m, "tag": m, "score": s, "tps": tps, "idx": i,
                         "lat": lat.get(m) or model_rank.aa_latency(m) or _GEMINI_LAT_DEFAULT,
-                        "prio": 1 if m == wanted else 0})
+                        "prio": prio})
     if not only and allow_fallback:
         max_lat = ROLE_MAX_LATENCY.get(role, 60)
         max_prompt = db.get_meta("llm_max_prompt") or {}
@@ -428,8 +437,13 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
         if ent["kind"] == "ext":
             data = _try_external(ent, prompt, role, label, budget_s - (time.time() - started), errors, pause, db)
             if data is not None:
+                strikes.pop(ent["tag"], None)
                 model = ent["tag"]
                 break
+            n_st = strikes.get(ent["tag"], 0) + 1
+            strikes[ent["tag"]] = n_st
+            if n_st >= 3 and ent["tag"] not in blocked:
+                pause(ent["tag"], 1800, f"errori ripetuti ({n_st}x)")
             continue
         model = ent["model"]
         use_search = bool(search and paid_search and not model.startswith("gemma") and time.time() >= search_blocked.get(model, 0))
@@ -449,6 +463,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                     timeout=max(25, min(150, budget_s - (time.time() - started))),
                 )
                 used_search, used_url = use_search, use_url
+                strikes.pop(model, None)
                 _note_latency(db, model, time.time() - t_call)
                 break
             except urllib.error.HTTPError as e:
@@ -462,7 +477,8 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                 )
                 hint = re.search(r"use models/([\w.-]+)", detail)
                 if (hint and hint.group(1) not in tried and all(q["tag"] != hint.group(1) for q in queue)
-                        and hint.group(1) not in PAID_ONLY_MODELS and not only):
+                        and hint.group(1) not in PAID_ONLY_MODELS
+                        and (role == "sofia" or hint.group(1) not in SOFIA_ONLY_MODELS) and not only):
                     queue.insert(queue.index(ent) + 1, {**ent, "model": hint.group(1), "tag": hint.group(1)})
                 if use_url and e.code == 400:
                     use_url = False
@@ -475,6 +491,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                 if e.code == 429:
                     if _is_daily_or_unsupported_429(detail):
                         # quota del giorno finita: torna utilizzabile appena Google la ricarica
+                        strikes.pop(model, None)
                         pause(model, _until_quota_reset(), "quota del giorno")
                         print(f"[{label}] {model}: quota giornaliera finita, passo al modello successivo")
                         break
@@ -486,13 +503,15 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                         continue
                     pause(model, 180, "troppe richieste al minuto")  # cooldown breve 3 minuti, non 24h
                     break
-                # sovraccarico momentaneo: un solo nuovo tentativo breve, poi il modello si salta per 10 minuti
-                # (anche nella chat di Sofia), invece di riprovarlo da capo a ogni testo del giro
+                # sovraccarico momentaneo: niente retry immediato per gemini-4-*, pausa progressiva (20m -> 60m -> 3h)
                 if e.code in (500, 503):
-                    if attempt < 1 and time.time() - started < budget_s * 0.4:
+                    if attempt < 1 and not model.startswith("gemini-4-") and time.time() - started < budget_s * 0.4:
                         time.sleep(5)
                         continue
-                    pause(model, 600, "sovraccarico")
+                    n_st = strikes.get(model, 0) + 1
+                    strikes[model] = n_st
+                    dur_s = 1200 if n_st == 1 else (3600 if n_st == 2 else 3 * 3600)
+                    pause(model, dur_s, f"sovraccarico ({n_st}x)")
                 if e.code in (400, 403, 404):
                     pause(model, 12 * 3600, f"non disponibile (HTTP {e.code})")
                 break
@@ -504,13 +523,18 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                 if use_search:
                     use_search = False
                     continue
+                n_st = strikes.get(model, 0) + 1
+                strikes[model] = n_st
                 if "timed out" in str(e).lower() or isinstance(e, TimeoutError):
-                    pause(model, 600, "troppo lento")  # non risponde in tempo: meglio il successivo
+                    pause(model, 600 if n_st < 3 else 3600, "troppo lento")  # non risponde in tempo: meglio il successivo
+                elif n_st >= 3:
+                    pause(model, 1800 if n_st == 3 else 2 * 3600, f"errori ripetuti ({n_st}x)")
                 break
         if data is not None:
             break
 
     db.set_meta("ai_blocked", blocked)
+    db.set_meta("ai_err_strikes", strikes)
     db.set_meta("ai_search_blocked", search_blocked)
     for e in errors:
         print(f"[{label}] scartato:", e[:200])

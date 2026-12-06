@@ -1,4 +1,5 @@
 """Dati per la dashboard: usati dal server locale e dall'esportazione statica (cloud)."""
+from datetime import datetime, timedelta, timezone
 import json
 import re
 import time
@@ -378,6 +379,29 @@ def events_catalog(engine, logos_map=None):
     return {"labels": {m: market_label(m) for m in all_mkts}, "events": out}
 
 
+def _slim_decision_for_public(dec):
+    """Mantiene i campi usati dal frontend/Check IA scartando snap e debug interni."""
+    if not isinstance(dec, dict):
+        return None
+    views = {}
+    for vn, v in (dec.get("views") or {}).items():
+        if not isinstance(v, dict) or not isinstance(v.get("probs"), dict):
+            continue
+        vp = {m: v["probs"][m] for m in ("1X2", "OU2.5", "GGNG") if v["probs"].get(m)}
+        if vp:
+            views[vn] = {"probs": vp}
+    out = {
+        "model": dec.get("model"),
+        "top_1x2": dec.get("top_1x2"),
+        "probs": dec.get("probs"),
+        "conf": dec.get("conf"),
+        "checks": dec.get("checks"),
+    }
+    if views:
+        out["views"] = views
+    return out
+
+
 def dossiers_map(engine, logos_map=None):
     """Mappa completa {event_id: dossier + intel + giocate} per modale Dossier e vista Live."""
     from . import decision_agent
@@ -392,25 +416,31 @@ def dossiers_map(engine, logos_map=None):
     dcal = learning.decision_calibration(db) if dec_rows else {}
     marks = ",".join("?" * len(all_ids))
     ev_rows = {r["id"]: r for r in db.q(f"SELECT id, home, away, league, country, kickoff, status, extra_json FROM events WHERE id IN ({marks})", list(all_ids))}
+    cutoff_past = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M")
+    keep_ids = [
+        eid for eid, ev in ev_rows.items()
+        if ev.get("status") == "open" or (ev.get("kickoff") or "")[:16] >= cutoff_past
+    ]
+    if not keep_ids:
+        return {}
+    kmarks = ",".join("?" * len(keep_ids))
     bets_by_ev = {}
     for br in db.q(f"""SELECT l.event_id, s.bot_id, s.id AS slip_id, b.name AS bot_name, l.market, l.selection, l.odds, l.status, s.note
                         FROM legs l JOIN slips s ON s.id=l.slip_id JOIN bots b ON b.id=s.bot_id
-                        WHERE l.event_id IN ({marks}) ORDER BY s.id DESC""", list(all_ids)):
+                        WHERE l.event_id IN ({kmarks}) ORDER BY s.id DESC""", keep_ids):
         bets_by_ev.setdefault(br["event_id"], []).append({
             "bot_id": br["bot_id"], "bot_name": br["bot_name"], "slip_id": br["slip_id"],
             "market": br["market"], "selection": br["selection"],
             "odds": br["odds"], "status": br["status"], "note": br["note"] or "",
         })
     out = {}
-    for eid in all_ids:
-        ev = ev_rows.get(eid)
-        if not ev:
-            continue
+    for eid in keep_ids:
+        ev = ev_rows[eid]
         dos = dos_rows.get(eid) or {}
         it = intel_rows.get(eid) or {}
         dec = dec_rows.get(eid) or None
         if dec:
-            dec = decision_agent.apply_calibration(dec, dcal)
+            dec = _slim_decision_for_public(decision_agent.apply_calibration(dec, dcal))
         ex = json.loads(ev.get("extra_json") or "null") or {}
         out[eid] = {
             **dos,
@@ -425,6 +455,123 @@ def dossiers_map(engine, logos_map=None):
             "bets": bets_by_ev.get(eid, []),
         }
     return out
+
+
+_CHAT_MKTS = (
+    "1X2", "DC", "DNB", "OU1.5", "OU2.5", "OU3.5", "OU4.5", "GGNG", "MG", "COMBO",
+    "HT1X2", "HTOU0.5", "HTOU1.5", "HOU0.5", "AOU0.5", "HOU1.5", "AOU1.5",
+    "AH-0.5", "AH+0.5", "AH-1.5", "AH+1.5", "AH-2.5", "AH+2.5", "PD", "CS", "SCORER",
+)
+
+
+def chat_context(engine, st=None, sl=None, intl=None, cat=None, dos_map=None):
+    """Contesto compatto in un solo file (data/chat_context.json) per la chat Leo su Supabase."""
+    st = st if st is not None else state(engine)
+    sl = sl if sl is not None else slips(engine, limit=100)
+    intl = intl if intl is not None else intel_feed(engine)
+    cat = cat if cat is not None else events_catalog(engine)
+    dos_map = dos_map if dos_map is not None else dossiers_map(engine)
+
+    chat_state = {
+        "bots": [
+            {
+                "id": b.get("id"), "name": b.get("name"), "equity": b.get("equity"),
+                "bankroll": b.get("bankroll"), "roi": b.get("roi"),
+                "won": b.get("won"), "lost": b.get("lost"), "pending": b.get("pending"),
+            }
+            for b in (st.get("bots") or [])
+        ]
+    }
+    chat_slips = [
+        {
+            "id": s.get("id"), "bot_id": s.get("bot_id"), "bot_name": s.get("bot_name"),
+            "status": s.get("status"), "stake": s.get("stake"), "payout": s.get("payout"),
+            "total_odds": s.get("total_odds"),
+            "legs": [
+                {"home": l.get("home"), "away": l.get("away"), "market": l.get("market"),
+                 "selection": l.get("selection"), "odds": l.get("odds")}
+                for l in (s.get("legs") or [])[:6]
+            ],
+        }
+        for s in (sl or [])[:80]
+    ]
+    mkt_set = set(_CHAT_MKTS)
+    chat_events = []
+    playable_ids = set()
+    for ev in (cat.get("events") or []):
+        eid = ev.get("id")
+        if not eid:
+            continue
+        playable_ids.add(eid)
+        odds = {}
+        for mk, sels in (ev.get("odds") or {}).items():
+            if mk not in mkt_set or not isinstance(sels, dict):
+                continue
+            if mk == "SCORER" and len(sels) > 10:
+                top_sc = sorted(sels.items(), key=lambda kv: float((kv[1] or {}).get("o") or 99))[:10]
+                odds[mk] = dict(top_sc)
+            else:
+                odds[mk] = sels
+        chat_events.append({
+            "id": eid, "home": ev.get("home"), "away": ev.get("away"),
+            "league": ev.get("league"), "country": ev.get("country"),
+            "kickoff": ev.get("kickoff"), "odds": odds,
+        })
+
+    chat_dossiers = {}
+    for eid in playable_ids:
+        d = dos_map.get(eid)
+        if not isinstance(d, dict):
+            continue
+        it = d.get("intel") if isinstance(d.get("intel"), dict) else None
+        dec = d.get("decision") if isinstance(d.get("decision"), dict) else None
+        slim_dos = {
+            "home": d.get("home"), "away": d.get("away"), "league": d.get("league"),
+            "rank_home": d.get("rank_home"), "rank_away": d.get("rank_away"),
+            "espn_form_home": d.get("espn_form_home"), "espn_form_away": d.get("espn_form_away"),
+            "h2h": d.get("h2h"), "weather": d.get("weather"), "flags": d.get("flags") or [],
+            "injuries_home": d.get("injuries_home") or [],
+            "injuries_away": d.get("injuries_away") or [],
+            "missing_scorers_home": d.get("missing_scorers_home") or [],
+            "missing_scorers_away": d.get("missing_scorers_away") or [],
+            "missing_goal_share_home": d.get("missing_goal_share_home") or 0.0,
+            "missing_goal_share_away": d.get("missing_goal_share_away") or 0.0,
+        }
+        hs_f = (d.get("home_stats") or {}).get("form5")
+        as_f = (d.get("away_stats") or {}).get("form5")
+        if hs_f:
+            slim_dos["home_stats"] = {"form5": hs_f}
+        if as_f:
+            slim_dos["away_stats"] = {"form5": as_f}
+        if dec:
+            slim_dos["decision"] = {
+                "probs": {"1X2": (dec.get("probs") or {}).get("1X2")},
+                "checks": {"trap_prob": (dec.get("checks") or {}).get("trap_prob")},
+            }
+        bets = d.get("bets") or []
+        if bets:
+            slim_dos["bets"] = [
+                {"bot_id": b.get("bot_id"), "bot_name": b.get("bot_name"),
+                 "market": b.get("market"), "selection": b.get("selection")}
+                for b in bets[:6]
+            ]
+        if it:
+            slim_dos["intel"] = {
+                "sintesi": it.get("sintesi"),
+                "assenze_casa": it.get("assenze_casa") or [],
+                "assenze_ospite": it.get("assenze_ospite") or [],
+                "consiglio_mercato": it.get("consiglio_mercato") or "",
+            }
+        chat_dossiers[eid] = slim_dos
+
+    return {
+        "state": chat_state,
+        "slips": chat_slips,
+        "intel": intl or [],
+        "events": chat_events,
+        "labels": cat.get("labels") or {},
+        "dossiers": chat_dossiers,
+    }
 
 
 def podcast(engine):
@@ -468,18 +615,23 @@ def _scrub_bots(obj, hidden):
     return obj
 
 
-def export_static(engine, out_dir, slips_limit=300):
+def export_static(engine, out_dir, slips_limit=200):
     """Scrive i file JSON letti dalla dashboard pubblicata (GitHub Pages)."""
     import os
     os.makedirs(out_dir, exist_ok=True)
     st = state(engine)
     logos_map = _team_logos_map(engine.db)
     bots_by_id = {b["id"]: b for b in st.get("bots") or []}
+    sl_data = slips(engine, limit=slips_limit, logos_map=logos_map)
+    intl_data = intel_feed(engine, logos_map=logos_map)
+    cat_data = events_catalog(engine, logos_map=logos_map)
+    dos_data = dossiers_map(engine, logos_map=logos_map)
     files = {"state.json": st, "history.json": history(engine),
-             "slips.json": slips(engine, limit=slips_limit, logos_map=logos_map), "markets.json": markets(engine),
-             "leagues.json": leagues(engine), "intel.json": intel_feed(engine, logos_map=logos_map),
-             "events.json": events_catalog(engine, logos_map=logos_map),
-             "dossiers.json": dossiers_map(engine, logos_map=logos_map),
+             "slips.json": sl_data, "markets.json": markets(engine),
+             "leagues.json": leagues(engine), "intel.json": intl_data,
+             "events.json": cat_data,
+             "dossiers.json": dos_data,
+             "chat_context.json": chat_context(engine, st=st, sl=sl_data, intl=intl_data, cat=cat_data, dos_map=dos_data),
              "podcast.json": podcast(engine), "social.json": social_feed(engine),
              "follows.json": agent_follows(engine)}
     try:
@@ -496,6 +648,9 @@ def export_static(engine, out_dir, slips_limit=300):
         files[f"bot_{b['id']}.json"] = bot_detail(engine, b["id"], bot_state=bots_by_id.get(b["id"]), logos_map=logos_map)
     if hidden:
         st["bots"] = [b for b in st.get("bots") or [] if str(b.get("id")) not in hidden]
+        cc_bots = (files.get("chat_context.json") or {}).get("state", {}).get("bots")
+        if isinstance(cc_bots, list):
+            files["chat_context.json"]["state"]["bots"] = [b for b in cc_bots if str(b.get("id")) not in hidden]
         files = {name: (data if name.startswith("bot_") else _scrub_bots(data, hidden)) for name, data in files.items()}
     for name, data in files.items():
         with open(os.path.join(out_dir, name), "w", encoding="utf-8") as f:

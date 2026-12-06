@@ -19,7 +19,7 @@ from schedine import usage
 
 usage.install()  # conta le chiamate API del giro per la dashboard admin
 
-from schedine import api, webassets
+from schedine import api, health, posts, webassets
 from schedine.engine import Engine
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -41,6 +41,7 @@ def main():
         "api_football": {"key": os.environ.get("API_FOOTBALL_KEY", "")},
     }
     t_start = time.time()
+    posts.reset_filter_rejects()
     phases, errors = {}, []
 
     def phase(name, fn):
@@ -118,15 +119,26 @@ def main():
         sub_src = os.path.join(static_dir, sub)
         if os.path.isdir(sub_src):
             shutil.copytree(sub_src, os.path.join(args.site, sub), dirs_exist_ok=True)
-    try:
-        from schedine import telegram_notify
-        telegram_notify.notify(engine.db)
-    except Exception as e:
-        safe_e = re.sub(r"bot[^/\s]+", "bot***", str(e))
-        print(f"[telegram] errore: {type(e).__name__}: {safe_e}")
     s = api.state(engine)
     print("Portafogli:", ", ".join(f"{b['name']} {b['equity']:.2f}" for b in s["bots"]))
     print("Partite aperte:", s["open_events"], "- schedine totali:", s["slips"])
+    all_errors = errors + ([engine.last_error] if engine.last_error and not errors else [])
+    health_data = health.compute_health(
+        engine.db,
+        errors=all_errors,
+        duration_s=round(time.time() - t_start, 1),
+        filter_rejects=posts.get_filter_rejects(),
+        has_gemini=bool(os.environ.get("GEMINI_API_KEY")),
+        open_events=s.get("open_events") or 0,
+    )
+    engine.db.set_meta("health_status", health_data)
+    try:
+        from schedine import telegram_notify
+        telegram_notify.notify(engine.db)
+        telegram_notify.notify_health(engine.db, health_data)
+    except Exception as e:
+        safe_e = re.sub(r"bot[^/\s]+", "bot***", str(e))
+        print(f"[telegram] errore: {type(e).__name__}: {safe_e}")
     try:
         meta = engine.db.get_meta
         now = time.time()
@@ -146,12 +158,13 @@ def main():
             rank = {"error": f"{type(e).__name__}: {e}"}
         usage.send_run({
             "model_rank": rank,
+            "health": health_data,
             "started_at": datetime.fromtimestamp(t_start, timezone.utc).isoformat(),
             "duration_s": round(time.time() - t_start, 1),
             "trigger": os.environ.get("GITHUB_EVENT_NAME", "locale"),
             "run_id": os.environ.get("GITHUB_RUN_ID", ""),
-            "ok": not errors and not engine.last_error,
-            "error": "; ".join(errors + ([engine.last_error] if engine.last_error and not errors else []))[:2000] or None,
+            "ok": not all_errors,
+            "error": "; ".join(all_errors)[:2000] or None,
             "phases": phases,
             "state_quotas": quotas,
             "provider": s.get("provider"),
