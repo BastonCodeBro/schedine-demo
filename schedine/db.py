@@ -11,7 +11,8 @@ CREATE TABLE IF NOT EXISTS bots (
 );
 CREATE TABLE IF NOT EXISTS events (
     id TEXT PRIMARY KEY, provider TEXT, league_key TEXT, league TEXT, country TEXT,
-    home TEXT, away TEXT, kickoff TEXT, status TEXT, score_json TEXT, extra_json TEXT
+    home TEXT, away TEXT, kickoff TEXT, status TEXT, score_json TEXT, extra_json TEXT,
+    closing_odds_json TEXT, lineups_json TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_events_status ON events(status);
 CREATE TABLE IF NOT EXISTS event_odds (event_id TEXT PRIMARY KEY, odds_json TEXT);
@@ -30,7 +31,8 @@ CREATE INDEX IF NOT EXISTS ix_legs_event ON legs(event_id, status);
 CREATE TABLE IF NOT EXISTS history (bot_id TEXT, ts TEXT, equity REAL);
 CREATE TABLE IF NOT EXISTS results (
     id TEXT PRIMARY KEY, day TEXT, league_key TEXT, home_id TEXT, away_id TEXT,
-    home TEXT, away TEXT, hg INTEGER, ag INTEGER
+    home TEXT, away TEXT, hg INTEGER, ag INTEGER,
+    xg_h REAL, xg_a REAL, sot_h INTEGER, sot_a INTEGER
 );
 CREATE INDEX IF NOT EXISTS ix_results_league ON results(league_key, day);
 CREATE TABLE IF NOT EXISTS intel (event_id TEXT PRIMARY KEY, at REAL, data TEXT, score_json TEXT, extra_json TEXT);
@@ -93,6 +95,14 @@ class DB:
             self.conn.execute("ALTER TABLE intel ADD COLUMN score_json TEXT")
         if "extra_json" not in icols:
             self.conn.execute("ALTER TABLE intel ADD COLUMN extra_json TEXT")
+        rcols = {r[1] for r in self.conn.execute("PRAGMA table_info(results)")}
+        for col_name, col_type in (("xg_h", "REAL"), ("xg_a", "REAL"), ("sot_h", "INTEGER"), ("sot_a", "INTEGER")):
+            if col_name not in rcols:
+                self.conn.execute(f"ALTER TABLE results ADD COLUMN {col_name} {col_type}")
+        ecols = {r[1] for r in self.conn.execute("PRAGMA table_info(events)")}
+        for col_name, col_type in (("closing_odds_json", "TEXT"), ("lineups_json", "TEXT")):
+            if col_name not in ecols:
+                self.conn.execute(f"ALTER TABLE events ADD COLUMN {col_name} {col_type}")
         self.conn.commit()
 
     # --- helpers -------------------------------------------------------

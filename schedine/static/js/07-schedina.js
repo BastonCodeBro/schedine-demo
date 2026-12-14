@@ -53,7 +53,9 @@ function renderEvents() {
   selEl.value = lMap.has(evLeague) ? evLeague : "";
   selEl.onchange = e => { evLeague = e.target.value; evLimit = 25; renderEvents(); };
 
-  $("evLeagues").innerHTML = PLAY_LEAGUES.map(([v, l]) => `<button class="seg ${evLeague === v ? "on" : ""}" data-l="${v}">${l}</button>`).join("");
+  const hasFav = Object.keys(FAV_TEAMS || {}).length > 0 || Object.keys(FAV_LEAGUES || {}).length > 0;
+  const playLeagues = hasFav ? [["", "Tutti"], ["__fav__", "⭐ Mie squadre"], ...PLAY_LEAGUES.slice(1)] : PLAY_LEAGUES;
+  $("evLeagues").innerHTML = playLeagues.map(([v, l]) => `<button class="seg ${evLeague === v ? "on" : ""}" data-l="${v}">${l}</button>`).join("");
   $("evLeagues").querySelectorAll(".seg").forEach(b => b.onclick = () => { evLeague = b.dataset.l; evLimit = 25; renderEvents(); });
 
   const q = evSearch.trim().toLowerCase();
@@ -63,7 +65,8 @@ function renderEvents() {
     if (evDay === "1" && off !== 1) return false;
     if (evDay === "2" && off !== 2) return false;
     if (evDay === "3+" && off < 3) return false;
-    if (evLeague && (ev.league_key || ev.league) !== evLeague) return false;
+    if (evLeague === "__fav__") { if (!hasFavTeamOrLeague([ev])) return false; }
+    else if (evLeague && (ev.league_key || ev.league) !== evLeague) return false;
     if (q && !(`${ev.home} ${ev.away} ${ev.league} ${ev.country}`).toLowerCase().includes(q)) return false;
     return true;
   });
@@ -343,7 +346,7 @@ function formatSlipWhatsApp(s) {
   const story = slipStory(s, isBot);
   if (story) lines.push(`💬 ${story.slice(0, 200)}`);
   lines.push("");
-  lines.push(`🔗 ${PUBLIC_URL}?${isBot ? "bot" : "user"}=${encodeURIComponent(s.bot_id)}`);
+  lines.push(`🔗 ${PUBLIC_URL}?slip=${encodeURIComponent(`${s.bot_id}:${s.id}`)}`);
   return lines.join("\n");
 }
 
@@ -500,8 +503,11 @@ function slipHTML(s, compact, evMap) {
     <div class="post-ft">
       <div class="post-sum">${sum}</div>
       <div class="post-actions">
+        <button type="button" class="btn sm ${isBookmarked(shareKey) ? "on" : ""}" data-bmk="${esc(shareKey)}" aria-pressed="${isBookmarked(shareKey)}" title="Salva nei preferiti">${isBookmarked(shareKey) ? "🔖 Salvato" : "🔖"}</button>
+        <button type="button" class="btn sm" data-copy-link="${esc(shareKey)}" title="Copia link diretto alla schedina" aria-label="Copia link schedina">🔗</button>
         <button type="button" class="wa-btn" data-wa-slip="${esc(shareKey)}" title="Invia su WhatsApp" aria-label="Invia su WhatsApp">${WA_SVG}<span>WhatsApp</span></button>
         <button type="button" class="btn sm" data-img-slip="${esc(shareKey)}" title="Scarica o condividi la card della schedina" aria-label="Card della schedina">📸<span class="lbl-m"> Card</span></button>
+        ${nCopy >= 2 ? `<button type="button" class="btn sm" data-copy-smart="${esc(shareKey)}" title="Copia solo le selezioni senza rischi critici secondo il Check IA">✨ Copia smart</button>` : ""}
         ${canCopy ? `<button type="button" class="btn primary" data-copy-slip="${esc(shareKey)}" title="${nCopy === s.legs.length ? "Metti queste selezioni nella tua schedina" : "Le altre selezioni sono già iniziate o non sono nel palinsesto"}">${IC_COPY}${copyLbl}</button>` : ""}
       </div>
     </div>

@@ -4,10 +4,13 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.IO.Pipes;
+using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -267,8 +270,76 @@ internal static class Program
             }
 
             Controls.Add(_webView);
-            Load += async (_, _) => await InitWebViewAsync();
+            Load += async (_, _) =>
+            {
+                await InitWebViewAsync();
+                _ = CheckForUpdatesAsync();
+            };
             StartPipeServer();
+        }
+
+        private static int CompareSemver(string a, string b)
+        {
+            var pa = Regex.Split((a ?? "").TrimStart('v', 'V'), "[^0-9]+");
+            var pb = Regex.Split((b ?? "").TrimStart('v', 'V'), "[^0-9]+");
+            int n = Math.Max(pa.Length, pb.Length);
+            for (int i = 0; i < n; i++)
+            {
+                int va = (i < pa.Length && int.TryParse(pa[i], out var xa)) ? xa : 0;
+                int vb = (i < pb.Length && int.TryParse(pb[i], out var xb)) ? xb : 0;
+                if (va != vb) return va.CompareTo(vb);
+            }
+            return 0;
+        }
+
+        private async Task CheckForUpdatesAsync()
+        {
+            try
+            {
+                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CombiBet");
+                Directory.CreateDirectory(dir);
+                string stampFile = Path.Combine(dir, "update_check.txt");
+                if (File.Exists(stampFile))
+                {
+                    var age = DateTime.UtcNow - File.GetLastWriteTimeUtc(stampFile);
+                    if (age.TotalHours < 24) return;
+                }
+                File.WriteAllText(stampFile, DateTime.UtcNow.ToString("O"));
+
+                using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+                http.DefaultRequestHeaders.UserAgent.ParseAdd($"CombiBetDesktop/{GetAppVersion()}");
+                http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+                using var resp = await http.GetAsync("https://api.github.com/repos/BastonCodeBro/schedine-demo/releases/latest");
+                if (!resp.IsSuccessStatusCode) return;
+
+                string body = await resp.Content.ReadAsStringAsync();
+                using var doc = JsonDocument.Parse(body);
+                string tag = doc.RootElement.TryGetProperty("tag_name", out var tEl) ? (tEl.GetString() ?? "").Trim() : "";
+                string htmlUrl = doc.RootElement.TryGetProperty("html_url", out var uEl)
+                    ? (uEl.GetString() ?? "https://github.com/BastonCodeBro/schedine-demo/releases/latest")
+                    : "https://github.com/BastonCodeBro/schedine-demo/releases/latest";
+                if (string.IsNullOrEmpty(tag) || CompareSemver(tag, GetAppVersion()) <= 0) return;
+
+                if (IsDisposed || !IsHandleCreated) return;
+                BeginInvoke(new Action(() =>
+                {
+                    var res = MessageBox.Show(
+                        this,
+                        $"È disponibile CombiBet {tag} (versione attuale: {GetAppVersion()}).\nVuoi aprire la pagina di download?",
+                        "Aggiornamento disponibile",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Information);
+                    if (res == DialogResult.Yes)
+                    {
+                        try
+                        {
+                            Process.Start(new ProcessStartInfo(htmlUrl) { UseShellExecute = true });
+                        }
+                        catch { }
+                    }
+                }));
+            }
+            catch { }
         }
 
         private void StartPipeServer()

@@ -2,6 +2,24 @@
 let LAST_FULL = 0, LAST_GEN = "", refreshBusy = false;
 let DOSSIERS_GEN = null, dossiersPromise = null;
 let RANK_EXTRAS_GEN = null, rankExtrasPromise = null;
+let CAL_GEN = null, calPromise = null;
+
+async function ensureCalibration() {
+  if (STATIC === null) return false;
+  if (CAL_GEN === LAST_GEN && CALIBRATION) return false;
+  if (calPromise) return calPromise;
+  const gen = LAST_GEN;
+  calPromise = api("api/calibration").then(c => {
+    if (c && typeof c === "object") {
+      CALIBRATION = c;
+      CAL_GEN = gen;
+      if (typeof renderCalibration === "function") renderCalibration();
+      return true;
+    }
+    return false;
+  }).catch(() => false).finally(() => { calPromise = null; });
+  return calPromise;
+}
 
 async function ensureDossiers() {
   if (STATIC === null) return false;
@@ -72,7 +90,7 @@ async function refresh(full) {
       await loadFeed();
       fetchLiveScoreboard(false);
       // dossiers, history, markets e leagues vengono caricati subito se il tab li usa, altrimenti in background
-      if (activeView === "rank") ensureRankExtras();
+      if (activeView === "rank") { ensureRankExtras(); if (rankMode === "models") ensureCalibration(); }
       if (activeView === "intel" || activeView === "play" || mmState) ensureDossiers();
       setTimeout(() => { ensureDossiers(); ensureRankExtras(); }, 1800);
     } else {

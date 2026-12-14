@@ -65,17 +65,26 @@ async function openUserDrawer(id) {
     }
     const daily = Object.entries(dailyMap).sort((a, b) => b[0].localeCompare(a[0])).map(([day, profit]) => ({ day, profit: Math.round(profit * 100) / 100 }));
     const markets = Object.values(mkMap).sort((a, b) => b.n - a.n).map(m => ({ ...m, hit: Math.round(1000 * m.won / m.n) / 10, avg_odds: Math.round(100 * m.oddSum / m.n) / 100 }));
-    renderDrawer({
+    const dObj = {
       bot: { id: u.id, name: u.username, nick: "Giocatore", bio: u.bio || "", description: `Account registrato · saldo di partenza ${eur(u.start_bankroll)}.`,
              bankroll: u.bankroll, start_bankroll: u.start_bankroll, n: u.n, won: u.won, lost: u.lost, pending: u.pending,
              at_risk: u.at_risk, equity: u.equity, profit: u.profit, roi: u.roi, best: u.best,
-             reloads_count: u.reloads_count || 0, last_reload_at: u.last_reload_at || null, created_at: u.created_at },
+             reloads_count: u.reloads_count || 0, last_reload_at: u.last_reload_at || null, created_at: u.created_at,
+             clv: null, clv_n: 0 },
       equity: (hRows || []).map(r => [r.ts, Number(r.equity)]),
       daily, markets, streak: { n: Math.abs(streakN), kind: streakKind },
       avg_odds: closedN ? Math.round(100 * oddSum / closedN) / 100 : 0, learning: null, slips: normSlips,
       ucomments: Array.isArray(uc) ? uc : [], ushares: Array.isArray(ush) ? ush : [],
       uposts: (Array.isArray(up) ? up : []).filter(p => p && p.profiles),
-    });
+    };
+    renderDrawer(dObj);
+    sbRpc("get_user_clv", { p_user_id: id }).then(res => {
+      if (res && typeof res === "object" && seq === drawerSeq && drawerBot === id) {
+        dObj.bot.clv = res.clv != null ? Number(res.clv) : null;
+        dObj.bot.clv_n = Number(res.n || 0);
+        if (drawerTab === "stats") renderDrawer(dObj);
+      }
+    }).catch(() => {});
   } catch (e) { if (seq === drawerSeq && drawerBot === id) $("db").innerHTML = `<div class="empty">Storico non disponibile, riprova tra poco.</div>`; }
 }
 function closeDrawer(fromPop = false) {
@@ -341,6 +350,10 @@ function renderDrawer(d) {
   const kp = [["Saldo disponibile", eur(b.bankroll ?? b.equity)], ["Profitto", `<span class="${b.profit > 0 ? "pos" : b.profit < 0 ? "neg" : ""}">${eur(b.profit)}</span>`],
               ["Schedine giocate", b.n], ["Vinte", done ? `${b.won} su ${done}` : "—"],
               ["In gioco ora", eur(b.at_risk)], ["Vincita più alta", eur(b.best)], ["Serie", streak]];
+  if (b.clv != null && Number(b.clv_n || 0) >= 3) {
+    const cv = Number(b.clv);
+    kp.push(["CLV medio", `<span class="${cv > 0 ? "pos" : cv < 0 ? "neg" : ""}" title="Closing Line Value su ${b.clv_n} selezioni">${cv > 0 ? "+" : ""}${cv.toFixed(2)}%</span>`]);
+  }
   const days = d.daily.slice(0, 30);
   const maxAbs = Math.max(1, ...days.map(r => Math.abs(r.profit)));
   const bars = days.length ? days.map(r => {

@@ -1442,3 +1442,11 @@ a.set-row { text-decoration: none; }
 .guest-wall p { margin: 0 auto 14px; max-width: 420px; color: var(--muted); font-size: 14px; line-height: 1.45; }
 .guest-wall .gw-btns { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
 .sofia-log .guest-wall { margin: 12px; }
+.cal-svg { width: 100%; max-width: 480px; height: auto; display: block; margin: 8px auto 0; }
+.debate-box { border-left: 3px solid var(--brand); }
+.ios-guide { display: grid; gap: 10px; }
+.ios-step { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: 12px; background: var(--bg-soft, rgba(15, 118, 110, .06)); }
+.ios-step b { display: block; font-size: 13.5px; color: var(--ink); }
+.ios-step small { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
+.ios-ic { flex: 0 0 34px; width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; background: var(--card); color: var(--brand); border: 1px solid var(--line); }
+[data-bmk].on { background: color-mix(in srgb, var(--brand) 14%, var(--card)); border-color: var(--brand); color: var(--brand); }

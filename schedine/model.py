@@ -49,7 +49,14 @@ def fit_league(rows, today=None):
             w *= RECENT_BOOST
         if season_start and r["day"] < season_start:
             w *= 0.45
-        data.append((r["home_id"], r["away_id"], r["hg"], r["ag"], w))
+        xg_h = r.get("xg_h")
+        xg_a = r.get("xg_a")
+        if xg_h is not None and xg_a is not None and xg_h >= 0 and xg_a >= 0:
+            eh = 0.55 * r["hg"] + 0.45 * min(6.0, float(xg_h))
+            ea = 0.55 * r["ag"] + 0.45 * min(6.0, float(xg_a))
+        else:
+            eh, ea = float(r["hg"]), float(r["ag"])
+        data.append((r["home_id"], r["away_id"], eh, ea, w))
         games[r["home_id"]] += 1
         games[r["away_id"]] += 1
     if len(data) < MIN_MATCHES:
@@ -116,7 +123,11 @@ class Ratings:
 
     def __init__(self, db):
         by = defaultdict(list)
-        for r in db.q("SELECT day, league_key, home_id, away_id, hg, ag FROM results"):
+        try:
+            res_rows = db.q("SELECT day, league_key, home_id, away_id, hg, ag, xg_h, xg_a, sot_h, sot_a FROM results")
+        except Exception:
+            res_rows = db.q("SELECT day, league_key, home_id, away_id, hg, ag FROM results")
+        for r in res_rows:
             by[r["league_key"]].append(r)
         self.leagues = {}
         self.last_src = None

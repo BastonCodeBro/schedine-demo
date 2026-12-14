@@ -3,10 +3,12 @@ package com.bastoncodebro.combibet;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.NotificationManager;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
@@ -35,11 +37,16 @@ import com.google.firebase.messaging.FirebaseMessaging;
 
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -203,6 +210,71 @@ public class MainActivity extends Activity {
         } else {
             webView.loadUrl(HOME_URL);
         }
+        checkForUpdates();
+    }
+
+    private static int compareSemver(String a, String b) {
+        String[] pa = a.replaceFirst("^v", "").split("[^0-9]+");
+        String[] pb = b.replaceFirst("^v", "").split("[^0-9]+");
+        int n = Math.max(pa.length, pb.length);
+        for (int i = 0; i < n; i++) {
+            int va = (i < pa.length && !pa[i].isEmpty()) ? Integer.parseInt(pa[i]) : 0;
+            int vb = (i < pb.length && !pb[i].isEmpty()) ? Integer.parseInt(pb[i]) : 0;
+            if (va != vb) return Integer.compare(va, vb);
+        }
+        return 0;
+    }
+
+    private void checkForUpdates() {
+        ioExecutor.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                SharedPreferences prefs = getSharedPreferences("combibet", MODE_PRIVATE);
+                long now = System.currentTimeMillis();
+                long last = prefs.getLong("update_check_ts", 0L);
+                if (now - last < 24L * 3600L * 1000L) return;
+                prefs.edit().putLong("update_check_ts", now).apply();
+
+                URL url = new URL("https://api.github.com/repos/BastonCodeBro/schedine-demo/releases/latest");
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(5000);
+                conn.setReadTimeout(5000);
+                conn.setRequestProperty("Accept", "application/vnd.github+json");
+                conn.setRequestProperty("User-Agent", "CombiBetApp/" + BuildConfig.VERSION_NAME);
+                if (conn.getResponseCode() != 200) return;
+
+                StringBuilder sb = new StringBuilder();
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = br.readLine()) != null) sb.append(line);
+                }
+                JSONObject json = new JSONObject(sb.toString());
+                String tag = json.optString("tag_name", "").trim();
+                String htmlUrl = json.optString("html_url", "https://github.com/BastonCodeBro/schedine-demo/releases/latest");
+                if (tag.isEmpty()) return;
+                if (compareSemver(tag, BuildConfig.VERSION_NAME) <= 0) return;
+                if (tag.equals(prefs.getString("update_dismissed", ""))) return;
+
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    new AlertDialog.Builder(this)
+                            .setTitle("Aggiornamento disponibile")
+                            .setMessage("È disponibile CombiBet " + tag + " (versione attuale: " + BuildConfig.VERSION_NAME + "). Vuoi scaricarla?")
+                            .setPositiveButton("Scarica", (d, w) -> {
+                                try {
+                                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(htmlUrl)));
+                                } catch (Exception ignored) { }
+                            })
+                            .setNegativeButton("Più tardi", (d, w) ->
+                                    prefs.edit().putString("update_dismissed", tag).apply())
+                            .show();
+                });
+            } catch (Exception ignored) {
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        });
     }
 
     /** Funzioni native esposte alle sole pagine del sito CombiBet (window.CombiBetNative). */

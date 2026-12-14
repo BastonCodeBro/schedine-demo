@@ -87,7 +87,7 @@ def main():
             engine.db.conn.execute("VACUUM")
     api.export_static(engine, os.path.join(args.site, "data"))
     static_dir = os.path.join(ROOT, "schedine", "static")
-    webassets.write_app_js(os.path.join(args.site, "app.js"))  # unione dei file in schedine/static/js/
+    webassets.write_app_js(os.path.join(args.site, "app.js"), minify=True)  # unione dei file in schedine/static/js/
     for asset in ("index.html", "styles.css", "privacy.html", "theme.js", "sw.js", "manifest.webmanifest",
                   "logo.svg", "og-card.png", "admin.html", "admin.js"):
         src = os.path.join(static_dir, asset)

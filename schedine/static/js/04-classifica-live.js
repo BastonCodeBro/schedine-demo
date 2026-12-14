@@ -45,6 +45,120 @@ function renderLbStamp() {
   el.innerHTML = `<span class="live-dot"></span><span>In tempo reale${t ? ` · ${t}` : ""}</span>`;
   el.title = "Saldi delle persone aggiornati ogni 20 secondi; quelli degli agenti appena finisce la partita";
 }
+function setRankMode(mode) {
+  rankMode = mode === "models" ? "models" : "rank";
+  const main = $("rankMainWrap"), mv = $("modelsView"), tabs = $("rankModeTabs");
+  if (main) main.hidden = rankMode !== "rank";
+  if (mv) mv.hidden = rankMode !== "models";
+  if (tabs) {
+    tabs.querySelectorAll("[data-rm]").forEach(b => {
+      const on = b.dataset.rm === rankMode;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-selected", String(on));
+    });
+  }
+  if (rankMode === "models") {
+    renderCalibration();
+    if (typeof ensureCalibration === "function") ensureCalibration();
+  }
+}
+if ($("rankModeTabs")) {
+  $("rankModeTabs").querySelectorAll("[data-rm]").forEach(b => b.onclick = () => setRankMode(b.dataset.rm));
+}
+
+function renderCalibration() {
+  const mv = $("modelsView");
+  if (!mv) return;
+  const cal = CALIBRATION;
+  if (!cal) {
+    mv.innerHTML = `<div class="card empty">Caricamento dati di calibrazione modelli…</div>`;
+    return;
+  }
+  const tr = cal.tournament || {};
+  const dc = cal.decision_cal || {};
+  const ic = cal.intel_cal || {};
+  const xg = cal.xg_stats || {};
+  const bots = Array.isArray(cal.bots_clv) ? cal.bots_clv : [];
+  const bins = Array.isArray(dc.bins) ? dc.bins : [];
+
+  // Curva di calibrazione SVG (probabilita' predetta vs frequenza reale)
+  let calSvg = `<div class="empty" style="padding:18px 0">Servono ancora partite refertate per disegnare la curva di calibrazione.</div>`;
+  if (bins.length >= 2) {
+    const W = 440, H = 220, padL = 42, padR = 16, padT = 16, padB = 34;
+    const iw = W - padL - padR, ih = H - padT - padB;
+    const sx = p => padL + (Math.max(0, Math.min(100, p)) / 100) * iw;
+    const sy = p => padT + (1 - Math.max(0, Math.min(100, p)) / 100) * ih;
+    const pts = bins.filter(b => b.pred_avg != null && b.obs_rate != null)
+      .sort((a, b) => a.pred_avg - b.pred_avg);
+    const poly = pts.map(p => `${sx(p.pred_avg).toFixed(1)},${sy(p.obs_rate).toFixed(1)}`).join(" ");
+    const grid = [0, 25, 50, 75, 100].map(v => `
+      <line x1="${padL}" y1="${sy(v).toFixed(1)}" x2="${W - padR}" y2="${sy(v).toFixed(1)}" stroke="var(--line)" stroke-width="1"/>
+      <text x="${padL - 6}" y="${(sy(v) + 4).toFixed(1)}" text-anchor="end" font-size="10" fill="var(--muted)">${v}%</text>
+      <text x="${sx(v).toFixed(1)}" y="${H - 12}" text-anchor="middle" font-size="10" fill="var(--muted)">${v}%</text>
+    `).join("");
+    const dots = pts.map(p => `<g>
+      <circle cx="${sx(p.pred_avg).toFixed(1)}" cy="${sy(p.obs_rate).toFixed(1)}" r="${Math.min(8, Math.max(3.5, 2.5 + Math.sqrt(p.n || 1) * 0.6)).toFixed(1)}" fill="var(--brand)" stroke="var(--card)" stroke-width="1.5">
+        <title>${esc(p.label)}: predetto ${p.pred_avg}%, osservato ${p.obs_rate}% (n=${p.n})</title>
+      </circle>
+    </g>`).join("");
+    calSvg = `<svg viewBox="0 0 ${W} ${H}" class="cal-svg" role="img" aria-label="Curva di calibrazione probabilità predetta contro osservata">
+      ${grid}
+      <line x1="${sx(0)}" y1="${sy(0)}" x2="${sx(100)}" y2="${sy(100)}" stroke="var(--muted)" stroke-dasharray="5 4" stroke-width="1.2"/>
+      ${pts.length >= 2 ? `<polyline fill="none" stroke="var(--brand)" stroke-width="2.5" points="${poly}"/>` : ""}
+      ${dots}
+      <text x="${padL + iw / 2}" y="${H - 1}" text-anchor="middle" font-size="10" fill="var(--muted)">Probabilità predetta</text>
+    </svg>`;
+  }
+
+  const tourRows = (tr.ranking || []).length
+    ? `<table class="tbl"><tr><th>Modello</th><th class="r">Log-Loss</th><th class="r">vs Mercato</th></tr>
+        ${tr.ranking.map((x, i) => {
+          const delta = tr.logloss_market != null ? (x.logloss - tr.logloss_market) : null;
+          const cls = delta == null ? "" : (delta < -0.001 ? "pos" : delta > 0.001 ? "neg" : "");
+          return `<tr><td>${i === 0 ? "🏆 " : ""}${esc(x.name)}</td><td class="r">${i === 0 ? `<b>${x.logloss.toFixed(4)}</b>` : x.logloss.toFixed(4)}</td><td class="r ${cls}">${delta == null ? "—" : (delta > 0 ? "+" : "") + delta.toFixed(4)}</td></tr>`;
+        }).join("")}</table>`
+    : `<div class="empty">Servono almeno 40 partite refertate per il torneo dei modelli (${tr.samples || 0} attuali).</div>`;
+
+  const botsRows = bots.length
+    ? `<table class="tbl"><tr><th>Agente</th><th class="r">CLV medio</th><th class="r">Campione</th><th class="r">ROI</th><th class="r">Win %</th></tr>
+        ${bots.map(b => {
+          const clvTxt = b.clv != null ? `${b.clv > 0 ? "+" : ""}${Number(b.clv).toFixed(2)}%` : "—";
+          const clvCls = b.clv != null ? (b.clv > 0 ? "pos" : b.clv < 0 ? "neg" : "") : "";
+          return `<tr><td><button type="button" class="name-link" data-cal-bot="${esc(b.id)}">${esc(b.name)}</button></td>
+            <td class="r ${clvCls}"><b>${clvTxt}</b></td><td class="r">${b.clv_n || 0}</td>
+            <td class="r ${sgn(b.roi)}">${pct(b.roi)}</td><td class="r">${Math.round(b.win_rate || 0)}%</td></tr>`;
+        }).join("")}</table>`
+    : `<div class="empty">Nessun dato CLV disponibile al momento.</div>`;
+
+  const xgPct = xg.total_results ? Math.round(100 * (xg.with_xg || 0) / xg.total_results) : 0;
+  mv.innerHTML = `
+    <div class="dkpis" style="margin-bottom:14px">
+      <div class="kpi"><div class="k">Partite calibrate (Decision)</div><div class="v">${dc.samples || 0} <small style="font-size:12px;color:var(--muted)">/ ${dc.evaluated_total || 0}</small></div></div>
+      <div class="kpi"><div class="k">Brier calibrato vs Mercato</div><div class="v">${dc.brier_calibrated != null ? dc.brier_calibrated.toFixed(3) : "—"} <small style="font-size:12px;color:var(--muted)">vs ${dc.brier_market != null ? dc.brier_market.toFixed(3) : "—"}</small></div></div>
+      <div class="kpi"><div class="k">Batte il mercato</div><div class="v">${dc.beats_market_pct != null ? `${dc.beats_market_pct}%` : "—"}</div></div>
+      <div class="kpi"><div class="k">Risultati con xG reali</div><div class="v">${xg.with_xg || 0} <small style="font-size:12px;color:var(--muted)">(${xgPct}%)</small></div></div>
+    </div>
+    <div class="cols2">
+      <div class="card">
+        <h3>🏆 Torneo dei Modelli (Vera)</h3>
+        <p class="help">${esc(tr.best ? `Campione attuale: ${tr.best} su ${tr.samples || 0} partite.` : "Confronto trasparente su Log-Loss (più basso = migliore).")}</p>
+        <div class="scroll">${tourRows}</div>
+      </div>
+      <div class="card">
+        <h3>📈 Curva di Calibrazione (1X2)</h3>
+        <p class="help">${esc(dc.note || "La linea tratteggiata a 45° indica calibrazione perfetta: quando il modello dice 60%, l'evento accade nel 60% dei casi.")}</p>
+        ${calSvg}
+        ${ic && ic.samples ? `<div class="help" style="margin-top:8px">Intel fiducia verificata su <b>${ic.samples}</b> gare${ic.note ? `: ${esc(ic.note)}` : ""}</div>` : ""}
+      </div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <h3>🎯 Track Record &amp; Closing Line Value (CLV) dei 27 Agenti</h3>
+      <p class="help">Il CLV misura se l'agente ha preso una quota migliore rispetto alla quota di chiusura del mercato prima del calcio d'inizio (un CLV positivo nel lungo periodo è il miglior indicatore di abilità reale).</p>
+      <div class="scroll">${botsRows}</div>
+    </div>`;
+  mv.querySelectorAll("[data-cal-bot]").forEach(b => b.onclick = () => openDrawer(b.dataset.calBot));
+}
+
 function renderLeaderboard() {
   if (!$("leaderboard")) return;
   const isPeriod = lbPeriod !== "all";

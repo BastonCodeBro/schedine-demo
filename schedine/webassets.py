@@ -26,9 +26,26 @@ def app_js() -> bytes:
     return b"\n".join(out)
 
 
-def write_app_js(path: str) -> None:
+def write_app_js(path: str, minify: bool = False) -> None:
+    raw = app_js()
+    if minify:
+        import shutil
+        import subprocess
+        esbuild = shutil.which("esbuild") or shutil.which("npx")
+        if esbuild:
+            cmd = (
+                [esbuild, "--loader=js", "--minify"]
+                if os.path.basename(esbuild).lower().startswith("esbuild")
+                else [esbuild, "--no-install", "esbuild", "--loader=js", "--minify"]
+            )
+            try:
+                proc = subprocess.run(cmd, input=raw, capture_output=True, timeout=30)
+                if proc.returncode == 0 and proc.stdout and proc.stdout.startswith(b"const SB_URL"):
+                    raw = proc.stdout
+            except Exception:
+                pass
     with open(path, "wb") as f:
-        f.write(app_js())
+        f.write(raw)
 
 
 if __name__ == "__main__":

@@ -23,10 +23,12 @@ function renderPwaInstallBox() {
   }
   const isiOS = /iPhone|iPad|iPod/i.test(navigator.userAgent || "");
   if (isiOS) {
-    box.innerHTML = `<ol class="app-steps">
-      <li>Apri questo sito con <b>Safari</b> su iPhone o iPad.</li>
-      <li>Tocca l'icona <b>Condividi</b> (quadrato con freccia in su) e scegli <b>Aggiungi a schermata Home</b>.</li>
-    </ol>`;
+    const shareSvg = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>`;
+    const addSvg = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>`;
+    box.innerHTML = `<div class="ios-guide">
+      <div class="ios-step"><span class="ios-ic">${shareSvg}</span><div><b>1. Tocca Condividi in Safari</b><small>È l'icona in basso al centro nella barra di Safari.</small></div></div>
+      <div class="ios-step"><span class="ios-ic">${addSvg}</span><div><b>2. Scegli "Aggiungi a schermata Home"</b><small>Poi apri CombiBet dalla Home: si sbloccano anche le notifiche push su iPhone!</small></div></div>
+    </div>`;
     return;
   }
   box.innerHTML = `<ol class="app-steps">
@@ -172,23 +174,70 @@ function handleDeepLink() {
   if (deepLinkHandled) return;
   deepLinkHandled = true;
   const params = new URLSearchParams(location.search);
-  const botId = params.get("bot");
-  const userId = params.get("user");
+  const consume = (...keys) => {
+    try {
+      const u = new URL(location.href);
+      let changed = false;
+      for (const k of keys) if (u.searchParams.has(k)) { u.searchParams.delete(k); changed = true; }
+      if (changed) history.replaceState(history.state, "", u.pathname + u.search + u.hash);
+    } catch (e) {}
+  };
   if (params.get("notif")) {
-    // arrivi da un avviso: si apre proprio il post/commento della notifica (o il pannello, se non si sa quale)
     const nid = params.get("notif");
-    const u = new URL(location.href); u.searchParams.delete("notif");
-    history.replaceState(history.state, "", u.pathname + u.search + u.hash);
+    consume("notif");
     if (/^\d+$/.test(nid) && nid !== "1") { openNotifById(nid); return; }
     if (ME) loadNotifications();
     openNotifModal();
     return;
   }
+  const view = (params.get("view") || "").toLowerCase();
+  if (view === "models") {
+    consume("view");
+    switchView("rank");
+    if (typeof setRankMode === "function") setRankMode("models");
+    return;
+  }
+  if (view && VIEW_NAMES.has(view)) {
+    consume("view");
+    switchView(view);
+  }
+  const slipKey = params.get("slip");
+  if (slipKey) {
+    consume("slip");
+    openPostModal(slipKey);
+    return;
+  }
+  const postKey = params.get("post");
+  if (postKey) {
+    consume("post");
+    openPostModal(postKey);
+    return;
+  }
+  const matchId = params.get("match");
+  if (matchId) {
+    consume("match");
+    openMatchModal(matchId);
+    return;
+  }
+  const botId = params.get("bot");
+  const userId = params.get("user");
   if (botId && S?.bots?.some(b => b.id === botId)) {
+    consume("bot");
     openDrawer(botId);
   } else if (userId && /^[0-9a-f-]{36}$/i.test(userId)) {
+    consume("user");
     openUserDrawer(userId);
   }
+}
+
+let leoPendingEventId = "";
+function askLeoAboutMatch(eventId, home, away) {
+  leoPendingEventId = String(eventId || "");
+  closeMatchModal();
+  switchView("chat");
+  const prompt = `Analizzami ${home} – ${away}: punti di forza, rischi e se c'è una giocata sensata.`;
+  if (isGuest()) { askSignup("chattare con Leo"); return; }
+  sendSofiaMsg(prompt);
 }
 
 /* ---------- Chat con Leo (agente personale con memoria e cronologia persistente su Supabase) ---------- */
@@ -532,8 +581,9 @@ async function sendSofiaMsg(text) {
     const r = await fetch(`${SB_URL}/functions/v1/chat-sofia`, {
       method: "POST",
       headers: { ...sbHeaders(tok), "Content-Type": "application/json" },
-      body: JSON.stringify({ message: q, history, cart: CART, active_event_id: mmState?.eventId || "" }),
+      body: JSON.stringify({ message: q, history, cart: CART, active_event_id: leoPendingEventId || mmState?.eventId || "" }),
     });
+    leoPendingEventId = "";
     if (r.ok) {
       const d = await safeJson(r);
       reply = d.reply || "";

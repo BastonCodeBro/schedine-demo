@@ -308,7 +308,7 @@ function renderMatchModal() {
   const wBadge = weatherPill(dos.weather, true);
 
   $("mmHead").innerHTML = `
-    <div class="mm-meta">${lv.cc ? flagHTML(lv.cc) : ""}<span>${esc(dos.country || lv.country || "")}${league ? " · " + esc(league) : ""}</span>${isIn || isPost ? `<span>· ${esc(when(kickoff))}</span>` : ""}${wBadge}</div>
+    <div class="mm-meta">${lv.cc ? flagHTML(lv.cc) : ""}<span>${esc(dos.country || lv.country || "")}${league ? " · " + esc(league) : ""}</span>${isIn || isPost ? `<span>· ${esc(when(kickoff))}</span>` : ""}${wBadge}<button type="button" class="btn sm ghost" id="mmCopyLink" style="margin-left:auto" title="Copia link diretto alla partita">🔗 Condividi</button></div>
     <div class="mm-scoreboard">
       <div class="mm-team"><span class="mm-team-in">${teamCrest(homeLogo, "lg", home)}<span>${esc(home)}</span></span>${home ? `<button type="button" class="tm-star ${isFavTeam(home) ? "on" : ""}" data-fav-team="home" aria-pressed="${isFavTeam(home)}">${isFavTeam(home) ? "★ Preferita" : "☆ Segui squadra"}</button>` : ""}</div>
       <div class="mm-mid">
@@ -326,6 +326,7 @@ function renderMatchModal() {
   $("mmHead").querySelectorAll("[data-fav-team]").forEach(b => b.onclick = () => {
     b.dataset.favTeam === "home" ? toggleFavTeam(home, homeLogo) : toggleFavTeam(away, awayLogo);
   });
+  if ($("mmCopyLink")) $("mmCopyLink").onclick = () => copyDeepLink(`${PUBLIC_URL}?match=${encodeURIComponent(eventId)}`, $("mmCopyLink"));
 
   const body = $("mmBody");
   if (tab === "dossier") {
@@ -346,6 +347,8 @@ function renderMatchModal() {
         ${(stObj.form5 || fEspn) ? `<div class="kv"><span>Ultime partite</span><b>${formBoxes(stObj.form5 || fEspn)}</b></div>` : ""}
         ${stObj.split_n ? `<div class="kv"><span>${isHome ? "In casa" : "In trasferta"}</span><b>${formBoxes(stObj.split_form5)}</b></div>` : ""}
         ${stObj.n ? `<div class="kv"><span>Gol</span><b>ne segna ${golWord(stObj.gf5)}, ne subisce ${golWord(stObj.ga5)}</b></div>` : ""}
+        ${stObj.xgf5 != null && stObj.xga5 != null ? `<div class="kv"><span>xG medi (ultime 5)</span><b>${Number(stObj.xgf5).toFixed(2)} fatti · ${Number(stObj.xga5).toFixed(2)} subiti</b></div>` : ""}
+        ${stObj.sot5 != null ? `<div class="kv"><span>Tiri in porta (ultime 5)</span><b>${Number(stObj.sot5).toFixed(1)} / gara</b></div>` : ""}
         ${stObj.rest_days != null && stObj.rest_days <= 3 ? `<div class="kv"><span>Stanchezza</span><b>ha giocato ${esc(stObj.rest_days)} giorni fa</b></div>` : ""}
         ${bombers.length ? `<div class="kv"><span>Bomber assenti</span><b style="color:var(--lost);text-align:right">${esc(fmtBombers(bombers))}</b></div>` : ""}
         ${inj.length ? `<div class="kv"><span>Assenti</span><b style="color:var(--lost);text-align:right">${esc(inj.join(", "))}</b></div>` : ""}
@@ -400,12 +403,54 @@ function renderMatchModal() {
         <div class="kv"><span>1X2 degli utenti</span><b>1: ${Math.round(100 * (c1["1"] || 0) / cTot)}% · X: ${Math.round(100 * (c1["X"] || 0) / cTot)}% · 2: ${Math.round(100 * (c1["2"] || 0) / cTot)}%</b></div>
       </div>` : "";
 
-    const hasAny = hs.n || aws.n || nw.sintesi || nl.count || mkp || bets.length || sim || consCard;
+    const buildBotDebateCard = () => {
+      if (!bets.length) return "";
+      const sideOf = b => {
+        const m = String(b.market || ""), s = String(b.selection || b.sel || "");
+        if ((m === "1X2" || m === "DNB" || m === "HT1X2") && (s === "1" || s === "2")) return s === "1" ? "home" : "away";
+        if (m === "DC") return s === "1X" ? "home" : (s === "X2" ? "away" : "");
+        if (m.startsWith("OU")) return s === "Over" ? "over" : (s === "Under" ? "under" : "");
+        if (m === "GGNG") return s === "GG" ? "gg" : (s === "NG" ? "ng" : "");
+        return "";
+      };
+      const groups = { home: [], away: [], over: [], under: [], gg: [], ng: [] };
+      for (const b of bets) { const g = sideOf(b); if (g) groups[g].push(b); }
+      const pairs = [
+        ["home", "away", `Pro ${home}`, `Pro ${away}`],
+        ["over", "under", "Partita da Over", "Partita da Under"],
+        ["gg", "ng", "Entrambe a segno (GG)", "Almeno una a secco (NG)"],
+      ].filter(([a, b]) => groups[a].length > 0 && groups[b].length > 0);
+      if (!pairs.length) return "";
+      const [gA, gB, lblA, lblB] = pairs[0];
+      const fmtSide = list => list.slice(0, 4).map(b => `${esc(b.bot_name)} (${esc(pickText({ ...b, selection: b.selection || b.sel, home, away }))} @ ${odd(b.odds)})`).join(" · ");
+      const flagsTxt = (dos.flags || []).slice(0, 3).map(f => esc(String(f).replace(/_/g, " "))).join(" · ");
+      return `<div class="dos-box debate-box">
+        <h4><span>⚔️ Perché i bot sono divisi</span><span class="rpill">${groups[gA].length} vs ${groups[gB].length}</span></h4>
+        <div class="kv"><span>${esc(lblA)}</span><b style="text-align:right">${fmtSide(groups[gA])}</b></div>
+        <div class="kv"><span>${esc(lblB)}</span><b style="text-align:right">${fmtSide(groups[gB])}</b></div>
+        ${flagsTxt ? `<div class="help" style="margin:4px 0 0">Segnali chiave dal dossier: ${flagsTxt}</div>` : ""}
+      </div>`;
+    };
+    const debateCard = buildBotDebateCard();
+    const lu = dos.lineups;
+    const lineupsCard = (lu && lu.home?.xi?.length && lu.away?.xi?.length) ? `
+      <div class="dos-box">
+        <h4><span>📋 Formazioni ufficiali</span><span class="rpill">Pre-match</span></h4>
+        <div class="kv"><span>${esc(home)}${lu.home.formation ? ` (${esc(lu.home.formation)})` : ""}</span><b style="text-align:right;font-weight:500">${esc(lu.home.xi.join(", "))}</b></div>
+        <div class="kv"><span>${esc(away)}${lu.away.formation ? ` (${esc(lu.away.formation)})` : ""}</span><b style="text-align:right;font-weight:500">${esc(lu.away.xi.join(", "))}</b></div>
+      </div>` : "";
+    const leoCta = `<div class="dos-box" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+      <div style="font-size:13.5px;color:var(--ink2)">Vuoi un parere rapido o una giocata su misura per <b>${esc(home)} – ${esc(away)}</b>?</div>
+      <button type="button" class="btn primary sm" id="mmAskLeo">💬 Chiedi a Leo di questa partita</button>
+    </div>`;
+
+    const hasAny = hs.n || aws.n || nw.sintesi || nl.count || mkp || bets.length || sim || consCard || lineupsCard;
     body.innerHTML = hasAny ? `
-      ${intelCard}
+      ${leoCta}${intelCard}${lineupsCard}
       <div class="dos-grid">${sideBox(home, hs, rh, dos.espn_form_home, injH, msH, true)}${sideBox(away, aws, ra, dos.espn_form_away, injA, msA, false)}</div>
-      ${favCard}${simCard}${consCard}${betsCard}${followedPlaysBox(eventId, home, away, lv)}
-    ` : `${followedPlaysBox(eventId, home, away, lv)}<div class="card empty">Per questa partita non c'è ancora un'analisi: gli agenti seguono i campionati principali. Prova le schede <b>Diretta</b> o <b>Classifica</b>.</div>`;
+      ${debateCard}${favCard}${simCard}${consCard}${betsCard}${followedPlaysBox(eventId, home, away, lv)}
+    ` : `${leoCta}${followedPlaysBox(eventId, home, away, lv)}<div class="card empty">Per questa partita non c'è ancora un'analisi: gli agenti seguono i campionati principali. Prova le schede <b>Diretta</b> o <b>Classifica</b>.</div>`;
+    if ($("mmAskLeo")) $("mmAskLeo").onclick = () => { if (typeof askLeoAboutMatch === "function") askLeoAboutMatch(eventId, home, away); };
     wireFollowedPlays(body);
     body.querySelectorAll("[data-mm-slip]").forEach(row => {
       const go = e => {

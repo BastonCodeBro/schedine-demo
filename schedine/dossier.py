@@ -47,15 +47,22 @@ class TeamHistoryIndex:
     def __init__(self, db):
         self.by_team = defaultdict(list)
         self.by_pair = defaultdict(list)
-        rows = db.q("SELECT day, league_key, home_id, away_id, home, away, hg, ag FROM results ORDER BY day DESC")
+        try:
+            rows = db.q("SELECT day, league_key, home_id, away_id, home, away, hg, ag, xg_h, xg_a, sot_h, sot_a FROM results ORDER BY day DESC")
+        except Exception:
+            rows = db.q("SELECT day, league_key, home_id, away_id, home, away, hg, ag FROM results ORDER BY day DESC")
         for r in rows:
             hid, aid = str(r["home_id"] or ""), str(r["away_id"] or "")
             if not hid or not aid:
                 continue
             day = r["day"]
             hg, ag = int(r["hg"]), int(r["ag"])
-            self.by_team[hid].append((day, True, aid, r["away"], hg, ag))
-            self.by_team[aid].append((day, False, hid, r["home"], ag, hg))
+            xg_h = r.get("xg_h")
+            xg_a = r.get("xg_a")
+            sot_h = r.get("sot_h")
+            sot_a = r.get("sot_a")
+            self.by_team[hid].append((day, True, aid, r["away"], hg, ag, xg_h, xg_a, sot_h, sot_a))
+            self.by_team[aid].append((day, False, hid, r["home"], ag, hg, xg_a, xg_h, sot_a, sot_h))
             pair = (hid, aid) if hid < aid else (aid, hid)
             self.by_pair[pair].append((day, hid, aid, hg, ag))
 
@@ -126,7 +133,7 @@ class TeamHistoryIndex:
         except Exception:
             pass
 
-        return {
+        out_stats = {
             "n": len(hist),
             "form5": "".join(res5),
             "ppg5": ppg5,
@@ -155,6 +162,14 @@ class TeamHistoryIndex:
             "rest_days": rest_days,
             "games_14d": games_14d,
         }
+        xg_valid = [g for g in last5 if len(g) >= 8 and g[6] is not None and g[7] is not None and g[6] >= 0 and g[7] >= 0]
+        if len(xg_valid) >= 2:
+            out_stats["xgf5"] = round(sum(float(g[6]) for g in xg_valid) / len(xg_valid), 2)
+            out_stats["xga5"] = round(sum(float(g[7]) for g in xg_valid) / len(xg_valid), 2)
+        sot_valid = [g for g in last5 if len(g) >= 10 and g[8] is not None and g[8] >= 0]
+        if len(sot_valid) >= 2:
+            out_stats["sot5"] = round(sum(float(g[8]) for g in sot_valid) / len(sot_valid), 1)
+        return out_stats
 
     def h2h(self, home_id, away_id, match_day):
         hid, aid = str(home_id or ""), str(away_id or "")
@@ -354,7 +369,13 @@ def build_dossiers(db, events, ratings=None, cfg=None, summaries=None, af_data=N
         rank_h = _find_standing(smap, ev["home"]) or prev.get("rank_home")
         rank_a = _find_standing(smap, ev["away"]) or prev.get("rank_away")
 
-        lineups = summ.get("formazioni") or prev.get("lineups")
+        ev_lineups = None
+        if ev.get("lineups_json"):
+            try:
+                ev_lineups = json.loads(ev["lineups_json"]) if isinstance(ev["lineups_json"], str) else ev["lineups_json"]
+            except Exception:
+                ev_lineups = None
+        lineups = summ.get("formazioni") or ev_lineups or prev.get("lineups")
         af = af_data.get(eid) or {}
         inj_h = af.get("injuries_home") or prev.get("injuries_home") or []
         inj_a = af.get("injuries_away") or prev.get("injuries_away") or []

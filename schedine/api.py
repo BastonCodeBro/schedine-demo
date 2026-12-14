@@ -639,25 +639,114 @@ def _scrub_bots(obj, hidden):
     return obj
 
 
-def export_static(engine, out_dir, slips_limit=200):
+def calibration(engine):
+    """Dati trasparenti di calibrazione modelli, torneo log-loss, CLV dei bot e copertura xG."""
+    db = engine.db
+    dcal = learning.decision_calibration(db)
+    ical = learning.intel_calibration(db)
+    tourney = learning.model_tournament(db)
+    st = state(engine)
+    bots_clv = []
+    for b in st.get("bots") or []:
+        if b.get("settled", 0) == 0 and b.get("pending", 0) == 0:
+            continue
+        bots_clv.append({
+            "id": b["id"],
+            "name": b["name"],
+            "roi": b.get("roi", 0.0),
+            "win_rate": b.get("win_rate", 0.0),
+            "settled": b.get("settled", 0),
+            "clv": b.get("clv"),
+            "clv_n": b.get("clv_n", 0),
+        })
+    bots_clv.sort(key=lambda x: (x["clv"] is None, -(x["clv"] or 0.0), -(x["roi"] or 0.0)))
+    xg_stats = {"total_results": 0, "with_xg": 0, "with_sot": 0}
+    if _has(db, "results"):
+        try:
+            r = db.one("""SELECT COUNT(*) AS tot,
+                                 SUM(CASE WHEN xg_h IS NOT NULL AND xg_h >= 0 THEN 1 ELSE 0 END) AS xg,
+                                 SUM(CASE WHEN sot_h IS NOT NULL AND sot_h >= 0 THEN 1 ELSE 0 END) AS sot
+                          FROM results""")
+            if r:
+                xg_stats = {
+                    "total_results": int(r.get("tot") or 0),
+                    "with_xg": int(r.get("xg") or 0),
+                    "with_sot": int(r.get("sot") or 0),
+                }
+        except Exception:
+            pass
+    return {
+        "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "tournament": tourney,
+        "decision_cal": {
+            "samples": dcal.get("samples", 0),
+            "evaluated_total": dcal.get("evaluated_total", 0),
+            "brier_decision": dcal.get("brier_decision"),
+            "brier_calibrated": dcal.get("brier_calibrated"),
+            "brier_market": dcal.get("brier_market"),
+            "brier_dixon": dcal.get("brier_dixon"),
+            "brier_blend": dcal.get("brier_blend"),
+            "logloss_decision": dcal.get("logloss_decision"),
+            "logloss_calibrated": dcal.get("logloss_calibrated"),
+            "logloss_market": dcal.get("logloss_market"),
+            "beats_market_pct": dcal.get("beats_market_pct"),
+            "blend_weight": dcal.get("blend_weight"),
+            "bins": dcal.get("bins") or [],
+            "views": dcal.get("views") or {},
+            "note": dcal.get("note") or "",
+        },
+        "intel_cal": ical,
+        "bots_clv": bots_clv,
+        "xg_stats": xg_stats,
+    }
+
+
+def _slim_settled_slips(sl_list):
+    """Riduce il peso JSON delle schedine chiuse rimuovendo campi intel pesanti non usati in storico."""
+    drop_keys = ("titoli", "notizie", "assenze_casa", "assenze_ospite")
+    out = []
+    for s in sl_list:
+        if s.get("status") == "pending":
+            out.append(s)
+            continue
+        sc = dict(s)
+        legs = []
+        for lg in s.get("legs") or []:
+            lc = {k: v for k, v in lg.items() if k not in drop_keys}
+            if isinstance(lc.get("news"), str) and len(lc["news"]) > 160:
+                lc["news"] = lc["news"][:157] + "..."
+            legs.append(lc)
+        sc["legs"] = legs
+        out.append(sc)
+    return out
+
+
+def export_static(engine, out_dir, slips_limit=140):
     """Scrive i file JSON letti dalla dashboard pubblicata (GitHub Pages)."""
     import os
     os.makedirs(out_dir, exist_ok=True)
     st = state(engine)
     logos_map = _team_logos_map(engine.db)
     bots_by_id = {b["id"]: b for b in st.get("bots") or []}
-    sl_data = slips(engine, limit=slips_limit, logos_map=logos_map)
+    all_sl = slips(engine, limit=max(int(slips_limit), 240), logos_map=logos_map)
+    sl_slim = _slim_settled_slips(all_sl)
+    sl_data = sl_slim[: int(slips_limit)]
+    sl_archive = sl_slim[int(slips_limit):] if len(sl_slim) > int(slips_limit) else []
     intl_data = intel_feed(engine, logos_map=logos_map)
     cat_data = events_catalog(engine, logos_map=logos_map)
     dos_data = dossiers_map(engine, logos_map=logos_map)
+    cal_data = calibration(engine)
     files = {"state.json": st, "history.json": history(engine),
              "slips.json": sl_data, "markets.json": markets(engine),
              "leagues.json": leagues(engine), "intel.json": intl_data,
              "events.json": cat_data,
              "dossiers.json": dos_data,
+             "calibration.json": cal_data,
              "chat_context.json": chat_context(engine, st=st, sl=sl_data, intl=intl_data, cat=cat_data, dos_map=dos_data),
              "podcast.json": podcast(engine), "social.json": social_feed(engine),
              "follows.json": agent_follows(engine)}
+    if sl_archive:
+        files["slips_archive.json"] = sl_archive
     try:
         from . import usage
         hidden = usage.bots_hidden()

@@ -364,10 +364,14 @@ function renderAgents(s) {
 function renderFeedTabs() {
   const nf = FOLLOW.size;
   const na = (PODCAST?.daily_posts || []).length;
+  const nb = BOOKMARKS.size;
   $("feedTabs").innerHTML = [
     ["all", "Tutti"],
     ["slips", "Schedine"],
+    ["open", "🟢 Solo aperte"],
     ["follow", nf ? `Seguiti (${nf})` : "Seguiti"],
+    ["favteams", "⭐ Mie squadre"],
+    ["saved", nb ? `🔖 Salvati (${nb})` : "🔖 Salvati"],
     ["pending", "In corso"],
     ["done", "Concluse"],
     ["audio", na ? `🎙️ Audio (${na})` : "🎙️ Audio"],

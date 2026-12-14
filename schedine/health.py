@@ -3,10 +3,22 @@ import time
 from datetime import datetime, timezone
 
 
-def compute_health(db, *, errors=None, duration_s=0.0, filter_rejects=0, has_gemini=True, open_events=0):
+def compute_health(
+    db,
+    *,
+    errors=None,
+    duration_s=0.0,
+    filter_rejects=0,
+    has_gemini=True,
+    open_events=0,
+    llm_all_blocked=False,
+    unsettled_6h=None,
+):
     """Calcola lo stato di salute complessivo ('ok', 'warn', 'crit') e gli avvisi attivi."""
     now = time.time()
     alerts = []
+    raw_streaks = db.get_meta("health_streaks")
+    streaks = dict(raw_streaks) if isinstance(raw_streaks, dict) else {}
 
     # 1. Freschezza analisi intel
     intel_age_h = None
@@ -110,6 +122,64 @@ def compute_health(db, *, errors=None, duration_s=0.0, filter_rejects=0, has_gem
             "detail": f"Durata complessiva {dur:.0f}s",
         })
 
+    # 6. Monitoraggio fallimenti silenziosi (streak su giri consecutivi)
+    if (open_events or 0) == 0:
+        streaks["espn_zero"] = int(streaks.get("espn_zero") or 0) + 1
+    else:
+        streaks["espn_zero"] = 0
+    if streaks["espn_zero"] >= 2:
+        alerts.append({
+            "level": "crit",
+            "code": "espn_zero_events",
+            "title": "Nessuna partita aperta da ESPN",
+            "detail": f"0 partite aperte per {streaks['espn_zero']} giri consecutivi",
+        })
+
+    if unsettled_6h is None:
+        unsettled_6h = 0
+        try:
+            has_legs = bool(db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='legs'"))
+            has_evs = bool(db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'"))
+            if has_legs and has_evs:
+                cut6 = datetime.fromtimestamp(now - 6 * 3600, timezone.utc).strftime("%Y-%m-%dT%H:%M")
+                row_u = db.one(
+                    """SELECT COUNT(DISTINCT l.event_id) AS n
+                       FROM legs l JOIN events e ON e.id=l.event_id
+                       WHERE l.status='pending' AND substr(e.kickoff, 1, 16) < ?""",
+                    (cut6,),
+                )
+                unsettled_6h = int((row_u or {}).get("n") or 0)
+        except Exception:
+            unsettled_6h = 0
+    else:
+        unsettled_6h = int(unsettled_6h or 0)
+
+    if unsettled_6h >= 3:
+        streaks["unsettled_backlog"] = int(streaks.get("unsettled_backlog") or 0) + 1
+    else:
+        streaks["unsettled_backlog"] = 0
+    if streaks["unsettled_backlog"] >= 2:
+        alerts.append({
+            "level": "crit",
+            "code": "unsettled_backlog",
+            "title": "Refertazione schedine bloccata",
+            "detail": f"{unsettled_6h} partite con giocate aperte da oltre 6 ore ({streaks['unsettled_backlog']} giri)",
+        })
+
+    blocked_ext = [m for m in ai_blocked if not m.startswith("gemini-")]
+    if llm_all_blocked or (len(blocked_gemini) >= 6 and len(blocked_ext) >= 2):
+        alerts.append({
+            "level": "crit",
+            "code": "all_llm_cooldown",
+            "title": "Tutti i modelli LLM in cooldown",
+            "detail": f"{len(blocked_gemini)} Gemini e {len(blocked_ext)} fallback esterni bloccati",
+        })
+
+    try:
+        db.set_meta("health_streaks", streaks)
+    except Exception:
+        pass
+
     status = "crit" if any(a["level"] == "crit" for a in alerts) else ("warn" if alerts else "ok")
     return {
         "status": status,
@@ -123,5 +193,8 @@ def compute_health(db, *, errors=None, duration_s=0.0, filter_rejects=0, has_gem
             "err_strikes": err_strikes,
             "filter_rejects": frej,
             "duration_s": dur,
+            "open_events": int(open_events or 0),
+            "unsettled_6h": unsettled_6h,
+            "streaks": streaks,
         },
     }

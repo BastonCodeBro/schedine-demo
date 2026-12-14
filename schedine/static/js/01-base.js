@@ -547,6 +547,50 @@ let FAV_TEAMS = {}, FAV_LEAGUES = {}, liveSort = "league";
 try { FAV_TEAMS = JSON.parse(localStorage.getItem("cb_fav_teams") || "{}") || {}; } catch (e) {}
 try { FAV_LEAGUES = JSON.parse(localStorage.getItem("cb_fav_leagues") || "{}") || {}; } catch (e) {}
 try { liveSort = localStorage.getItem("cb_live_sort") === "time" ? "time" : "league"; } catch (e) {}
+let BOOKMARKS = new Set();
+try { BOOKMARKS = new Set(JSON.parse(localStorage.getItem("cb_bookmarks_v1") || "[]") || []); } catch (e) {}
+let CALIBRATION = null, rankMode = "rank";
+function saveBookmarks() { try { localStorage.setItem("cb_bookmarks_v1", JSON.stringify([...BOOKMARKS])); } catch (e) {} }
+function isBookmarked(key) { return Boolean(key && BOOKMARKS.has(String(key))); }
+function toggleBookmark(key) {
+  const k = String(key || "");
+  if (!k) return false;
+  if (BOOKMARKS.has(k)) BOOKMARKS.delete(k); else BOOKMARKS.add(k);
+  saveBookmarks();
+  if (typeof renderFeedTabs === "function") renderFeedTabs();
+  if (feedTab === "saved" && typeof loadFeed === "function") loadFeed();
+  document.querySelectorAll(`[data-bmk="${CSS.escape ? CSS.escape(k) : k}"]`).forEach(b => {
+    const on = BOOKMARKS.has(k);
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", String(on));
+    b.textContent = on ? "🔖 Salvato" : "🔖";
+  });
+  return BOOKMARKS.has(k);
+}
+function hasFavTeamOrLeague(legs) {
+  if (!Array.isArray(legs) || !legs.length) return false;
+  const hasT = Object.keys(FAV_TEAMS || {}).length > 0;
+  const hasL = Object.keys(FAV_LEAGUES || {}).length > 0;
+  if (!hasT && !hasL) return false;
+  return legs.some(l => {
+    if (hasT && ((typeof isFavTeam === "function" && (isFavTeam(l.home) || isFavTeam(l.away))))) return true;
+    if (hasL && typeof isFavLeague === "function" && isFavLeague(l.country || "", l.league || "")) return true;
+    return false;
+  });
+}
+function copyDeepLink(url, btn) {
+  const u = String(url || location.href);
+  const done = () => {
+    if (btn) {
+      const prev = btn.textContent;
+      btn.textContent = "✓ Copiato";
+      setTimeout(() => { btn.textContent = prev; }, 1600);
+    }
+    if (typeof showToast === "function") showToast("Link copiato negli appunti!");
+  };
+  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(u).then(done).catch(() => { try { prompt("Copia link:", u); } catch (e) {} });
+  else { try { prompt("Copia link:", u); } catch (e) {} }
+}
 const SUMMARY_CACHE = new Map();
 let mmState = null; // {eventId, espnId, tab, meta, summary}
 

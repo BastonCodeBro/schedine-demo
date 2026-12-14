@@ -46,6 +46,7 @@ jobs:
           for f in schedine/static/*.js schedine/static/js/*.js sveglia-cloudflare/src/index.js; do
             [ -f "$f" ] && node --check "$f"
           done
+          node scripts/check_frontend.mjs
           python -m schedine.webassets "$RUNNER_TEMP/app.js" && node --check "$RUNNER_TEMP/app.js"
           python -c "import pathlib, sys
 for p in [pathlib.Path(sys.argv[1]), pathlib.Path('schedine/static/admin.js')]:
@@ -63,3 +64,23 @@ for p in [pathlib.Path(sys.argv[1]), pathlib.Path('schedine/static/admin.js')]:
           for f in supabase/functions/*/*.ts; do
             [ -f "$f" ] && npx --yes esbuild@0.24.0 "$f" --format=esm --log-level=error > /dev/null && echo "ok $f"
           done
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Installa Playwright e Chromium
+        run: |
+          pip install --no-cache-dir playwright
+          playwright install --with-deps chromium
+
+      - name: Test E2E Smoke
+        run: python tests/e2e_smoke.py

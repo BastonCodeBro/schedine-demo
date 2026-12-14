@@ -163,6 +163,11 @@
       </div>
       <div class="lb-stamp" id="lbStamp" aria-live="polite"></div>
     </div>
+    <div class="tabs" id="rankModeTabs" role="tablist" aria-label="Sezione classifica" style="margin-bottom:14px">
+      <button type="button" role="tab" class="on" data-rm="rank" aria-selected="true">🏆 Classifica</button>
+      <button type="button" role="tab" data-rm="models" aria-selected="false">📊 Modelli &amp; Calibrazione</button>
+    </div>
+    <div id="rankMainWrap">
     <div id="lbMe"></div>
     <div class="lb-controls">
       <div class="tabs" id="lbFilters" role="group" aria-label="Chi mostrare"></div>
@@ -199,6 +204,8 @@
         <div class="scroll"><table class="tbl" id="leagues"></table></div>
       </div>
     </div>
+    </div>
+    <div id="modelsView" hidden></div>
   </div>
 
   <!-- CHAT CON LEO -->

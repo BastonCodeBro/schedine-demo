@@ -23,6 +23,7 @@ from . import oddsapi
 SCOREBOARD = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard"
 LEAGUES = "https://site.api.espn.com/apis/site/v2/leagues/dropdown?sport=soccer&limit=1000"
 ROSTER_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/teams/{tid}/roster"
+SUMMARY_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary?event={eid}"
 
 COUNTRY = {
     "ita": "Italia", "eng": "Inghilterra", "esp": "Spagna", "ger": "Germania", "fra": "Francia",
@@ -48,6 +49,68 @@ DEAD = {"STATUS_POSTPONED", "STATUS_CANCELED", "STATUS_ABANDONED", "STATUS_FORFE
 
 _MAX_READ = 15_000_000
 _MAX_DECOMPRESS = 30_000_000
+
+
+def _extract_boxscore_stats(summary):
+    """Estrae (xg_h, xg_a, sot_h, sot_a) dal summary ESPN. Ritorna None per i campi mancanti."""
+    if not isinstance(summary, dict):
+        return None, None, None, None
+    teams = (summary.get("boxscore") or {}).get("teams") or []
+    vals = {"home": {}, "away": {}}
+    for t in teams:
+        side = (t.get("homeAway") or "").lower()
+        if side not in vals:
+            continue
+        for st in t.get("statistics") or []:
+            name = (st.get("name") or "").strip()
+            raw = st.get("displayValue") if st.get("displayValue") is not None else st.get("value")
+            if not name or raw is None or raw == "":
+                continue
+            try:
+                vals[side][name] = float(str(raw).replace(",", ".").replace("%", "").strip())
+            except (TypeError, ValueError):
+                continue
+
+    def _pick(side, keys):
+        for k in keys:
+            if k in vals[side]:
+                return vals[side][k]
+        return None
+
+    xg_h = _pick("home", ("expectedGoals", "xg", "expected_goals"))
+    xg_a = _pick("away", ("expectedGoals", "xg", "expected_goals"))
+    sot_h = _pick("home", ("shotsOnTarget", "shots_on_target"))
+    sot_a = _pick("away", ("shotsOnTarget", "shots_on_target"))
+    return (
+        round(xg_h, 3) if xg_h is not None else None,
+        round(xg_a, 3) if xg_a is not None else None,
+        int(round(sot_h)) if sot_h is not None else None,
+        int(round(sot_a)) if sot_a is not None else None,
+    )
+
+
+def _extract_lineups(summary):
+    """Estrae le formazioni titolari dal summary ESPN se disponibili (>=9 titolari per lato)."""
+    if not isinstance(summary, dict):
+        return None
+    rosters = summary.get("rosters") or []
+    out = {}
+    for r in rosters:
+        side = (r.get("homeAway") or "").lower()
+        if side not in ("home", "away"):
+            continue
+        formation = (r.get("formation") or "").strip()
+        xi = []
+        for p in r.get("roster") or []:
+            if not p.get("starter"):
+                continue
+            ath = p.get("athlete") or {}
+            name = (ath.get("displayName") or ath.get("shortName") or ath.get("fullName") or "").strip()
+            if name:
+                xi.append(name)
+        if len(xi) >= 9:
+            out[side] = {"formation": formation, "xi": xi[:11]}
+    return out if ("home" in out and "away" in out) else None
 
 
 def _fetch(url):
@@ -291,7 +354,13 @@ class EspnProvider:
         if not ok:
             self.last_error = "ESPN non raggiungibile"
             return False
-        return self._store(list(seen.values()))
+        stored_ok = self._store(list(seen.values()))
+        if stored_ok:
+            try:
+                self.enrich_prematch_lineups(self.db.open_events())
+            except Exception as ex:
+                print(f"[espn] lineups pre-match saltate: {type(ex).__name__}: {ex}")
+        return stored_ok
 
     def _event(self, e, leagues, now):
         comp = e["competitions"][0]
@@ -522,12 +591,108 @@ class EspnProvider:
                 done.add(day.isoformat())
         keep = (today - timedelta(days=days_back + 30)).isoformat()
         with self.db.lock:
-            self.db.conn.executemany("INSERT OR REPLACE INTO results VALUES(?,?,?,?,?,?,?,?,?)", rows)
+            self.db.conn.executemany(
+                """INSERT INTO results(id, day, league_key, home_id, away_id, home, away, hg, ag)
+                   VALUES(?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(id) DO UPDATE SET
+                       day=excluded.day, league_key=excluded.league_key,
+                       home_id=excluded.home_id, away_id=excluded.away_id,
+                       home=excluded.home, away=excluded.away,
+                       hg=excluded.hg, ag=excluded.ag""",
+                rows,
+            )
             self.db.conn.execute("DELETE FROM results WHERE day < ?", (keep,))
             self.db.conn.commit()
         self.db.set_meta("results_days", sorted(d for d in done if d >= keep))
         if rows:
             print(f"[espn] risultati archiviati: {len(rows)} ({calls} giorni letti)")
+        try:
+            self.enrich_results_xg()
+        except Exception as ex:
+            print(f"[espn] arricchimento xG saltato: {type(ex).__name__}: {ex}")
+
+    def enrich_results_xg(self, max_calls=20):
+        """Arricchisce gli ultimi risultati delle Core League con xG e tiri in porta dal summary ESPN."""
+        cutoff = (self.now().date() - timedelta(days=14)).isoformat()
+        placeholders = ",".join("?" * len(CORE_LEAGUES))
+        todo = self.db.q(
+            f"""SELECT id FROM results
+                WHERE xg_h IS NULL AND day >= ? AND league_key IN ({placeholders})
+                ORDER BY day DESC LIMIT ?""",
+            (cutoff, *sorted(CORE_LEAGUES), int(max_calls)),
+        )
+        if not todo:
+            return 0
+
+        def _one(rid):
+            eid = str(rid).replace("espn-", "")
+            data = _fetch(SUMMARY_URL.format(eid=eid))
+            if data is None:
+                return rid, None
+            return rid, _extract_boxscore_stats(data)
+
+        updates = []
+        valid = 0
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for rid, res in pool.map(_one, [r["id"] for r in todo]):
+                if res is None:
+                    continue
+                xg_h, xg_a, sot_h, sot_a = res
+                if xg_h is not None and xg_a is not None:
+                    updates.append((xg_h, xg_a, sot_h, sot_a, rid))
+                    valid += 1
+                else:
+                    updates.append((-1.0, -1.0, sot_h, sot_a, rid))
+        if updates:
+            with self.db.lock:
+                self.db.conn.executemany(
+                    "UPDATE results SET xg_h=?, xg_a=?, sot_h=?, sot_a=? WHERE id=?",
+                    updates,
+                )
+                self.db.conn.commit()
+            print(f"[espn] xG storici aggiornati: {valid}/{len(updates)} con dati xG")
+        return valid
+
+    def enrich_prematch_lineups(self, events, max_calls=15):
+        """Scarica e salva in events.lineups_json le formazioni ufficiali delle partite imminenti (<=90 min)."""
+        now = self.now()
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        todo = []
+        for ev in events or ():
+            if ev.get("provider") != "real" or ev.get("league_key") not in CORE_LEAGUES:
+                continue
+            if ev.get("lineups_json"):
+                continue
+            try:
+                k = datetime.strptime(ev["kickoff"][:16], "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
+            except Exception:
+                continue
+            mins = (k - now).total_seconds() / 60.0
+            if -10.0 <= mins <= 90.0:
+                eid = (ev.get("extra") or {}).get("espn_id") or str(ev["id"]).replace("espn-", "")
+                todo.append((ev["id"], eid))
+        if not todo:
+            return 0
+
+        def _one(item):
+            ev_id, eid = item
+            data = _fetch(SUMMARY_URL.format(eid=eid))
+            if data is None:
+                return ev_id, None
+            return ev_id, _extract_lineups(data)
+
+        updates = []
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for ev_id, lu in pool.map(_one, todo[: int(max_calls)]):
+                if lu:
+                    updates.append((json.dumps(lu, ensure_ascii=False, separators=(",", ":")), ev_id))
+        if updates:
+            with self.db.lock:
+                self.db.conn.executemany("UPDATE events SET lineups_json=? WHERE id=?", updates)
+                self.db.conn.commit()
+            print(f"[espn] formazioni ufficiali salvate: {len(updates)}")
+        return len(updates)
 
     def resolve(self):
         try:

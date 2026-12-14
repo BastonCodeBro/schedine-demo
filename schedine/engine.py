@@ -7,7 +7,7 @@ import sqlite3
 import threading
 import time
 import traceback
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from . import systems
 from .db import DB
@@ -161,30 +161,44 @@ class Engine:
         return placed
 
     def _update_closing_lines(self, open_evs=None):
-        """Aggiorna quote e probabilita' piu' recenti sulle giocate aperte prima del fischio d'inizio (CLV)."""
+        """Aggiorna quote di chiusura su events.closing_odds_json, sulle giocate aperte dei bot (CLV)
+        e, se configurato, invia le closing lines a Supabase per il CLV degli utenti."""
         if self.provider.name != "real":
             return
         from .markets import EST_BOOK
+        all_open = open_evs if open_evs is not None else self.db.open_events()
+        if not all_open:
+            return
         rows = self.db.q(
             """SELECT l.id, l.event_id, l.market, l.selection, l.bookmaker FROM legs l
                JOIN events e ON e.id=l.event_id
                WHERE l.status='pending' AND e.status='open'""")
-        if not rows:
-            return
         wanted = {r["event_id"] for r in rows}
         now = self.provider.now()
         if now.tzinfo is None:
             now = now.replace(tzinfo=timezone.utc)
         events = []
-        for ev in (open_evs if open_evs is not None else self.db.open_events()):
-            if ev["id"] not in wanted:
+        closing_evs = []
+        for ev in all_open:
+            try:
+                k = datetime.strptime(ev["kickoff"][:16], "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
+            except Exception:
                 continue
-            k = datetime.strptime(ev["kickoff"][:16], "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
-            if k >= now - timedelta(minutes=10):
+            mins = (k - now).total_seconds() / 60.0
+            if ev["id"] in wanted and mins >= -10.0:
                 events.append(ev)
-        if not events:
+            if -10.0 <= mins <= 90.0:
+                closing_evs.append(ev)
+        # Unione degli eventi su cui calcolare i candidati
+        calc_map = {ev["id"]: ev for ev in events}
+        for ev in closing_evs:
+            calc_map[ev["id"]] = ev
+        if not calc_map:
             return
-        lookup = {(c.event["id"], c.market, c.sel): c for c in build_candidates(events)}
+        cands = build_candidates(list(calc_map.values()))
+        lookup = {(c.event["id"], c.market, c.sel): c for c in cands}
+
+        # 1. Aggiorna close_odds / close_prob sulle leg aperte dei bot
         updates = []
         for r in rows:
             if r.get("bookmaker") == EST_BOOK:
@@ -196,6 +210,54 @@ class Engine:
             with self.db.lock:
                 self.db.conn.executemany("UPDATE legs SET close_odds=?, close_prob=? WHERE id=?", updates)
                 self.db.conn.commit()
+
+        # 2. Salva closing_odds_json sugli eventi entro 90 min (o con leg aperte) con quote reali
+        closing_by_ev = {}
+        sb_rows = []
+        for c in cands:
+            if not (c.real and c.book != EST_BOOK):
+                continue
+            eid = c.event["id"]
+            if eid not in {ev["id"] for ev in closing_evs} and eid not in wanted:
+                continue
+            o_val = round(float(c.odds), 2)
+            p_val = round(float(c.sharp or c.prob), 4)
+            closing_by_ev.setdefault(eid, {}).setdefault(c.market, {})[c.sel] = {"o": o_val, "p": p_val}
+            if eid in {ev["id"] for ev in closing_evs}:
+                sb_rows.append({"event_id": eid, "market": c.market, "selection": c.sel, "close_odds": o_val, "close_prob": p_val})
+        if closing_by_ev:
+            ev_updates = [
+                (json.dumps(val, ensure_ascii=False, separators=(",", ":")), eid)
+                for eid, val in closing_by_ev.items()
+            ]
+            with self.db.lock:
+                self.db.conn.executemany("UPDATE events SET closing_odds_json=? WHERE id=?", ev_updates)
+                self.db.conn.commit()
+
+        # 3. Sync opzionale delle closing lines verso Supabase per il CLV degli utenti
+        secret = (os.environ.get("CLOUD_SECRET") or "").strip()
+        if secret and sb_rows:
+            try:
+                import urllib.request
+                from .supabase_cfg import SB_KEY, SB_URL
+                sb_url = (os.environ.get("SUPABASE_URL") or SB_URL or "").rstrip("/")
+                sb_key = (os.environ.get("SUPABASE_ANON_KEY") or SB_KEY or "").strip()
+                if sb_url and sb_key:
+                    payload = json.dumps({"p_secret": secret, "p_rows": sb_rows[:500]}).encode("utf-8")
+                    req = urllib.request.Request(
+                        f"{sb_url}/rest/v1/rpc/update_user_closing_lines",
+                        data=payload,
+                        method="POST",
+                        headers={
+                            "Content-Type": "application/json",
+                            "apikey": sb_key,
+                            "Authorization": f"Bearer {sb_key}",
+                        },
+                    )
+                    with urllib.request.urlopen(req, timeout=10) as resp:
+                        resp.read(256)
+            except Exception as ex:
+                print(f"[clv] sync Supabase saltato: {type(ex).__name__}: {ex}")
 
     def _shared_context(self, events, cands=None, open_evs=None, deadline=None):
         """Informazioni comuni a tutti i portafogli: modello statistico, dossier completo, notizie, apprendimento."""

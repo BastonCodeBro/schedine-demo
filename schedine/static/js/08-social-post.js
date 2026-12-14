@@ -619,6 +619,63 @@ function copySlip(s) {
   renderEvents(); renderSlipBox();
   goToSlip();
 }
+function _isRiskyLegForSmartCopy(l, ev) {
+  const dos = DOSSIERS[l.event_id] || null;
+  const it = dos?.intel || INTEL.find(r => r.event_id === l.event_id) || null;
+  const dec = dos?.decision || null;
+  const avoid = new Set((it?.sconsigliato_su || []).map(x => String(x).trim().toLowerCase()));
+  const selLow = String(l.selection || "").trim().toLowerCase();
+  const mktSel = `${l.market}:${l.selection}`.toLowerCase();
+  if (avoid.has(selLow) || avoid.has(mktSel)) return "sconsigliata dal dossier notizie";
+  if (Number(dec?.checks?.trap_prob || 0) >= 0.42) return "rischio trappola alto";
+  const pk = ev?.odds?.[l.market]?.[l.selection];
+  const o = Number(pk?.o || l.odds || 0);
+  if (o > 1.05 && typeof _aiModelProb === "function" && typeof _aiMarketProb === "function") {
+    const pMkt = _aiMarketProb(ev, dos, l.market, l.selection, o);
+    const pMod = _aiModelProb(dos, l.market, l.selection);
+    const pDav = typeof _aiDavideProb === "function" ? _aiDavideProb(dec, l.market, l.selection) : null;
+    let w = 0.45, sum = 0.45 * pMkt;
+    if (pMod != null && Number.isFinite(pMod)) { w += 0.30; sum += 0.30 * pMod; }
+    if (pDav != null && Number.isFinite(pDav)) { w += 0.25; sum += 0.25 * pDav; }
+    const pReal = sum / w;
+    if ((pReal * o - 1) < -0.14) return "quota molto sfavorevole rispetto ai modelli";
+  }
+  return "";
+}
+function copySlipSmart(s) {
+  const evMap = playableEvents();
+  const legs = copyableLegs(s, evMap);
+  if (!legs.length) return;
+  const kept = [], dropped = [];
+  for (const l of legs) {
+    const ev = evMap.get(l.event_id);
+    const why = _isRiskyLegForSmartCopy(l, ev);
+    if (why) dropped.push(`${l.home}–${l.away} (${why})`);
+    else kept.push(l);
+  }
+  const useLegs = kept.length ? kept : legs;
+  let added = 0;
+  for (const l of useLegs) {
+    const ev = evMap.get(l.event_id), pk = ev.odds[l.market][l.selection];
+    const item = {
+      event_id: ev.id, home: ev.home, away: ev.away, league: ev.league, country: ev.country, kickoff: ev.kickoff,
+      market: l.market, market_label: (CATALOG.labels || {})[l.market] || l.market_label || l.market, selection: l.selection,
+      odds: pk.o, bookmaker: pk.b, estimated: !!pk.e,
+    };
+    const idx = CART.findIndex(x => x.event_id === ev.id);
+    if (idx >= 0) CART[idx] = item;
+    else if (CART.length < 12) CART.push(item);
+    else continue;
+    added += 1;
+  }
+  saveCart();
+  const dropTxt = kept.length && dropped.length
+    ? ` Scartate ${dropped.length} selezioni a rischio: ${dropped.slice(0, 3).join("; ")}.`
+    : (!kept.length ? " Tutte le selezioni avevano segnali di rischio: caricate tutte per tua verifica nel Check IA." : " Nessun rischio critico rilevato: tenute tutte le selezioni.");
+  slipMsg = { err: false, text: `✨ Copia smart da ${s.bot_name}: caricate ${added} selezioni.${dropTxt}` };
+  renderEvents(); renderSlipBox();
+  goToSlip();
+}
 function _rrect(g, x, y, w, h, r) {
   if (typeof g.roundRect === "function") { g.beginPath(); g.roundRect(x, y, w, h, r); return; }
   const rr = Math.min(r, w / 2, h / 2);
@@ -790,6 +847,19 @@ function wireDossierButtons(root) {
     e.stopPropagation();
     const s = SLIP_SHARE_MAP.get(btn.dataset.copySlip);
     if (s) { if (drawerBot) closeDrawer(); if ($("postModal") && !$("postModal").hidden) closePostModal(); copySlip(s); }
+  });
+  root.querySelectorAll("[data-copy-smart]").forEach(btn => btn.onclick = e => {
+    e.stopPropagation();
+    const s = SLIP_SHARE_MAP.get(btn.dataset.copySmart);
+    if (s) { if (drawerBot) closeDrawer(); if ($("postModal") && !$("postModal").hidden) closePostModal(); copySlipSmart(s); }
+  });
+  root.querySelectorAll("[data-bmk]").forEach(btn => btn.onclick = e => {
+    e.stopPropagation();
+    toggleBookmark(btn.dataset.bmk);
+  });
+  root.querySelectorAll("[data-copy-link]").forEach(btn => btn.onclick = e => {
+    e.stopPropagation();
+    copyDeepLink(`${PUBLIC_URL}?slip=${encodeURIComponent(btn.dataset.copyLink)}`, btn);
   });
   root.querySelectorAll("[data-open-bot]").forEach(btn => btn.onclick = e => {
     e.stopPropagation();
@@ -1101,6 +1171,11 @@ function renderFeedList({ auto = false } = {}) {
   if (feedTab === "follow" && !FOLLOW.size) empty = "Non segui ancora nessuno. Apri il profilo di un agente o di una persona e premi <b>Segui</b>: qui vedrai solo i loro post.";
   else if (feedTab === "follow") empty = "Chi segui non ha ancora pubblicato niente.";
   else if (feedTab === "pending") empty = "Nessuna schedina in corso in questo momento.";
+  else if (feedTab === "open") empty = "Nessuna schedina con partite ancora copiabili in questo momento.";
+  else if (feedTab === "favteams") empty = (Object.keys(FAV_TEAMS || {}).length || Object.keys(FAV_LEAGUES || {}).length)
+    ? "Nessuna schedina sulle tue squadre o campionati preferiti al momento."
+    : "Non hai ancora squadre preferite: apri una partita (o vai in <b>Diretta</b>) e tocca <b>☆ Segui squadra</b> per filtrare il feed!";
+  else if (feedTab === "saved") empty = "Non hai ancora salvato nessun post. Tocca <b>🔖</b> su una schedina per ritrovarla subito qui.";
 
   const items = [];
   list.forEach((x, i) => {
@@ -1179,7 +1254,10 @@ async function loadFeed({ auto = false } = {}) {
   const entries = feedEntries(rows, daily, evMap);
   const filtered = entries.filter(x => {
     if (feedTab === "slips") return x.kind === "slip";
+    if (feedTab === "open") return x.slip && x.slip.status === "pending" && copyableLegs(x.slip, evMap).length > 0;
     if (feedTab === "follow") return FOLLOW.has(x.author);
+    if (feedTab === "favteams") return x.slip && hasFavTeamOrLeague(x.slip.legs);
+    if (feedTab === "saved") return BOOKMARKS.has(x.key);
     if (feedTab === "pending") return x.slip && x.slip.status === "pending";
     if (feedTab === "done") return x.slip && x.slip.status !== "pending";
     return true;
