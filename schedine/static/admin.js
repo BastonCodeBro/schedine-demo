@@ -81,8 +81,22 @@ function saveAuth(a) {
   try {
     sessionStorage.removeItem(ADMIN_LOGOUT_KEY);
     sessionStorage.setItem(ADMIN_AUTH_KEY, JSON.stringify(a));
+    const cur = JSON.parse(localStorage.getItem("schedine_auth") || "null");
+    if (cur && cur.user?.id && cur.user.id === a?.user?.id) {
+      localStorage.setItem("schedine_auth", JSON.stringify(a));
+    }
   } catch (e) {}
 }
+window.addEventListener("storage", e => {
+  if (e.key !== "schedine_auth" || !e.newValue || !AUTH?.user?.id) return;
+  try {
+    const next = JSON.parse(e.newValue);
+    if (next && next.refresh_token && next.user?.id === AUTH.user.id) {
+      AUTH = next;
+      sessionStorage.setItem(ADMIN_AUTH_KEY, JSON.stringify(next));
+    }
+  } catch (err) {}
+});
 function clearAdminSession(msg) {
   AUTH = null;
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
@@ -106,7 +120,10 @@ async function token() {
             method: "POST", headers: { ...sbHeaders(), "Content-Type": "application/json" },
             body: JSON.stringify({ refresh_token: AUTH.refresh_token }),
           });
-          if (!r.ok) { clearAdminSession(); return null; }
+          if (!r.ok) {
+            if (r.status === 400 || r.status === 401) clearAdminSession();
+            return null;
+          }
           const d = await r.json();
           saveAuth({ access_token: d.access_token, refresh_token: d.refresh_token, expires_at: Math.floor(Date.now() / 1000) + (d.expires_in || 3600), user: d.user });
           return AUTH.access_token;
@@ -430,7 +447,7 @@ async function loadAll() {
     rpc("admin_sessions", { p_limit: 600 }),
     rpc("admin_api", { p_days: Math.min(90, Math.max(14, D.days)) }),
     rpc("admin_content", { p_limit: 300 }),
-    fetch(`${SB_URL}/rest/v1/app_settings?select=*`, { headers: sbHeaders(), cache: "no-store" }).then(r => r.json()),
+    fetch(`${SB_URL}/rest/v1/app_settings?select=*`, { headers: sbHeaders(), cache: "no-store" }).then(r => r.ok ? r.json() : []),
     worker("/admin/runs"),
     pub("state.json"),
     rpc("admin_extra", { p_days: D.days }),
@@ -442,7 +459,8 @@ async function loadAll() {
   const val = (i, d) => res[i].status === "fulfilled" ? res[i].value : (console.warn(res[i].reason), d);
   D.ov = val(0, null); D.users = val(1, []) || []; D.sessions = val(2, []) || []; D.api = val(3, null);
   D.content = val(4, null); D.runs = val(6, null);
-  D.settings = Object.fromEntries((val(5, []) || []).map(r => [r.key, r.value]));
+  const rawSettings = val(5, []);
+  D.settings = Object.fromEntries((Array.isArray(rawSettings) ? rawSettings : []).map(r => [r.key, r.value]));
   const st = val(7, null); D.state = st; D.bots = st?.bots || [];
   D.extra = val(8, null);
   const sl = val(9, []); D.botSlips = Array.isArray(sl) ? sl : [];
@@ -1526,8 +1544,8 @@ function renderGame() {
 // ------------------------------------------------------------------ Impostazioni
 function renderSettings() {
   const s = D.settings;
-  const sw = (key, title, desc, inverted = false) => {
-    const on = inverted ? s[key] !== true : s[key] === true || (s[key] === undefined && !inverted);
+  const sw = (key, title, desc, inverted = false, defaultOn = true) => {
+    const on = inverted ? s[key] !== true : (s[key] === undefined ? defaultOn : s[key] === true);
     return `<div class="sw"><div class="t"><b>${esc(title)}</b><span>${esc(desc)}</span></div>
       <label class="tg"><input type="checkbox" data-set="${key}" data-inv="${inverted ? 1 : 0}" ${on ? "checked" : ""} aria-label="${esc(title)}"><span></span></label></div>`;
   };
@@ -1537,10 +1555,10 @@ function renderSettings() {
     <div class="grid g2">
       <div class="card"><h3>Interruttori</h3>
         ${sw("signups_enabled", "Nuove iscrizioni", "Se spento, nessuno può creare un account (email o Google).")}
-        ${sw("facebook_login", "Accesso con Facebook", "Mostra il pulsante \"Continua con Facebook\". Accendilo solo quando l'app Meta è pubblicata: prima funziona solo per chi la gestisce.", false)}
+        ${sw("facebook_login", "Accesso con Facebook", "Mostra il pulsante \"Continua con Facebook\". Accendilo solo quando l'app Meta è pubblicata: prima funziona solo per chi la gestisce.", false, false)}
         ${sw("slips_enabled", "Giocate delle persone", "Se spento, nessuno può giocare nuove schedine.")}
         ${sw("comments_enabled", "Commenti e condivisioni", "Se spento, le persone non possono commentare né condividere.")}
-        ${sw("maintenance", "Manutenzione", "Blocca giocate, commenti, follow e iscrizioni e mostra un avviso in cima all'app.", false)}
+        ${sw("maintenance", "Manutenzione", "Blocca giocate, commenti, follow e iscrizioni e mostra un avviso in cima all'app.", false, false)}
         ${sw("ai_paused", "IA attiva (Gemini)", "Se spento, il giro nel cloud non chiama Gemini (Sofia, notizie, post, podcast).", true)}
         ${sw("social_paused", "Post, commenti e podcast degli agenti", "Se spento, gli agenti giocano ma non scrivono sui social.", true)}
       </div>

@@ -1,8 +1,9 @@
 // Manda una notifica push (Web Push, gratis) a tutti i dispositivi di chi riceve la notifica.
 // La chiama il database appena nasce una riga in user_notifications (trigger push_on_notification).
-import { createClient } from "npm:@supabase/supabase-js@2";
-import { sha256Hex } from "../_shared/http.ts";
+import { getAdminClient, installApiLog, verifyCronSecret } from "../_shared/http.ts";
 import webpush from "npm:web-push@3.6.7";
+
+installApiLog("send-push");
 
 const SITE = "https://bastoncodebro.github.io/schedine-demo/";
 
@@ -24,6 +25,7 @@ const FCM_SA: any = (() => {
 })();
 
 let fcmCache: { token: string; exp: number } | null = null;
+let fcmInFlight: Promise<string> | null = null;
 const b64url = (b: Uint8Array | string) => {
   const bytes = typeof b === "string" ? new TextEncoder().encode(b) : b;
   let s = "";
@@ -33,39 +35,57 @@ const b64url = (b: Uint8Array | string) => {
 async function fcmAccess(sa: any): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   if (fcmCache && fcmCache.exp - 120 > now) return fcmCache.token;
-  const pem = String(sa.private_key || "").replace(/-----[^-]+-----/g, "").replace(/\s+/g, "");
-  const der = Uint8Array.from(atob(pem), (c) => c.charCodeAt(0));
-  const key = await crypto.subtle.importKey("pkcs8", der, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
-  const head = b64url(JSON.stringify({ alg: "RS256", typ: "JWT", kid: sa.private_key_id }));
-  const claim = b64url(JSON.stringify({
-    iss: sa.client_email, scope: "https://www.googleapis.com/auth/firebase.messaging",
-    aud: "https://oauth2.googleapis.com/token", iat: now, exp: now + 3600,
-  }));
-  const sig = new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(`${head}.${claim}`)));
-  const r = await fetch("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    signal: AbortSignal.timeout(10_000),
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: `${head}.${claim}.${b64url(sig)}` }),
-  });
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok || !d.access_token) throw new Error(`token FCM non ottenuto: ${r.status}`);
-  fcmCache = { token: d.access_token, exp: now + Number(d.expires_in || 3600) };
-  return fcmCache.token;
+  if (fcmInFlight) return await fcmInFlight;
+  fcmInFlight = (async () => {
+    const pem = String(sa.private_key || "").replace(/-----[^-]+-----/g, "").replace(/\s+/g, "");
+    const der = Uint8Array.from(atob(pem), (c) => c.charCodeAt(0));
+    const key = await crypto.subtle.importKey("pkcs8", der, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
+    const head = b64url(JSON.stringify({ alg: "RS256", typ: "JWT", kid: sa.private_key_id }));
+    const claim = b64url(JSON.stringify({
+      iss: sa.client_email, scope: "https://www.googleapis.com/auth/firebase.messaging",
+      aud: "https://oauth2.googleapis.com/token", iat: now, exp: now + 3600,
+    }));
+    const sig = new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(`${head}.${claim}`)));
+    const r = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      signal: AbortSignal.timeout(10_000),
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: `${head}.${claim}.${b64url(sig)}` }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.access_token) throw new Error(`token FCM non ottenuto: ${r.status}`);
+    fcmCache = { token: d.access_token, exp: now + Number(d.expires_in || 3600) };
+    return fcmCache.token;
+  })();
+  try {
+    return await fcmInFlight;
+  } finally {
+    fcmInFlight = null;
+  }
 }
 // 200 = inviata, "gone" = token non piu' valido (app disinstallata), altrimenti errore
 async function sendFcm(sa: any, token: string, data: Record<string, string>, ttlSec: number): Promise<"ok" | "gone"> {
-  const access = await fcmAccess(sa);
-  const r = await fetch(`https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`, {
-    method: "POST",
-    signal: AbortSignal.timeout(10_000),
-    headers: { Authorization: `Bearer ${access}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ message: { token, data, android: { priority: "HIGH", ttl: `${ttlSec}s` } } }),
-  });
-  if (r.ok) return "ok";
-  const t = await r.text();
-  if (r.status === 404 || /UNREGISTERED|registration token is not a valid/i.test(t)) return "gone";
-  throw new Error(`FCM ${r.status}: ${t.slice(0, 200)}`);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const access = await fcmAccess(sa);
+    const r = await fetch(`https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`, {
+      method: "POST",
+      signal: AbortSignal.timeout(10_000),
+      headers: { Authorization: `Bearer ${access}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ message: { token, data, android: { priority: "HIGH", ttl: `${ttlSec}s` } } }),
+    });
+    if (r.ok) {
+      await r.body?.cancel();
+      return "ok";
+    }
+    const t = await r.text();
+    if (r.status === 401 && attempt === 0) {
+      fcmCache = null;
+      continue;
+    }
+    if (r.status === 404 || /UNREGISTERED|registration token is not a valid/i.test(t)) return "gone";
+    throw new Error(`FCM ${r.status}: ${t.slice(0, 200)}`);
+  }
+  throw new Error("FCM 401 persistente");
 }
 
 const EMOJI: Record<string, string> = { like: "👍", love: "❤️", haha: "😂", wow: "😮", sad: "😢", angry: "😡",
@@ -96,25 +116,31 @@ function message(n: any): { title: string; body: string } {
 Deno.serve(async (req: Request) => {
   if (req.method !== "POST") return new Response("Metodo non consentito", { status: 405 });
   try {
-    const admin = createClient(Deno.env.get("SUPABASE_URL") ?? "", Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "");
+    const admin = getAdminClient();
 
-    const raw = (req.headers.get("x-cron-secret") || "").trim();
-    if (!raw || raw.length > 256) return new Response("Non autorizzato", { status: 401 });
-    const { data: okSecret } = await admin.rpc("verify_cron_secret", { p_key: "internal", p_sha256_hex: await sha256Hex(raw) });
-    if (okSecret !== true) return new Response("Non autorizzato", { status: 401 });
+    const auth = await verifyCronSecret(req, admin, ["internal"], "send_push");
+    if (!auth.ok) return new Response("Non autorizzato", { status: auth.status });
 
     const body = await req.json().catch(() => ({}));
     const id = Number(body?.id);
     if (!Number.isFinite(id)) return Response.json({ error: "id mancante" }, { status: 400 });
 
-    const { data: n } = await admin.from("user_notifications").select("*").eq("id", id).maybeSingle();
+    const { data: n, error: nErr } = await admin.from("user_notifications").select("*").eq("id", id).maybeSingle();
+    if (nErr) {
+      console.error("send-push notif query error:", nErr.message);
+      return Response.json({ error: "Errore interno" }, { status: 500 });
+    }
     if (!n) return Response.json({ ok: true, sent: 0 });
     // Impostazioni → Avvisi: i tipi spenti restano nell'elenco notifiche ma non suonano sul telefono
     const GROUP: Record<string, string> = { goal: "goal", won: "result", lost: "result", comment: "comment", reply: "comment",
       mention: "comment", reaction: "reaction", share: "reaction", follow: "follow", system: "system" };
     const { data: prof } = await admin.from("profiles").select("notif_prefs").eq("id", n.user_id).maybeSingle();
     if (prof?.notif_prefs?.[GROUP[n.kind] || ""] === false) return Response.json({ ok: true, sent: 0, muted: true });
-    const { data: subs } = await admin.from("push_subscriptions").select("id, endpoint, p256dh, auth").eq("user_id", n.user_id);
+    const { data: subs, error: sErr } = await admin.from("push_subscriptions").select("id, endpoint, p256dh, auth").eq("user_id", n.user_id);
+    if (sErr) {
+      console.error("send-push subs query error:", sErr.message);
+      return Response.json({ error: "Errore interno" }, { status: 500 });
+    }
     if (!subs?.length) return Response.json({ ok: true, sent: 0 });
 
     const { title, body: text } = message(n);
@@ -129,7 +155,11 @@ Deno.serve(async (req: Request) => {
         if (!FCM_SA) return;
         try {
           const res = await sendFcm(FCM_SA, String(s.endpoint).slice(4), { title, body: text, tag, nid: String(n.id), kind: String(n.kind || "") }, ttl);
-          if (res === "gone") { await admin.from("push_subscriptions").delete().eq("id", s.id); gone++; } else sent++;
+          if (res === "gone") {
+            const { error: dErr } = await admin.from("push_subscriptions").delete().eq("id", s.id);
+            if (dErr) console.error("fcm delete sub error:", dErr.message);
+            gone++;
+          } else sent++;
         } catch (e: any) {
           console.error("fcm non riuscita:", String(e?.message || e).slice(0, 200));
         }
@@ -140,13 +170,14 @@ Deno.serve(async (req: Request) => {
         await webpush.sendNotification(
           { endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } },
           payload,
-          { TTL: ttl, urgency: "high" },
+          { TTL: ttl, urgency: "high", timeout: 8000 },
         );
         sent++;
       } catch (e: any) {
         const code = Number(e?.statusCode || 0);
         if (code === 404 || code === 410) {
-          await admin.from("push_subscriptions").delete().eq("id", s.id);
+          const { error: dErr } = await admin.from("push_subscriptions").delete().eq("id", s.id);
+          if (dErr) console.error("push delete sub error:", dErr.message);
           gone++;
         } else {
           console.error("push non riuscita:", code, String(e?.body || e?.message || e).slice(0, 200));

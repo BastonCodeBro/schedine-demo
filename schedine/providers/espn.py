@@ -267,6 +267,8 @@ class EspnProvider:
 
     # --- interfaccia provider ---------------------------------------------------
     def prepare(self):
+        with self._sb_lock:
+            self._sb_cache.clear()
         leagues = self._leagues()
         now = self.now()
         days = [now + timedelta(days=d) for d in range(0, 8)]
@@ -325,12 +327,12 @@ class EspnProvider:
         }
 
     def _fetch_team_scorers(self, slug, tid):
-        """Legge la rosa ESPN e stima la quota gol dei 6 giocatori piu' pericolosi."""
+        """Legge la rosa ESPN e stima la quota gol dei 6 giocatori piu' pericolosi. Ritorna None su errore di rete."""
         if not slug or not tid:
             return []
         data = _fetch(ROSTER_URL.format(slug=slug, tid=tid))
-        if not data:
-            return []
+        if data is None:
+            return None
         athletes = data.get("athletes") or []
         if not athletes:
             return []
@@ -408,19 +410,24 @@ class EspnProvider:
             tid, slug, ev_slug = item
             try:
                 pl = self._fetch_team_scorers(slug, tid)
+                if pl is None:
+                    return tid, None, False
                 if not pl and ev_slug and ev_slug != slug:
-                    pl = self._fetch_team_scorers(ev_slug, tid)
+                    pl2 = self._fetch_team_scorers(ev_slug, tid)
+                    if pl2 is not None:
+                        pl = pl2
                 return tid, pl, True
             except Exception:
-                return tid, [], False
+                return tid, None, False
 
         fetched = 0
         if todo:
             from concurrent.futures import ThreadPoolExecutor
             with ThreadPoolExecutor(max_workers=8) as pool:
                 for tid, pl, ok in pool.map(fetch, todo[:300]):
-                    cache[f"t:{tid}"] = {"t": now_ts, "p": pl}
-                    fetched += ok
+                    if ok and pl is not None:
+                        cache[f"t:{tid}"] = {"t": now_ts, "p": pl}
+                        fetched += 1
         if fetched or len(cache) != len(raw_cache):
             self.db.set_meta("espn_rosters", cache)
         if fetched:
@@ -544,6 +551,11 @@ class EspnProvider:
         if not due:
             return
         ordered_days = sorted(due_days)
+        today_key = f"{now:%Y%m%d}"
+        yest_key = f"{(now - timedelta(days=1)):%Y%m%d}"
+        with self._sb_lock:
+            self._sb_cache.pop(today_key, None)
+            self._sb_cache.pop(yest_key, None)
         with ThreadPoolExecutor(max_workers=4) as pool:
             day_events = list(pool.map(self._scoreboard, ordered_days))
         done = 0

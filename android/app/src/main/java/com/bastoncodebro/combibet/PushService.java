@@ -54,6 +54,9 @@ public class PushService extends FirebaseMessagingService {
 
     @Override
     public void onNewToken(@NonNull String token) {
-        // Alla prossima apertura il sito richiede il token aggiornato tramite refreshPushToken().
+        // Salva il token ruotato così MainActivity lo sincronizza subito al prossimo onResume.
+        if (!token.isEmpty()) {
+            getSharedPreferences("combibet", MODE_PRIVATE).edit().putString("cb_fcm_pending", token).apply();
+        }
     }
 }

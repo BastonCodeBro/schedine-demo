@@ -98,14 +98,14 @@ def _clean_html(s):
 
 def _parse_rss_items(xml, limit=12, with_desc=True):
     out = []
-    for item in re.findall(r"<item>(.*?)</item>", xml, re.S)[:limit]:
-        t_m = re.search(r"<title>(.*?)</title>", item, re.S)
+    for item in re.findall(r"<item\b[^>]*>(.*?)</item>", xml, re.S)[:limit]:
+        t_m = re.search(r"<title\b[^>]*>(.*?)</title>", item, re.S)
         if not t_m:
             continue
         title = _clean_html(t_m.group(1))
         if not title:
             continue
-        d_m = re.search(r"<pubDate>(.*?)</pubDate>", item)
+        d_m = re.search(r"<pubDate\b[^>]*>(.*?)</pubDate>", item)
         when = ""
         if d_m:
             try:
@@ -114,7 +114,7 @@ def _parse_rss_items(xml, limit=12, with_desc=True):
                 pass
         snippet = ""
         if with_desc:
-            desc_m = re.search(r"<description>(.*?)</description>", item, re.S)
+            desc_m = re.search(r"<description\b[^>]*>(.*?)</description>", item, re.S)
             if desc_m:
                 desc = _clean_html(desc_m.group(1))
                 # Evita di ripetere identico titolo + nome testata
@@ -122,7 +122,7 @@ def _parse_rss_items(xml, limit=12, with_desc=True):
                     snippet = desc[:150]
         line = title + (f" — {snippet}" if snippet else "") + (f" ({when})" if when else "")
         link = ""
-        l_m = re.search(r"<link>(.*?)</link>", item, re.S)
+        l_m = re.search(r"<link\b[^>]*>(.*?)</link>", item, re.S)
         if l_m:
             raw_link = html.unescape(re.sub(r"<!\[CDATA\[(.*?)\]\]>", r"\1", l_m.group(1), flags=re.S)).strip()
             if raw_link.startswith("http") and "news.google.com" not in raw_link:
@@ -354,8 +354,11 @@ def gather(event, cache=None):
     rss_hits, rss_urls = sports_rss_news(home, away, limit=4)
     news_list = list(dict.fromkeys(rss_hits + news_list))
 
-    time.sleep(0.25)
-    posts = bluesky(f"{home} {away}") if len(news_list) < 10 else []
+    if len(news_list) < 10:
+        time.sleep(0.25)
+        posts = bluesky(f"{home} {away}")
+    else:
+        posts = []
     summ = espn_summary((event.get("extra") or {}).get("espn_id", ""), home=home, away=away)
     table = summ.get("classifica", [])
     pos = [r for r in table if home.lower() in r.lower() or away.lower() in r.lower()]

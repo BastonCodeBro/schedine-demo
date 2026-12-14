@@ -50,7 +50,7 @@ def pack_vec(vec):
 
 
 def unpack_vec(blob):
-    if not blob:
+    if not blob or len(blob) % 4 != 0:
         return ()
     n = len(blob) // 4
     return struct.unpack(f"<{n}f", blob)
@@ -87,8 +87,10 @@ def build_feature_vec(ev, dos):
     if not (has_stats or has_model or has_rank):
         return None
 
-    ppg_h = float(hs["ppg5"]) if hs.get("n") else (_form_ppg(dos.get("espn_form_home")) or 1.35)
-    ppg_a = float(aws["ppg5"]) if aws.get("n") else (_form_ppg(dos.get("espn_form_away")) or 1.35)
+    fh_ppg = _form_ppg(dos.get("espn_form_home"))
+    fa_ppg = _form_ppg(dos.get("espn_form_away"))
+    ppg_h = float(hs["ppg5"]) if hs.get("n") else (fh_ppg if fh_ppg is not None else 1.35)
+    ppg_a = float(aws["ppg5"]) if aws.get("n") else (fa_ppg if fa_ppg is not None else 1.35)
     gf_h = float(hs.get("gf5", 1.35)) if hs.get("n") else 1.35
     ga_h = float(hs.get("ga5", 1.30)) if hs.get("n") else 1.30
     gf_a = float(aws.get("gf5", 1.30)) if aws.get("n") else 1.30

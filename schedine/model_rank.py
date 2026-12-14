@@ -87,7 +87,8 @@ def _aa_rows(db=None):
     """Righe {name, slug, score, tps} della classifica: API di Artificial Analysis (cache 24 h) oppure STATIC."""
     now = time.time()
     cached = _mem["aa"] or (db.get_meta("aa_rank") if db is not None else None)
-    if cached and now - float(cached.get("t") or 0) < AA_TTL and cached.get("rows"):
+    ttl = AA_TTL if (cached and cached.get("source") == "aa") else 900
+    if cached and now - float(cached.get("t") or 0) < ttl and cached.get("rows"):
         _mem["aa"] = cached
         return cached
     key = (os.environ.get("ARTIFICIAL_ANALYSIS_API_KEY") or "").strip()
@@ -145,7 +146,9 @@ def score(model_id, db=None):
         if core != str(model_id).lower():
             ours = _tokens(core, ours=True)
             for r in data["rows"]:
-                if _matches(ours, _tokens(r["name"])) and (best is None or r["score"] > best["score"]):
+                if (_matches(ours, _tokens(r["name"])) or (r.get("slug") and _matches(ours, _tokens(r["slug"])))) and (
+                    best is None or r["score"] > best["score"]
+                ):
                     best = r
     if best is not None:
         _mem.setdefault("lat", {})[str(model_id)] = best.get("lat")

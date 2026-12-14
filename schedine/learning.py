@@ -24,7 +24,7 @@ def odds_bucket(odds):
 
 
 def _new_stat():
-    return {"n_closed": 0, "won": 0, "flat": 0.0, "clv_n": 0, "clv_sum": 0.0, "last_closed_ts": 0.0}
+    return {"n_closed": 0, "won": 0, "flat": 0.0, "clv_n": 0, "clv_sum": 0.0, "last_closed_ts": 0.0, "recent_profits": []}
 
 
 def _parse_iso_ts(val):
@@ -51,6 +51,7 @@ def _summarize(st):
         "clv_n": cn,
         "avg_clv": (st["clv_sum"] / cn) if cn else 0.0,
         "last_closed_ts": st.get("last_closed_ts", 0.0),
+        "recent_profits": list(st.get("recent_profits") or []),
     }
 
 
@@ -108,10 +109,15 @@ class BotProfile:
                 delta = (odds - 1.0) if won else -1.0
                 ts = _parse_iso_ts(r.get("settled_at") or r.get("created_at"))
                 for t in targets:
+                    prev_ts = t["last_closed_ts"]
                     t["n_closed"] += 1
                     t["won"] += int(won)
                     t["flat"] += delta
-                    if ts > t["last_closed_ts"]:
+                    if ts > prev_ts:
+                        if prev_ts > 0 and (ts - prev_ts) >= (_COOLDOWN_DAYS * 86400):
+                            t["recent_profits"] = [delta]
+                        else:
+                            t["recent_profits"] = (t["recent_profits"] + [delta])[-5:]
                         t["last_closed_ts"] = ts
             cp = r.get("close_prob")
             book = r.get("bookmaker") or ""
@@ -123,11 +129,17 @@ class BotProfile:
                     t["clv_sum"] += clv
 
     def _in_cooldown(self, s):
-        """Sblocco morbido: se un gruppo fermo non gioca da >= 14 giorni, torna esplorabile."""
+        """Sblocco morbido: dopo >= 14gg torna in ri-test; evita re-ban immediato se l'ultima chiusa e' vinta."""
         last_ts = s.get("last_closed_ts") or 0.0
         if last_ts <= 0:
             return True
-        return (self.now_ts - last_ts) < (_COOLDOWN_DAYS * 86400)
+        if (self.now_ts - last_ts) >= (_COOLDOWN_DAYS * 86400):
+            return False
+        # Se durante il ri-test recente le ultime giocate chiuse non sono in perdita netta, consenti prosecuzione ri-test
+        recent = s.get("recent_profits") or []
+        if len(recent) >= 1 and len(recent) < 5 and sum(recent) >= 0:
+            return False
+        return True
 
     def _check_group(self, raw_stat, label):
         s = _summarize(raw_stat)
@@ -246,15 +258,18 @@ def summary_for_ai(db, bot_id="ia"):
     staked = sum(r["stake"] for r in slips)
     ret = sum(r["payout"] for r in slips)
     won = sum(1 for r in slips if r["status"] == "won")
+    roi_all = (100 * (ret - staked) / staked) if staked > 0 else 0.0
     lines = [
-        f"Ultime {len(slips)} schedine refertate: {won} vinte, ROI {100 * (ret - staked) / staked:+.1f}%"
+        f"Ultime {len(slips)} schedine refertate: {won} vinte, ROI {roi_all:+.1f}%"
         + (f", CLV medio {gs['avg_clv']:+.1f}%." if gs["clv_n"] else ".")
     ]
     multis = [r for r in slips if not r.get("system_json") and (r["nlegs"] or 1) > 1]
     syss = [r for r in slips if r.get("system_json")]
     if len(multis) >= 2 and len(syss) >= 2:
-        mr = 100 * (sum(r["payout"] for r in multis) - sum(r["stake"] for r in multis)) / sum(r["stake"] for r in multis)
-        sr = 100 * (sum(r["payout"] for r in syss) - sum(r["stake"] for r in syss)) / sum(r["stake"] for r in syss)
+        ms = sum(r["stake"] for r in multis)
+        ss = sum(r["stake"] for r in syss)
+        mr = (100 * (sum(r["payout"] for r in multis) - ms) / ms) if ms > 0 else 0.0
+        sr = (100 * (sum(r["payout"] for r in syss) - ss) / ss) if ss > 0 else 0.0
         lines.append(f"Tipo: Multiple ({len(multis)}, ROI {mr:+.1f}%) vs Sistemi ({len(syss)}, ROI {sr:+.1f}%).")
     # Ordina i mercati per rilevanza (peggiori e migliori per impatto ROI/campione)
     mkt_rows = []
@@ -331,11 +346,9 @@ def intel_calibration(db):
         h, a = sc.get("h"), sc.get("a")
         if h is None or a is None:
             continue
+        from .intel import apply_news_lambdas
         base = market_probabilities(lh, la)["1X2"]
-        # Formula allineata esattamente a intel.news_delta (esponenziale 2.2 + impatto_gol)
-        s = (ic / 100.0) * f * 2.2
-        lh2 = max(0.08, lh * math.exp(s) + ig * f * 0.5)
-        la2 = max(0.08, la * math.exp(-s) + ig * f * 0.5)
+        lh2, la2 = apply_news_lambdas(lh, la, ic, ig, f, scale=1.0)
         adj = market_probabilities(lh2, la2)["1X2"]
         res = "1" if h > a else ("X" if h == a else "2")
         brier_base = sum((base[k] - (1.0 if k == res else 0.0)) ** 2 for k in ("1", "X", "2"))
@@ -501,7 +514,7 @@ def decision_calibration(db):
                   MAX(CASE WHEN score_json IS NOT NULL THEN at END) AS ms
            FROM decisions"""
     )
-    ck = (id(db), sig["s"], sig["ms"])
+    ck = (id(db), getattr(db, "path", ""), sig["s"], sig["ms"])
     with _cache_lock:
         if ck in _dec_cache:
             cached = _dec_cache[ck]
@@ -585,7 +598,7 @@ def decision_calibration(db):
             b_dix += _brier_1x2(p_dix, res)
 
         for k in ("1", "X", "2"):
-            pk = float(p_dec[k])
+            pk = float(p_c[k])
             hit = 1 if k == res else 0
             for idx, (_, lo, hi) in enumerate(bin_specs):
                 if lo <= pk < hi:
@@ -594,7 +607,7 @@ def decision_calibration(db):
                     bins_acc[idx]["hit_sum"] += hit
                     break
 
-        ou_d = (d.get("probs") or {}).get("OU2.5")
+        ou_d = (oos_ens[i] or {}).get("OU2.5") or (d.get("probs") or {}).get("OU2.5")
         ou_m = (d.get("market_snap") or {}).get("OU2.5")
         if ou_d and ou_m and "Over" in ou_d and "Over" in ou_m:
             y_ov = 1.0 if o["OU2.5"] else 0.0
@@ -602,7 +615,7 @@ def decision_calibration(db):
             ou_dec += (float(ou_d["Over"]) - y_ov) ** 2
             ou_mkt += (float(ou_m["Over"]) - y_ov) ** 2
 
-        gg_d = (d.get("probs") or {}).get("GGNG")
+        gg_d = (oos_ens[i] or {}).get("GGNG") or (d.get("probs") or {}).get("GGNG")
         gg_m = (d.get("market_snap") or {}).get("GGNG")
         if gg_d and gg_m and "GG" in gg_d and "GG" in gg_m:
             y_gg = 1.0 if o["GGNG"] else 0.0
@@ -719,7 +732,7 @@ def model_tournament(db):
     if not has:
         return empty
     sig = db.one("SELECT COUNT(score_json) AS s, MAX(CASE WHEN score_json IS NOT NULL THEN at END) AS ms FROM decisions")
-    ck = (id(db), sig["s"], sig["ms"])
+    ck = (id(db), getattr(db, "path", ""), sig["s"], sig["ms"])
     with _cache_lock:
         if ck in _tourney_cache:
             return _tourney_cache[ck]

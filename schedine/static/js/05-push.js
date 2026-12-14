@@ -49,23 +49,49 @@ function nativePushCall(fn) {
 function nativePushPerm() {
   try { return window.CombiBetNative.pushStatus() || "default"; } catch (e) { return "default"; }
 }
+function readNativePushStore() {
+  try {
+    const raw = localStorage.getItem(NATIVE_PUSH_KEY) || "";
+    if (!raw) return { token: "", uid: "" };
+    if (raw.startsWith("{")) {
+      const o = JSON.parse(raw);
+      return { token: String(o?.token || ""), uid: String(o?.uid || "") };
+    }
+    return { token: raw, uid: "" };
+  } catch (e) { return { token: "", uid: "" }; }
+}
 async function saveNativeToken(token) {
   const tok = await ensureSession();
   if (!tok) throw new Error("Accedi per attivare gli avvisi");
   await sbRpc("save_app_push_token", { p_token: token }, tok);
-  try { localStorage.setItem(NATIVE_PUSH_KEY, token); localStorage.removeItem("combibet_app_push"); } catch (e) {}
+  try {
+    localStorage.setItem(NATIVE_PUSH_KEY, JSON.stringify({ token, uid: ME?.id || "" }));
+    localStorage.removeItem("combibet_app_push");
+  } catch (e) {}
 }
 async function syncNativePush() {
-  let want = "";
-  try { want = localStorage.getItem(NATIVE_PUSH_KEY) || ""; } catch (e) {}
+  const stored = readNativePushStore();
   // chi aveva gia' attivato gli avvisi tramite Chrome passa da solo a quelli dell'app
   let legacy = false;
   try { legacy = localStorage.getItem("combibet_app_push") === "1"; } catch (e) {}
-  if ((!want && !legacy) || nativePushPerm() !== "granted") return false;
+  if ((!stored.token && !legacy) || nativePushPerm() !== "granted") return false;
   const r = await nativePushCall("refreshPushToken");
   if (!r.ok || !r.token) return false;
-  if (r.token !== want || legacy) await saveNativeToken(r.token);
+  if (r.token !== stored.token || stored.uid !== (ME?.id || "") || legacy) await saveNativeToken(r.token);
   return true;
+}
+async function unlinkPushOnLogout(tok) {
+  if (!tok) return;
+  try {
+    if (NATIVE_PUSH) {
+      const stored = readNativePushStore();
+      if (stored.token) await sbRpc("delete_app_push_token", { p_token: stored.token }, tok).catch(() => {});
+      try { localStorage.removeItem(NATIVE_PUSH_KEY); } catch (e) {}
+    } else if (pushSupported()) {
+      const sub = await pushSubscription(false).catch(() => null);
+      if (sub?.endpoint) await sbRpc("delete_push_subscription", { p_endpoint: sub.endpoint }, tok).catch(() => {});
+    }
+  } catch (e) {}
 }
 /* Questo dispositivo riceve gia' gli avvisi? (e li ricollega all'account con cui sei entrato) */
 async function syncPushState() {
@@ -90,8 +116,8 @@ async function toggleDeviceNotify() {
   if (NATIVE_PUSH) {
     try {
       if (PUSH_ON) {
-        let t = "";
-        try { t = localStorage.getItem(NATIVE_PUSH_KEY) || ""; localStorage.removeItem(NATIVE_PUSH_KEY); } catch (e) {}
+        const t = readNativePushStore().token;
+        try { localStorage.removeItem(NATIVE_PUSH_KEY); } catch (e) {}
         const tok = await ensureSession();
         if (t && tok) await sbRpc("delete_app_push_token", { p_token: t }, tok).catch(() => {});
         PUSH_ON = false;

@@ -10,6 +10,11 @@
 
 let aiCheckExpanded = false;
 let aiCheckFocusEid = "";
+let _aiLastSig = "";
+let _aiLastCheck = null;
+function _aiCartSignature() {
+  return `${sysCode || ""}|${CART.map(x => `${x.event_id}:${x.market}:${x.selection}:${x.odds}`).join(",")}`;
+}
 
 function _aiClamp(v, lo = 0.01, hi = 0.99) {
   return Math.max(lo, Math.min(hi, v));
@@ -684,7 +689,7 @@ function analyzeCartAI() {
   // Retrocompatibilita' con `warns` (usato anche altrove)
   const warns = legs.flatMap(l => l.cons.slice(0, 2).map(c => `${l.home}–${l.away}: ${c.text}`)).slice(0, 5);
 
-  return {
+  const res = {
     badge,
     cls,
     probPct: Math.max(1, Math.round(pFull * 100)),
@@ -702,6 +707,9 @@ function analyzeCartAI() {
     warnCount,
     warns,
   };
+  _aiLastSig = _aiCartSignature();
+  _aiLastCheck = res;
+  return res;
 }
 
 /* Applica un suggerimento 1-click dal Check IA */
@@ -760,7 +768,8 @@ function updateAiStakeHint(stakeNum) {
   const box = $("aiStakeHint");
   if (!box || !CART.length || !ME) return;
   const totOdds = CART.reduce((a, x) => a * x.odds, 1);
-  const chk = analyzeCartAI();
+  const sig = _aiCartSignature();
+  const chk = (_aiLastCheck && _aiLastSig === sig) ? _aiLastCheck : analyzeCartAI();
   if (!chk) return;
   const adv = _aiStakeAdvice(stakeNum, Number(ME.bankroll), chk.pEff, totOdds);
   if (!adv || !adv.text || (!aiCheckExpanded && !adv.tooHigh)) { box.hidden = true; return; }

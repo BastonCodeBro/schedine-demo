@@ -145,19 +145,20 @@ internal static class Program
     {
         try
         {
+            string exe = Application.ExecutablePath;
             using (var existingCmd = Registry.CurrentUser.OpenSubKey(@"Software\Classes\" + AuthScheme + @"\shell\open\command"))
             {
                 if (existingCmd?.GetValue("") is string current && !string.IsNullOrWhiteSpace(current))
                 {
                     string registeredExe = ExtractRegisteredExePath(current);
-                    if (!string.IsNullOrEmpty(registeredExe) && File.Exists(registeredExe))
+                    if (!string.IsNullOrEmpty(registeredExe) && File.Exists(registeredExe)
+                        && string.Equals(Path.GetFullPath(registeredExe), Path.GetFullPath(exe), StringComparison.OrdinalIgnoreCase))
                     {
                         return;
                     }
                 }
             }
 
-            string exe = Application.ExecutablePath;
             using var key = Registry.CurrentUser.CreateSubKey(@"Software\Classes\" + AuthScheme);
             if (key == null) return;
             key.SetValue("", "URL:CombiBet");
@@ -372,11 +373,13 @@ internal static class Program
                 core.Settings.IsWebMessageEnabled = false;
                 core.Settings.AreHostObjectsAllowed = false;
                 core.Settings.AreBrowserAcceleratorKeysEnabled = false;
-                core.Settings.UserAgent = core.Settings.UserAgent + " CombiBetApp/" + GetAppVersion();
+                core.Settings.UserAgent = core.Settings.UserAgent + " CombiBetDesktop/" + GetAppVersion();
 
                 core.NavigationStarting += (_, args) =>
                 {
-                    if (_showingOffline && args.Uri.Equals("about:blank", StringComparison.OrdinalIgnoreCase))
+                    if (_showingOffline
+                        && (args.Uri.Equals("about:blank", StringComparison.OrdinalIgnoreCase)
+                            || args.Uri.StartsWith("data:text/html", StringComparison.OrdinalIgnoreCase)))
                     {
                         return;
                     }
@@ -407,7 +410,16 @@ internal static class Program
 
                 core.PermissionRequested += (_, args) =>
                 {
-                    args.State = CoreWebView2PermissionState.Deny;
+                    if (args.PermissionKind == CoreWebView2PermissionKind.Microphone
+                        && Uri.TryCreate(args.Uri, UriKind.Absolute, out var pu)
+                        && IsAllowedInApp(pu))
+                    {
+                        args.State = CoreWebView2PermissionState.Default;
+                    }
+                    else
+                    {
+                        args.State = CoreWebView2PermissionState.Deny;
+                    }
                 };
 
                 core.NewWindowRequested += (_, args) =>

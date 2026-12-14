@@ -16,7 +16,10 @@ async function ensureSession() {
             method: "POST", headers: { ...sbHeaders(), "Content-Type": "application/json" },
             body: JSON.stringify({ refresh_token: AUTH.refresh_token }),
           });
-          if (!r.ok) { clearAuth(); return null; }
+          if (!r.ok) {
+            if (r.status === 400 || r.status === 401) clearAuth();
+            return null;
+          }
           const d = await r.json();
           saveAuth({ access_token: d.access_token, refresh_token: d.refresh_token,
                      expires_at: Math.floor(Date.now() / 1000) + (d.expires_in || 3600), user: d.user });
@@ -267,18 +270,23 @@ async function claimReload(btn) {
     if (drawerBot === ME.id) openUserDrawer(ME.id);
   } catch (e) {
     alert(e.message || "Impossibile accreditare la ricarica");
-    if (btn) { btn.disabled = false; btn.textContent = "♻️ Ricarica +250 € gratis"; }
+    const amt = Number(RELOAD_CFG?.amount || 250);
+    if (btn) { btn.disabled = false; btn.textContent = `♻️ Ricarica +${amt} € gratis`; }
   }
 }
 function renderReloadNotice() {
   const el = $("reloadNotice");
   if (!el) return;
+  const thr = Number(RELOAD_CFG?.threshold ?? 50);
+  const amt = Number(RELOAD_CFG?.amount ?? 250);
+  const cdDays = Number(RELOAD_CFG?.cooldown_days ?? 7);
   const totalEq = ME ? (Number(ME.bankroll || 0) + Number(ME.at_risk || 0)) : 9999;
-  const canReload = ME && totalEq < 50 && (!ME.last_reload_at || (Date.now() - Date.parse(ME.last_reload_at)) > 7 * 86400_000);
+  const lastTs = ME?.last_reload_at ? parseTS(ME.last_reload_at) : NaN;
+  const canReload = ME && totalEq < thr && (!Number.isFinite(lastTs) || (Date.now() - lastTs) > cdDays * 86400_000);
   el.hidden = !canReload;
   if (!canReload) return;
-  el.innerHTML = `<span><b>Saldo quasi esaurito (${eur(totalEq)})</b>: puoi richiedere una ricarica gratuita salva-bancarotta una volta a settimana.</span>
-    <button type="button" class="btn primary sm" id="claimReloadBtn">♻️ Ricarica +250 € gratis</button>`;
+  el.innerHTML = `<span><b>Saldo quasi esaurito (${eur(totalEq)})</b>: puoi richiedere una ricarica gratuita salva-bancarotta ogni ${cdDays} giorni.</span>
+    <button type="button" class="btn primary sm" id="claimReloadBtn">♻️ Ricarica +${amt} € gratis</button>`;
   $("claimReloadBtn").onclick = () => claimReload($("claimReloadBtn"));
 }
 
@@ -385,9 +393,12 @@ function renderAuthBar() {
   if ($("miniLb") && S) renderMiniLb();
 }
 function doLogout() {
-  if (AUTH?.access_token) {
-    fetch(`${SB_URL}/auth/v1/logout`, { method: "POST", headers: sbHeaders(AUTH.access_token) }).catch(() => {});
+  const tok = AUTH?.access_token || "";
+  if (tok) {
+    if (typeof unlinkPushOnLogout === "function") unlinkPushOnLogout(tok).catch(() => {});
+    fetch(`${SB_URL}/auth/v1/logout?scope=local`, { method: "POST", headers: sbHeaders(tok) }).catch(() => {});
   }
+  try { localStorage.removeItem("combibet_native_push"); } catch (e) {}
   if (drawerBot) closeDrawer();
   clearAuth(); renderLeaderboard(); renderSlipBox();
 }

@@ -52,6 +52,7 @@ def notify(db):
         (last_slip,),
     )
     max_sent = last_slip
+    had_fail = False
     for s in new_slips:
         legs = db.q(
             """SELECT e.home, e.away, l.market, l.selection, l.odds
@@ -69,9 +70,14 @@ def notify(db):
             f"🔗 <a href=\"{PUBLIC_URL}?bot={html.escape(s['bot_id'])}\">Vedi su CombiBet</a>"
         )
         try:
-            if _tg_post_json(token, "sendMessage", {"chat_id": chat_id, "text": msg, "parse_mode": "HTML", "disable_web_page_preview": True}):
-                max_sent = max(max_sent, s["id"])
+            res = _tg_post_json(token, "sendMessage", {"chat_id": chat_id, "text": msg, "parse_mode": "HTML", "disable_web_page_preview": True})
+            if isinstance(res, dict) and res.get("ok"):
+                if not had_fail:
+                    max_sent = max(max_sent, s["id"])
+            else:
+                had_fail = True
         except Exception as e:
+            had_fail = True
             print(f"[telegram] sendMessage errore: {_mask(e)}")
     if max_sent > last_slip:
         db.set_meta("tg_last_slip_id", max_sent)
@@ -107,7 +113,8 @@ def notify(db):
             f"🔗 <a href=\"{PUBLIC_URL}?bot={html.escape(s['bot_id'])}\">Apri profilo</a>"
         )
         try:
-            if _tg_post_json(token, "sendMessage", {"chat_id": chat_id, "text": msg, "parse_mode": "HTML", "disable_web_page_preview": True}):
+            res = _tg_post_json(token, "sendMessage", {"chat_id": chat_id, "text": msg, "parse_mode": "HTML", "disable_web_page_preview": True})
+            if isinstance(res, dict) and res.get("ok"):
                 notified_won.append(int(s["id"]))
                 notified_set.add(int(s["id"]))
                 sent_won = True
@@ -138,7 +145,8 @@ def notify_health(db, health_data):
     )
     msg = f"🚨 <b>CombiBet Health Check ({html.escape(str(health_data.get('status') or 'crit'))})</b>\n{lines}"
     try:
-        if _tg_post_json(token, "sendMessage", {"chat_id": chat_id, "text": msg, "parse_mode": "HTML", "disable_web_page_preview": True}):
+        res = _tg_post_json(token, "sendMessage", {"chat_id": chat_id, "text": msg, "parse_mode": "HTML", "disable_web_page_preview": True})
+        if isinstance(res, dict) and res.get("ok"):
             for a in due:
                 sent_map[str(a.get("code") or "")] = now
             db.set_meta("tg_health_sent", sent_map)

@@ -1,4 +1,4 @@
-const CACHE_NAME = "combibet-shell-v40";
+const CACHE_NAME = "combibet-shell-v41";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -35,7 +35,8 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.endsWith("/admin.html") || url.pathname.endsWith("/admin.js")) return;
 
-  const isAsset = /\.(png|svg|ico|webp|mp3|wav)$/i.test(url.pathname);
+  const isAsset = /\.(png|svg|ico|webp)$/i.test(url.pathname)
+    || (/\.(mp3|wav)$/i.test(url.pathname) && !url.pathname.includes("/data/audio/"));
   if (isAsset) {
     event.respondWith(
       caches.match(req).then((cached) => {
@@ -45,8 +46,12 @@ self.addEventListener("fetch", (event) => {
             caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
           }
           return resp;
-        }).catch(() => cached);
-        return cached || net;
+        }).catch(() => cached || new Response("", { status: 503 }));
+        if (cached) {
+          event.waitUntil(net);
+          return cached;
+        }
+        return net;
       })
     );
     return;
@@ -65,7 +70,7 @@ self.addEventListener("fetch", (event) => {
           }
           return resp;
         })
-        .catch(() => caches.match(key))
+        .catch(() => caches.match(key).then((c) => c || new Response("", { status: 503 })))
     );
     return;
   }
@@ -73,13 +78,19 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(
     fetch(req)
       .then((resp) => {
-        if (resp && resp.ok && !url.pathname.includes("/api/") && !url.searchParams.has("code")) {
+        if (
+          resp && resp.ok
+          && !url.pathname.includes("/api/")
+          && !url.searchParams.has("code")
+          && !url.searchParams.has("conferma")
+          && !url.searchParams.has("pushlink")
+        ) {
           const copy = resp.clone();
           caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
         }
         return resp;
       })
-      .catch(() => caches.match(req).then((c) => c || (req.mode === "navigate" ? caches.match("./index.html") : undefined)))
+      .catch(() => caches.match(req).then((c) => c || (req.mode === "navigate" ? caches.match("./index.html") : null)).then((c) => c || new Response("", { status: 503 })))
   );
 });
 
@@ -122,6 +133,7 @@ self.addEventListener("notificationclick", (event) => {
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
       for (const c of clients) {
+        if (c.url && c.url.includes("/admin.html")) continue;
         if ("focus" in c) {
           c.postMessage({ type: "open-notifs", nid: /^\d+$/.test(nid) && nid !== "1" ? nid : "" });
           return c.focus();

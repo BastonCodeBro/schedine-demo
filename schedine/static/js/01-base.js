@@ -3,7 +3,11 @@ const SB_KEY = "sb_publishable_YZoHJXZPvRPcKqwObOBENA_2LJ0ON5S";
 const ESPN_SB = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard";
 const ESPN_SUM = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary";
 const PUBLIC_URL = "https://bastoncodebro.github.io/schedine-demo/";
-const IS_NATIVE_APP = /CombiBetApp\//.test(navigator.userAgent || "");
+const IS_DESKTOP_APP = /CombiBetDesktop\//.test(navigator.userAgent || "");
+const IS_ANDROID_APP = /CombiBetApp\//.test(navigator.userAgent || "") && /Android/i.test(navigator.userAgent || "");
+const IS_NATIVE_APP = IS_ANDROID_APP;
+const safeJson = r => r.json().catch(() => ({}));
+let RELOAD_CFG = { threshold: 50, amount: 250, cooldown_days: 7 };
 const COLORS = { value: "#047857", favoriti: "#6D28D9", goal: "#C2410C", ia: "#1D4ED8", caos: "#BE185D", decision: "#0E7490",
   loco: "#DC2626", nonna: "#B45309", conte: "#A21CAF", contrario: "#4D7C0F",
   ultra: "#B91C1C", influ: "#DB2777", prof: "#3730A3", broker: "#065F46", giramondo: "#0D9488", bomber: "#EA580C",
@@ -605,8 +609,12 @@ function renderCartBar() {
   bar.hidden = !show;
   document.body.classList.toggle("has-cart", show);
   if (!show) return;
-  const tot = CART.reduce((a, x) => a * x.odds, 1);
-  bar.innerHTML = `<span class="cb-n">${n}</span><span>${n === 1 ? "Vedi la tua singola" : "Vedi la tua schedina"}</span><span style="margin-left:auto">Quota ${odd(tot)}</span>`;
+  const sp = (typeof sysCode !== "undefined" && sysCode && typeof calcSystemPreview === "function")
+    ? calcSystemPreview(sysCode, CART, Math.max(0, Number(String(typeof stakeVal !== "undefined" ? stakeVal : 0).replace(",", ".")) || 0))
+    : null;
+  const tot = sp ? sp.effectiveOdds : CART.reduce((a, x) => a * x.odds, 1);
+  const lbl = sp ? esc(sp.label) : (n === 1 ? "Vedi la tua singola" : "Vedi la tua schedina");
+  bar.innerHTML = `<span class="cb-n">${n}</span><span>${lbl}</span><span style="margin-left:auto">${sp ? "Quota media" : "Quota"} ${odd(tot)}</span>`;
 }
 function isSlipVisible() {
   const el = $("betslip");

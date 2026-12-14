@@ -40,7 +40,7 @@ const reply = (req, body, status = 200, isGeo = false, extra = {}) =>
 // Verifica che il token Supabase sia di un amministratore (rpc is_admin)
 async function isAdmin(req, env) {
   const auth = req.headers.get("authorization") || "";
-  if (!/^Bearer \S{20,}$/.test(auth)) return false;
+  if (!/^Bearer\s+\S{20,}$/i.test(auth)) return false;
   const sbUrl = env.SB_URL || DEFAULT_SB_URL;
   const sbKey = env.SB_KEY || DEFAULT_SB_KEY;
   try {
@@ -50,12 +50,18 @@ async function isAdmin(req, env) {
       headers: { apikey: sbKey, Authorization: auth, "Content-Type": "application/json" },
       body: "{}",
     });
-    return r.ok && (await r.json()) === true;
+    if (!r.ok) {
+      await r.body?.cancel();
+      return false;
+    }
+    return (await r.json()) === true;
   } catch (e) {
     console.error("isAdmin check failed:", String(e).slice(0, 160));
     return false;
   }
 }
+
+const ACTIVE_GH_STATUSES = new Set(["in_progress", "queued", "waiting", "pending", "requested"]);
 
 const ghHeaders = env => ({
   Authorization: `Bearer ${env.GH_TOKEN}`,
@@ -82,13 +88,15 @@ export default {
       if (!(await isAdmin(req, env))) return reply(req, { error: "Solo per l'amministratore" }, 403);
       if (!env.GH_TOKEN) return reply(req, { error: "Configurazione GitHub mancante" }, 503);
       const base = `${GITHUB_API}/repos/${env.GH_REPO}/actions/workflows/${env.GH_WORKFLOW}`;
-      if (url.pathname === "/admin/runs" && req.method === "GET") {
+      if (url.pathname === "/admin/runs") {
+        if (req.method !== "GET") return reply(req, { error: "Metodo non consentito" }, 405);
         try {
           const r = await fetch(`${base}/runs?per_page=40`, {
             headers: ghHeaders(env),
             signal: AbortSignal.timeout(8000),
           });
           if (!r.ok) {
+            await r.body?.cancel();
             console.error("admin/runs github error:", r.status);
             return reply(req, { error: "Impossibile leggere i giri da GitHub" }, 502);
           }
@@ -103,14 +111,25 @@ export default {
           return reply(req, { error: "Errore di collegamento con GitHub" }, 502);
         }
       }
-      if (url.pathname === "/admin/run" && req.method === "POST") {
+      if (url.pathname === "/admin/run") {
+        if (req.method !== "POST") return reply(req, { error: "Metodo non consentito" }, 405);
         const now = Date.now();
         if (now - lastManualRunAt < MANUAL_COOLDOWN_MS) {
           return reply(req, { error: "Un giro è appena stato avviato, attendi qualche secondo." }, 429);
         }
+        try {
+          const chk = await fetch(`${base}/runs?per_page=3`, { headers: ghHeaders(env), signal: AbortSignal.timeout(5000) });
+          if (chk.ok) {
+            const runs = (await chk.json()).workflow_runs || [];
+            const recent = runs.find(x => Date.now() - Date.parse(x.created_at) < MANUAL_COOLDOWN_MS);
+            if (recent) return reply(req, { error: "Un giro è appena stato avviato, attendi qualche secondo." }, 429);
+          } else {
+            await chk.body?.cancel();
+          }
+        } catch (_e) { /* prosegui */ }
         const body = await req.json().catch(() => ({}));
         const inputs = {};
-        if (body.forza_ia) inputs.forza_ia = "true";
+        if (body.forza_ia === true) inputs.forza_ia = "true";
         lastManualRunAt = now;
         try {
           const res = await fetch(`${base}/dispatches`, {
@@ -155,7 +174,7 @@ async function sveglia(env) {
     if (r.ok) {
       const runs = (await r.json()).workflow_runs || [];
       const active = runs.find(
-        x => (x.status === "in_progress" || x.status === "queued")
+        x => ACTIVE_GH_STATUSES.has(x.status)
           && (Date.now() - Date.parse(x.created_at) < ACTIVE_RUN_WINDOW_MS),
       );
       if (active) {
@@ -168,22 +187,33 @@ async function sveglia(env) {
         return;
       }
     } else {
+      await r.body?.cancel();
+      if (r.status === 403 || r.status === 429) {
+        console.warn(`Rate limit GitHub (${r.status}): salto questo giro.`);
+        return;
+      }
       console.warn(`Controllo dei giri recenti non riuscito (${r.status}): avvio comunque.`);
     }
   } catch (err) {
     console.warn(`Controllo dei giri recenti non riuscito: ${err}`);
   }
 
-  const res = await fetch(`${base}/dispatches`, {
-    method: "POST",
-    signal: AbortSignal.timeout(8000),
-    headers: { ...headers, "Content-Type": "application/json" },
-    body: JSON.stringify({ ref: env.GH_REF }),
-  });
-  if (res.status === 204) {
-    console.log("Giro orario avviato su GitHub.");
-  } else {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = await fetch(`${base}/dispatches`, {
+      method: "POST",
+      signal: AbortSignal.timeout(8000),
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ ref: env.GH_REF }),
+    });
+    if (res.status === 204) {
+      console.log("Giro avviato su GitHub.");
+      return;
+    }
     const body = (await res.text()).slice(0, 300);
+    if (res.status >= 500 && attempt === 0) {
+      await new Promise((r) => setTimeout(r, 1000));
+      continue;
+    }
     throw new Error(`GitHub ha rifiutato l'avvio (${res.status}): ${body}`);
   }
 }

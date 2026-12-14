@@ -41,6 +41,7 @@ def main():
         "api_football": {"key": os.environ.get("API_FOOTBALL_KEY", "")},
     }
     t_start = time.time()
+    deadline = t_start + 960  # lascia margine sicuro entro i 20 min di GitHub Actions per export e salvataggio stato
     posts.reset_filter_rejects()
     phases, errors = {}, []
 
@@ -61,7 +62,7 @@ def main():
         print("[reset] schedine azzerate (risultati storici, notizie e cache quote conservati)")
     def gioco():
         try:
-            engine.tick()
+            engine.tick(deadline=deadline - 180)
         except Exception as e:
             engine.last_error = f"{type(e).__name__}: {e}"
             raise
@@ -71,11 +72,14 @@ def main():
     else:
         def run_module(name):
             import importlib
-            importlib.import_module(f"schedine.{name}").update(engine.db, engine.cfg)
+            if time.time() >= deadline:
+                print(f"[{name}] saltato per budget temporale globale esaurito")
+                return
+            mod = importlib.import_module(f"schedine.{name}")
+            mod.update(engine.db, engine.cfg, deadline=deadline)
         for name in ("posts", "social", "podcast"):
             phase(name, lambda n=name: run_module(n))
     with engine.db.lock:
-        engine.db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         # VACUUM una volta al giorno basta: lo spazio liberato in un giro da 15 minuti e' trascurabile
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         if engine.db.get_meta("vacuum_day") != today:
@@ -175,6 +179,8 @@ def main():
         })
     except Exception as e:
         print(f"[uso API] riepilogo non inviato: {type(e).__name__}: {e}")
+    with engine.db.lock:
+        engine.db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     engine.db.conn.close()
 
 

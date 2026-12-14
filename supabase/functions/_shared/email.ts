@@ -81,30 +81,39 @@ ${cta}${fallback}${notes}
 </table></td></tr></table></body></html>`;
 }
 
-/** Invio con Brevo (piano gratuito). Ritorna true se Brevo ha accettato l'email. */
+/** Invio con Brevo (piano gratuito). Ritorna true se Brevo ha accettato l'email (1 retry su 5xx/rete). */
 export async function sendBrevoEmail(opts: {
   apiKey: string; from: string; to: string; subject: string; html: string; text: string; tag: string;
 }): Promise<boolean> {
-  try {
-    const r = await fetch("https://api.brevo.com/v3/smtp/email", {
-      method: "POST",
-      signal: AbortSignal.timeout(10_000),
-      headers: { "api-key": opts.apiKey, "Content-Type": "application/json", "Accept": "application/json" },
-      body: JSON.stringify({
-        sender: { name: "CombiBet", email: opts.from },
-        to: [{ email: opts.to }],
-        subject: opts.subject,
-        htmlContent: opts.html,
-        textContent: opts.text,
-        tags: [opts.tag],
-      }),
-    });
-    if (!r.ok) console.error("brevo error:", r.status, (await r.text()).slice(0, 300));
-    return r.ok;
-  } catch (e) {
-    console.error("brevo fetch error:", e);
-    return false;
+  const payload = JSON.stringify({
+    sender: { name: "CombiBet", email: opts.from },
+    to: [{ email: opts.to }],
+    subject: opts.subject,
+    htmlContent: opts.html,
+    textContent: opts.text,
+    tags: [opts.tag],
+  });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const r = await fetch("https://api.brevo.com/v3/smtp/email", {
+        method: "POST",
+        signal: AbortSignal.timeout(10_000),
+        headers: { "api-key": opts.apiKey, "Content-Type": "application/json", "Accept": "application/json" },
+        body: payload,
+      });
+      if (r.ok) {
+        await r.body?.cancel();
+        return true;
+      }
+      console.error("brevo error:", r.status, (await r.text()).slice(0, 300));
+      if (r.status < 500 || attempt === 1) return false;
+    } catch (e) {
+      console.error("brevo fetch error:", e);
+      if (attempt === 1) return false;
+    }
+    await new Promise((res) => setTimeout(res, 600));
   }
+  return false;
 }
 
 /** Email di conferma della registrazione. */

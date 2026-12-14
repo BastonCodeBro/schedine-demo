@@ -253,24 +253,25 @@ function loadSofiaChat() {
 }
 
 async function syncLeoChatFromServer() {
-  if (isGuest() || !sb || !ME?.id) return;
+  if (isGuest() || !ME?.id) return;
   const uid = ME.id;
   if (leoChatRemoteSyncedUid === uid || leoChatSyncInFlight) return;
   leoChatSyncInFlight = true;
   try {
-    const [{ data: msgs, error: mErr }, { data: mem }] = await Promise.all([
-      sb.from("chat_messages")
-        .select("id,role,text,picks,created_at")
-        .eq("user_id", uid)
-        .order("id", { ascending: false })
-        .limit(SOFIA_CHAT_MAX),
-      sb.from("chat_agent_memory")
-        .select("preferred_name,play_style,preferences,notes")
-        .eq("user_id", uid)
-        .maybeSingle(),
+    const tok = await ensureSession();
+    if (!tok || ME?.id !== uid) return;
+    const hdr = sbHeaders(tok);
+    const encUid = encodeURIComponent(uid);
+    const [mRes, memRes] = await Promise.all([
+      fetch(`${SB_URL}/rest/v1/chat_messages?select=id,role,text,picks,created_at&user_id=eq.${encUid}&order=id.desc&limit=${SOFIA_CHAT_MAX}`, { headers: hdr, cache: "no-store" }),
+      fetch(`${SB_URL}/rest/v1/chat_agent_memory?select=preferred_name,play_style,preferences,notes&user_id=eq.${encUid}&limit=1`, { headers: hdr, cache: "no-store" }),
     ]);
+    const msgs = mRes.ok ? await mRes.json().catch(() => null) : null;
+    const memRows = memRes.ok ? await memRes.json().catch(() => null) : null;
+    const mem = Array.isArray(memRows) ? memRows[0] : null;
+    const mErr = !mRes.ok;
     if (ME?.id !== uid) return;
-    leoChatRemoteSyncedUid = uid;
+    if (mRes.ok) leoChatRemoteSyncedUid = uid;
     if (mem) {
       leoUserMemory = {
         preferred_name: mem.preferred_name || "",
@@ -382,7 +383,7 @@ function localSofiaReply(msg) {
     const hit = words.reduce((acc, w) => acc + (hay.includes(w) ? 1 : 0), 0);
     const hasSc = wantScorer && ev.odds?.SCORER ? 1 : 0;
     return { ev, hit, hasSc };
-  }).sort((a, b) => (b.hit - a.hit) || (b.hasSc - a.hasSc) || (Date.parse(a.ev.kickoff) - Date.parse(b.ev.kickoff)));
+  }).sort((a, b) => (b.hit - a.hit) || (b.hasSc - a.hasSc) || (parseTS(a.ev.kickoff) - parseTS(b.ev.kickoff)));
   if (!scored.length) return { text: "Non ci sono ancora abbastanza quote aperte in questo momento.", picks: [] };
   const picks = [];
   const lines = [];
@@ -534,12 +535,18 @@ async function sendSofiaMsg(text) {
       body: JSON.stringify({ message: q, history, cart: CART, active_event_id: mmState?.eventId || "" }),
     });
     if (r.ok) {
-      const d = await r.json();
+      const d = await safeJson(r);
       reply = d.reply || "";
       picks = Array.isArray(d.picks) ? d.picks : [];
       if (d.memory && typeof d.memory === "object") {
         leoUserMemory = d.memory;
       }
+    } else if (r.status === 429) {
+      const d = await safeJson(r);
+      reply = d.error || "Hai inviato troppi messaggi in poco tempo: aspetta qualche secondo e riprova.";
+    } else if (r.status === 401 || r.status === 403) {
+      const d = await safeJson(r);
+      reply = d.error || "Sessione scaduta: accedi di nuovo per parlare con Leo.";
     }
   } catch (e) {}
   if (!reply) {
@@ -559,9 +566,14 @@ if ($("sofiaReset")) $("sofiaReset").onclick = async () => {
   clearSofiaChatStorage();
   renderSofiaChat();
   $("sofiaInput")?.focus();
-  if (!isGuest() && sb && ME?.id) {
+  if (!isGuest() && ME?.id) {
     try {
-      await sb.from("chat_messages").delete().eq("user_id", ME.id);
+      const tok = await ensureSession();
+      if (tok) {
+        await fetch(`${SB_URL}/rest/v1/chat_messages?user_id=eq.${encodeURIComponent(ME.id)}`, {
+          method: "DELETE", headers: sbHeaders(tok),
+        });
+      }
     } catch (e) {}
   }
 };

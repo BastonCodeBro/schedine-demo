@@ -1,5 +1,4 @@
-import { createClient } from "npm:@supabase/supabase-js@2";
-import { corsHeaders, installApiLog, jsonFor, sha256Hex } from "../_shared/http.ts";
+import { clientIp, corsHeaders, getAdminClient, installApiLog, jsonFor, verifyCronSecret } from "../_shared/http.ts";
 import { confirmEmail, sendBrevoEmail, SITE_URL } from "../_shared/email.ts";
 
 installApiLog("auth-signup");
@@ -47,42 +46,44 @@ Deno.serve(async (req: Request) => {
   if (req.method !== "POST") return json(req, { error: "Metodo non consentito" }, 405);
 
   try {
-    const admin = createClient(
-      Deno.env.get("SUPABASE_URL") ?? "",
-      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "",
-    );
+    const admin = getAdminClient();
 
     // Il cron settimanale (combibet-brevo-keepalive) tiene viva la chiave Brevo, che si disattiva dopo 90 giorni
     // senza chiamate: una lettura leggera delle statistiche delle email transazionali.
     const cronSecret = (req.headers.get("x-cron-secret") || "").trim();
     if (cronSecret) {
-      const { data: okSecret } = await admin.rpc("verify_cron_secret", {
-        p_key: "internal", p_sha256_hex: await sha256Hex(cronSecret),
-      });
-      if (okSecret !== true) return json(req, { error: "Non autorizzato" }, 401);
+      const auth = await verifyCronSecret(req, admin, ["internal"], "auth_signup_cron");
+      if (!auth.ok) return json(req, { error: "Non autorizzato" }, auth.status);
       if (!MAILER_ON) return json(req, { ok: true, keepalive: "email non configurate" });
       const r = await fetch("https://api.brevo.com/v3/smtp/statistics/aggregatedReport?days=1", {
         headers: { "api-key": BREVO_KEY, "Accept": "application/json" },
         signal: AbortSignal.timeout(10_000),
       });
       if (!r.ok) console.error("auth-signup keepalive brevo:", r.status, (await r.text()).slice(0, 200));
+      else await r.body?.cancel();
       return json(req, { ok: r.ok, keepalive: r.status }, r.ok ? 200 : 502);
     }
 
-    // Non ci fidiamo di cf-connecting-ip (non verificato su Supabase): usiamo x-real-ip o l'ultimo hop di x-forwarded-for.
-    const xff = (req.headers.get("x-forwarded-for") || "").split(",").map((s) => s.trim()).filter(Boolean);
-    const ip = (req.headers.get("x-real-ip") || xff[xff.length - 1] || "unknown").trim().slice(0, 64);
+    const ip = clientIp(req);
 
     const { data: allowed, error: rlErr } = await admin.rpc("check_rate_limit", {
       p_bucket: `signup:${ip}`,
       p_limit: 5,
       p_window_sec: 3600,
     });
-    if (!rlErr && allowed === false) {
+    if (rlErr) {
+      console.error("auth-signup rate_limit error:", rlErr.message);
+      return json(req, { error: "Registrazione momentaneamente non disponibile, riprova tra poco" }, 503);
+    }
+    if (allowed === false) {
       return json(req, { error: "Troppi tentativi di registrazione. Riprova tra un'ora." }, 429);
     }
 
-    const { data: settingRows } = await admin.from("app_settings").select("key,value").in("key", ["signups_enabled", "signup_bonus", "maintenance"]);
+    const { data: settingRows, error: setErr } = await admin.from("app_settings").select("key,value").in("key", ["signups_enabled", "signup_bonus", "maintenance"]);
+    if (setErr) {
+      console.error("auth-signup settings error:", setErr.message);
+      return json(req, { error: "Registrazione momentaneamente non disponibile, riprova tra poco" }, 503);
+    }
     const cfg: Record<string, any> = Object.fromEntries((settingRows || []).map((r: any) => [r.key, r.value]));
     if (cfg.signups_enabled === false || cfg.maintenance === true) {
       return json(req, { error: "Le nuove iscrizioni sono momentaneamente chiuse, riprova più tardi" }, 503);
@@ -110,7 +111,11 @@ Deno.serve(async (req: Request) => {
       p_limit: 3,
       p_window_sec: 3600,
     });
-    if (!rlEmailErr && emailAllowed === false) {
+    if (rlEmailErr) {
+      console.error("auth-signup email rate_limit error:", rlEmailErr.message);
+      return json(req, { error: "Registrazione momentaneamente non disponibile, riprova tra poco" }, 503);
+    }
+    if (emailAllowed === false) {
       return json(req, { error: "Troppi tentativi con questa email. Controlla la casella o riprova tra un'ora." }, 429);
     }
 
@@ -158,7 +163,11 @@ Deno.serve(async (req: Request) => {
         p_limit: 50,
         p_window_sec: 3600,
       });
-      if (!rlBrevoErr && brevoAllowed === false) {
+      if (rlBrevoErr) {
+        console.error("auth-signup brevo rate_limit error:", rlBrevoErr.message);
+        return json(req, { error: "Servizio email temporaneamente non disponibile, riprova tra poco" }, 503);
+      }
+      if (brevoAllowed === false) {
         return json(req, { error: "Servizio email temporaneamente saturo, riprova tra qualche minuto" }, 503);
       }
       // Un account email mai confermato con questo indirizzo: ora che tutti i controlli sono passati si puo' sostituire.
@@ -166,7 +175,10 @@ Deno.serve(async (req: Request) => {
         const { data: pid } = await admin.rpc("pending_signup_user", { p_email: email });
         if (pid) pendingId = String(pid);
       }
-      if (pendingId) await admin.auth.admin.deleteUser(pendingId);
+      if (pendingId) {
+        const { error: delErr } = await admin.auth.admin.deleteUser(pendingId);
+        if (delErr) console.error("auth-signup delete pending error:", delErr.message);
+      }
     }
 
     // Biglietto monouso: il database accetta registrazioni email solo se passano da qui (trigger guard_email_signup).
@@ -217,7 +229,8 @@ Deno.serve(async (req: Request) => {
       return json(req, { error: "Errore nel salvataggio profilo" }, 400);
     }
 
-    await admin.from("user_history").insert({ user_id: userId, equity: bonus });
+    const { error: histErr } = await admin.from("user_history").insert({ user_id: userId, equity: bonus });
+    if (histErr) console.error("auth-signup history insert error:", histErr.message);
 
     if (MAILER_ON) {
       if (!(await sendConfirmEmail(email, username, tokenHash, bonus))) {

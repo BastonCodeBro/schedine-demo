@@ -418,7 +418,7 @@ function parseEspnEvent(e) {
     isTop: TOP_SET.has(lid),
   };
 }
-let liveLoading = false, liveReqSeq = 0;
+let liveLoading = false, liveReqSeq = 0, liveTodayYmd = "";
 async function fetchLiveScoreboard(manual = false) {
   if (liveLoading && !manual) return;
   const mySeq = ++liveReqSeq;
@@ -434,6 +434,11 @@ async function fetchLiveScoreboard(manual = false) {
     const list = (data.events || []).map(parseEspnEvent);
     const now = Date.now();
     if (liveDayOffset === 0) {
+      if (liveTodayYmd && liveTodayYmd !== day) {
+        for (const k of Object.keys(LIVE_BY_ID)) delete LIVE_BY_ID[k];
+        for (const k of Object.keys(PREV_SCORES)) delete PREV_SCORES[k];
+      }
+      liveTodayYmd = day;
       let liveCount = 0;
       const myLegsMap = myBetLegsByEvent();
       for (const m of list) {
@@ -444,24 +449,29 @@ async function fetchLiveScoreboard(manual = false) {
           const myLegs = myLegsMap.get(m.id) || [];
           if (myLegs.length) {
             const scorer = (m.h > prev.h && m.a === prev.a) ? m.home : (m.a > prev.a && m.h === prev.h) ? m.away : `${m.home} – ${m.away}`;
-            const leg = myLegs[0];
-            const evRes = evalLiveLeg(leg.market, leg.selection, m.h, m.a);
-            const hint = evRes === true ? " · per ora presa ✅" : evRes === false ? " · per ora sotto ❌" : "";
-            const gid = `goal:${m.id}:${m.h}-${m.a}`;
-            if (!GOAL_NOTIFS.some(x => x.id === gid)) {
-              const gItem = {
-                id: gid, kind: "goal", eventId: m.id, espnId: m.espn_id,
-                title: `⚽ Gol ${scorer}!`,
-                body: `${m.home} ${m.h}–${m.a} ${m.away} · La tua giocata: ${pickText(leg)}${hint}`,
-                created_at: new Date().toISOString(),
-              };
-              GOAL_NOTIFS.unshift(gItem);
-              saveGoalNotifs();
-              NOTIF_TOASTED.add(gid);
-              showToast(gItem);
-              renderNotifBadge();
-              if ($("notifModal") && !$("notifModal").hidden) renderNotifModal();
-              sendBrowserNotif(gItem.title, gItem.body, gid);
+            const seenPicks = new Set();
+            for (const leg of myLegs) {
+              const pKey = `${leg.market}:${leg.selection}`;
+              if (seenPicks.has(pKey)) continue;
+              seenPicks.add(pKey);
+              const evRes = evalLiveLeg(leg.market, leg.selection, m.h, m.a);
+              const hint = evRes === true ? " · per ora presa ✅" : evRes === false ? " · per ora sotto ❌" : "";
+              const gid = myLegs.length === 1 ? `goal:${m.id}:${m.h}-${m.a}` : `goal:${m.id}:${m.h}-${m.a}:${pKey}`;
+              if (!GOAL_NOTIFS.some(x => x.id === gid)) {
+                const gItem = {
+                  id: gid, kind: "goal", eventId: m.id, espnId: m.espn_id,
+                  title: `⚽ Gol ${scorer}!`,
+                  body: `${m.home} ${m.h}–${m.a} ${m.away} · La tua giocata: ${pickText(leg)}${hint}`,
+                  created_at: new Date().toISOString(),
+                };
+                GOAL_NOTIFS.unshift(gItem);
+                saveGoalNotifs();
+                NOTIF_TOASTED.add(gid);
+                showToast(gItem);
+                renderNotifBadge();
+                if ($("notifModal") && !$("notifModal").hidden) renderNotifModal();
+                sendBrowserNotif(gItem.title, gItem.body, gid);
+              }
             }
           }
           // niente avvisi per le partite che non hai giocato (quelle degli agenti o solo seguite)

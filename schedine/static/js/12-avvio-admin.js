@@ -319,9 +319,18 @@ function showSiteBanner(text, level, dismissKey) {
 }
 (async function loadSiteSettings() {
   try {
-    const r = await fetch(`${SB_URL}/rest/v1/app_settings?select=key,value&key=in.(announcement,maintenance)`, { headers: sbHeaders(), cache: "no-store" });
+    const r = await fetch(`${SB_URL}/rest/v1/app_settings?select=key,value&key=in.(announcement,maintenance,reload)`, { headers: sbHeaders(), cache: "no-store" });
     if (!r.ok) return;
-    const cfg = Object.fromEntries((await r.json()).map(x => [x.key, x.value]));
+    const rows = await r.json();
+    const cfg = Object.fromEntries((Array.isArray(rows) ? rows : []).map(x => [x.key, x.value]));
+    if (cfg.reload && typeof cfg.reload === "object") {
+      RELOAD_CFG = {
+        threshold: Number(cfg.reload.threshold ?? 50),
+        amount: Number(cfg.reload.amount ?? 250),
+        cooldown_days: Number(cfg.reload.cooldown_days ?? 7),
+      };
+      if (typeof renderReloadNotice === "function") renderReloadNotice();
+    }
     if (cfg.maintenance === true) {
       showSiteBanner("🛠️ CombiBet è in manutenzione: per qualche minuto non si possono giocare schedine né commentare.", "warn", null);
       return;

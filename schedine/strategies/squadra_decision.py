@@ -12,7 +12,6 @@ from .base import (
     _model_prob,
     _multi_label,
     _unique_by_event,
-    record_market_use,
 )
 from .decision import _conf_key, _dec_checks, _dec_compose, _dec_extra_clarity, _dec_p, _dec_p_raw, _decision_ok
 
@@ -101,10 +100,8 @@ class Ugo(Bot):
             if res:
                 pool.append(res)
         pool.sort(key=lambda x: x[0], reverse=True)
-        out = _dec_compose(bankroll, pool, ctx, pct=0.020, label="dei Numeri",
+        return _dec_compose(bankroll, pool, ctx, pct=0.020, label="dei Numeri",
                            reason="Solo statistiche, niente chiacchiere: i numeri danno margine")
-        record_market_use(ctx, self.id, [c for _, legs, _, _ in out for c in legs])
-        return out
 
 
 class Lorenza(Bot):

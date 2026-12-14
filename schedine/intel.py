@@ -216,11 +216,18 @@ def _needs_core_refresh(db, events):
     return False
 
 
-def update(db, events, cfg=None, priority_ids=None, dossiers=None, af_data=None):
+def _safe_float(v, default=0.0):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def update(db, events, cfg=None, priority_ids=None, dossiers=None, af_data=None, deadline=None):
     """Aggiorna l'analisi per le partite fino a 72h (priorita' alle Core Leagues). Restituisce (intel_map, summaries, af_data)."""
     force = os.environ.get("AI_FORCE", "").lower() == "true"
     key = os.environ.get("GEMINI_API_KEY") or (cfg or {}).get("gemini_api_key", "")
-    has_ext = bool(os.environ.get("NVIDIA_API_KEY") or os.environ.get("GROQ_API_KEY") or os.environ.get("OPENROUTER_API_KEY"))
+    has_ext = bool(os.environ.get("NVIDIA_API_KEY") or os.environ.get("GROQ_API_KEY"))
     last_at = db.get_meta("intel_last", 0)
     need_core = _needs_core_refresh(db, events)
     if not (key or has_ext) or (time.time() - last_at < EVERY and not force and not need_core):
@@ -235,7 +242,10 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, af_data=None)
     prio = set(priority_ids or ())
     pool = []
     for ev in events:
-        k = datetime.strptime(ev["kickoff"][:16], "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
+        try:
+            k = datetime.strptime(str(ev.get("kickoff") or "")[:16], "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
         if not now + timedelta(minutes=20) < k < now + timedelta(hours=72):
             continue
         is_near = k < now + timedelta(hours=14)
@@ -315,6 +325,9 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, af_data=None)
     dossiers = dossiers or {}
     saved, model_used = 0, None
     for i in range(0, len(chosen), BATCH):
+        if deadline and time.time() >= deadline - 30:
+            print("[intel] fermo per budget temporale globale")
+            break
         if i > 0:
             time.sleep(4)
         batch = chosen[i:i + BATCH]
@@ -327,9 +340,10 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, af_data=None)
             for n, ev in enumerate(batch, 1)
         )
         has_urls = any(_trusted_url(u) for ev in batch for u in ((infos.get(ev["id"]) or {}).get("urls") or []))
+        batch_budget = min(300, max(30, int(deadline - time.time() - 10))) if deadline else 300
         data, info = gemini_json(
             PROMPT.format(matches=text, calibration=cal_note, search_hint=search_hint),
-            db, cfg, search=True, label="intel", budget_s=300, role="intel", url_context=has_urls,
+            db, cfg, search=True, label="intel", budget_s=batch_budget, role="intel", url_context=has_urls,
         )
         if data is None:
             db.set_meta("intel_status", f"Analisi notizie non riuscita: {info[:300]}")
@@ -347,19 +361,22 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, af_data=None)
                 continue
             eid = ev["id"]
             af_item = af_data.get(eid) or {}
-            inj_h = [str(x)[:80] for x in (item.get("assenze_casa") or [])][:4] or (af_item.get("injuries_home") or [])[:4]
-            inj_a = [str(x)[:80] for x in (item.get("assenze_ospite") or [])][:4] or (af_item.get("injuries_away") or [])[:4]
-            avoid = [str(x)[:16] for x in (item.get("sconsigliato_su") or [])][:4]
+            raw_inj_h = [t for t in (safe_public_text(str(x)[:80]) for x in (item.get("assenze_casa") or [])) if t][:4]
+            raw_inj_a = [t for t in (safe_public_text(str(x)[:80]) for x in (item.get("assenze_ospite") or [])) if t][:4]
+            inj_h = raw_inj_h or (af_item.get("injuries_home") or [])[:4]
+            inj_a = raw_inj_a or (af_item.get("injuries_away") or [])[:4]
+            avoid = [t for t in (safe_public_text(str(x)[:16]) for x in (item.get("sconsigliato_su") or [])) if t][:4]
             sint = safe_public_text(str(item.get("sintesi", ""))[:350])
             notizie_k = [t for t in (safe_public_text(str(x)[:200]) for x in (item.get("notizie_chiave") or [])) if t][:6]
+            consiglio = safe_public_text(str(item.get("consiglio_mercato") or "")[:30])
             clean = {
-                "impatto_casa": max(-12.0, min(12.0, float(item.get("impatto_casa") or 0))),
-                "impatto_gol": max(-0.5, min(0.5, float(item.get("impatto_gol") or 0))),
-                "fiducia": max(0.0, min(1.0, float(item.get("fiducia") or 0))),
+                "impatto_casa": max(-12.0, min(12.0, _safe_float(item.get("impatto_casa"), 0.0))),
+                "impatto_gol": max(-0.5, min(0.5, _safe_float(item.get("impatto_gol"), 0.0))),
+                "fiducia": max(0.0, min(1.0, _safe_float(item.get("fiducia"), 0.0))),
                 "assenze_casa": inj_h,
                 "assenze_ospite": inj_a,
                 "sconsigliato_su": avoid,
-                "consiglio_mercato": str(item.get("consiglio_mercato") or "")[:30],
+                "consiglio_mercato": consiglio,
                 "sintesi": sint,
                 "notizie_chiave": notizie_k,
                 "titoli": _headlines(infos.get(eid, {})),
@@ -379,24 +396,30 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, af_data=None)
     return load(db), infos, af_data
 
 
+def apply_news_lambdas(lh, la, ic, ig, f, scale=1.0):
+    """Applica impatto notizie (ic, ig, fiducia f) ai gol attesi (lh, la), condivisa da news_delta e intel_calibration."""
+    s = max(-0.35, min(0.35, (float(ic or 0.0) / 100.0) * float(f) * 2.2 * float(scale)))
+    nh, na = lh * math.exp(s), la * math.exp(-s)
+    target_tot = max(0.4, (lh + la) + float(ig or 0.0) * float(f) * float(scale))
+    k = target_tot / max(0.1, nh + na)
+    return max(0.05, nh * k), max(0.05, na * k)
+
+
 def news_delta(event, item, cache, scale=1.0):
     """Di quanto le notizie spostano la probabilita' di ogni esito: {mercato: {esito: delta}}."""
     if not item or not item.get("fiducia"):
         return {}
     eid = event["id"]
-    if eid in cache:
-        return cache[eid]
+    ckey = (eid, round(float(scale), 3))
+    if ckey in cache:
+        return cache[ckey]
     ex = event.get("extra") or {}
     lh, la = ex.get("lh"), ex.get("la")
     if not lh or not la:
-        cache[eid] = {}
+        cache[ckey] = {}
         return {}
-    f = float(item["fiducia"])
-    s = max(-0.35, min(0.35, (float(item.get("impatto_casa") or 0) / 100.0) * f * 2.2 * scale))
-    nh, na = lh * math.exp(s), la * math.exp(-s)
-    target_tot = max(0.4, (lh + la) + float(item.get("impatto_gol") or 0) * f * scale)
-    k = target_tot / max(0.1, nh + na)
+    lh2, la2 = apply_news_lambdas(lh, la, item.get("impatto_casa"), item.get("impatto_gol"), item["fiducia"], scale=scale)
     base = market_probabilities(lh, la)
-    adj = market_probabilities(max(0.05, nh * k), max(0.05, na * k))
-    cache[eid] = {m: {s_key: adj[m][s_key] - p for s_key, p in sels.items()} for m, sels in base.items()}
-    return cache[eid]
+    adj = market_probabilities(lh2, la2)
+    cache[ckey] = {m: {s_key: adj[m][s_key] - p for s_key, p in sels.items()} for m, sels in base.items()}
+    return cache[ckey]

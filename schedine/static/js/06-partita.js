@@ -429,8 +429,10 @@ function renderMatchModal() {
     const bTeams = summary.boxscore?.teams || [];
     let statsHtml = "";
     if (bTeams.length === 2) {
-      const m0 = Object.fromEntries((bTeams[0].statistics || []).map(s => [s.name, s]));
-      const m1 = Object.fromEntries((bTeams[1].statistics || []).map(s => [s.name, s]));
+      const bHome = bTeams.find(t => t.homeAway === "home" || (hc?.team?.id && t.team?.id === hc.team.id)) || bTeams[0];
+      const bAway = bTeams.find(t => t !== bHome) || bTeams[1];
+      const m0 = Object.fromEntries((bHome.statistics || []).map(s => [s.name, s]));
+      const m1 = Object.fromEntries((bAway.statistics || []).map(s => [s.name, s]));
       const keys = [["expectedGoals", "Gol attesi (xG)"], ["possessionPct", "Possesso %"], ["totalShots", "Tiri totali"], ["shotsOnTarget", "Tiri in porta"],
                     ["wonCorners", "Calci d'angolo"], ["foulsCommitted", "Falli"], ["offsides", "Fuorigioco"], ["saves", "Parate"]];
       const rows = keys.filter(([k]) => m0[k] && m1[k]).map(([k, lbl]) => {

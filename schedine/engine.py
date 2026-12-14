@@ -66,13 +66,13 @@ class Engine:
         return self.provider.now().strftime("%Y-%m-%dT%H:%M:%S")
 
     # --- un passo del ciclo --------------------------------------------------
-    def tick(self):
+    def tick(self, deadline=None):
         with self.lock:
             changed = False
             if self.provider.prepare():
                 open_evs = self.db.open_events()
                 self._update_closing_lines(open_evs)
-                changed |= self._place_bets(open_evs)
+                changed |= self._place_bets(open_evs, deadline=deadline)
             self.provider.resolve()
             self._sync_decision_scores()
             settled = self._settle()
@@ -88,7 +88,7 @@ class Engine:
                 self._snapshot()
             self.ticks += 1
 
-    def _place_bets(self, open_evs=None):
+    def _place_bets(self, open_evs=None, deadline=None):
         from .strategies.base import record_market_use
         all_open = open_evs if open_evs is not None else self.db.open_events()
         events = self.provider.bettable(all_open)
@@ -97,7 +97,7 @@ class Engine:
         cands = build_candidates(events)
         now = self._now()
         placed = False
-        shared = self._shared_context(events, cands, open_evs=all_open)
+        shared = self._shared_context(events, cands, open_evs=all_open, deadline=deadline)
         try:
             from . import usage
             paused = usage.bots_paused()
@@ -197,7 +197,7 @@ class Engine:
                 self.db.conn.executemany("UPDATE legs SET close_odds=?, close_prob=? WHERE id=?", updates)
                 self.db.conn.commit()
 
-    def _shared_context(self, events, cands=None, open_evs=None):
+    def _shared_context(self, events, cands=None, open_evs=None, deadline=None):
         """Informazioni comuni a tutti i portafogli: modello statistico, dossier completo, notizie, apprendimento."""
         from . import learning
 
@@ -214,7 +214,7 @@ class Engine:
         has_gem = bool(os.environ.get("GEMINI_API_KEY") or (self.cfg or {}).get("gemini_api_key"))
         ctx = {"db": self.db, "cfg": self.cfg, "ratings": None, "intel": {}, "dossiers": {},
                "decisions": {}, "has_gemini": has_gem, "oa_age_h": 0.0, "news_cache": {},
-               "_real_odds": {}, "_view_cache": {},
+               "_real_odds": {}, "_view_cache": {}, "deadline": deadline,
                "intel_cal": learning.intel_calibration(self.db),
                "decision_cal": learning.decision_calibration(self.db),
                "profiles": _LazyProfiles(self.db)}
@@ -288,7 +288,7 @@ class Engine:
                         priority_ids.add(eid)
         try:
             from . import intel
-            res = intel.update(self.db, open_evs, self.cfg, priority_ids=priority_ids, dossiers=ctx["dossiers"], af_data=af_data)
+            res = intel.update(self.db, open_evs, self.cfg, priority_ids=priority_ids, dossiers=ctx["dossiers"], af_data=af_data, deadline=deadline)
             ctx["intel"], summaries, af_data_upd = res
             if summaries or af_data_upd:
                 from . import dossier
@@ -319,6 +319,7 @@ class Engine:
             raw = decision_agent.update(
                 self.db, open_evs, self.cfg,
                 priority_ids=priority_ids, dossiers=ctx["dossiers"], intel_map=ctx["intel"],
+                deadline=deadline,
             )
             # probabilita' corrette con la calibrazione imparata dai risultati (in tabella restano quelle grezze)
             ctx["decisions"] = decision_agent.calibrate_all(raw, ctx["decision_cal"])

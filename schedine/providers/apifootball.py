@@ -89,10 +89,14 @@ def _match_fixture(fx, by_league):
             continue
         if abs((kt - ft).total_seconds()) > 5400:
             continue
-        s = _sim(fh, ev["home"]) + _sim(fa, ev["away"])
+        sh = _sim(fh, ev["home"])
+        sa = _sim(fa, ev["away"])
+        if sh < 0.55 or sa < 0.55:
+            continue
+        s = sh + sa
         if s > score:
             best, score = ev, s
-    return best if best and score >= 1.0 else None
+    return best if best and score >= 1.25 else None
 
 
 def fetch_daily(db, key, espn_events, priority_ids=None, log=print):
@@ -110,7 +114,12 @@ def fetch_daily(db, key, espn_events, priority_ids=None, log=print):
     if same_key and cache.get("v") == 2 and now_ts - cache.get("t", 0) < 8 * 3600 and cache.get("days") == days:
         return cache.get("data", {})
 
-    rem = db.get_meta("af_remaining")
+    today_str = now_dt.strftime("%Y-%m-%d")
+    rem_raw = db.get_meta("af_remaining")
+    if isinstance(rem_raw, dict):
+        rem = rem_raw.get("remaining") if rem_raw.get("day") == today_str else None
+    else:
+        rem = rem_raw if (cache.get("days") or [None])[0] == today_str else None
     if same_key and rem is not None and isinstance(rem, int) and rem < 12 and cache.get("data"):
         return cache.get("data", {})
 
@@ -129,7 +138,7 @@ def fetch_daily(db, key, espn_events, priority_ids=None, log=print):
             res, rem_hdr = _get("/fixtures", key, date=day)
             if rem_hdr is not None:
                 rem = rem_hdr
-                db.set_meta("af_remaining", rem)
+                db.set_meta("af_remaining", {"remaining": rem, "day": today_str})
             if _has_errors(res):
                 err_txt = str(res.get("errors"))
                 log(f"[api-football] API error su /fixtures {day}: {res.get('errors')}")
@@ -163,7 +172,7 @@ def fetch_daily(db, key, espn_events, priority_ids=None, log=print):
             inj, rem_hdr = _get("/injuries", key, date=day)
             if rem_hdr is not None:
                 rem = rem_hdr
-                db.set_meta("af_remaining", rem)
+                db.set_meta("af_remaining", {"remaining": rem, "day": today_str})
             if _has_errors(inj):
                 log(f"[api-football] API error su /injuries {day}: {inj.get('errors')}")
                 had_error = True

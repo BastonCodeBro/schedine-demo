@@ -172,14 +172,14 @@ EST_BOOK = "Stima (modello)"   # quote calcolate da noi, non offerte da un bookm
 EST_MARGIN = 0.07
 
 
-def _quick_probs(lh, la, ou_line):
-    ph, pa = _pmf(lh), _pmf(la)
+def _quick_probs(lh, la, ou_line, rho=-0.08):
+    mat = _matrix(lh, la, rho=rho)
     p1 = px = pov = 0.0
-    tot = 0.0
+    tot = sum(mat) or 1.0
     for i in range(_N):
+        row = i * _N
         for j in range(_N):
-            p = ph[i] * pa[j]
-            tot += p
+            p = mat[row + j]
             if i > j:
                 p1 += p
             elif i == j:
@@ -336,6 +336,8 @@ def settle_leg(mkt, sel, score):
                     return "void"
                 tot = score["hth"] + score["hta"]
             else:
+                if score.get("h") is None or score.get("a") is None:
+                    return "void"
                 tot = score["h"] + score["a"]
             line = float(m_ou.group(2))
             if tot == line:
@@ -347,6 +349,8 @@ def settle_leg(mkt, sel, score):
             return "void"
         m_side = re.fullmatch(r"([HA])OU(\d+(?:\.\d+)?)", str(mkt or ""))
         if m_side:
+            if score.get("h") is None or score.get("a") is None:
+                return "void"
             val = score["h"] if m_side.group(1) == "H" else score["a"]
             line = float(m_side.group(2))
             if val == line:
@@ -358,6 +362,8 @@ def settle_leg(mkt, sel, score):
             return "void"
         m_ah = re.fullmatch(r"AH([+-]?\d+(?:\.\d+)?)", str(mkt or ""))
         if m_ah:
+            if score.get("h") is None or score.get("a") is None:
+                return "void"
             line = float(m_ah.group(1))
             adj = score["h"] + line
             if adj == score["a"]:
@@ -371,12 +377,31 @@ def settle_leg(mkt, sel, score):
     if sel not in m.sels:
         return "void"
     if m.scope == "ht":
-        if score.get("hth") is None:
+        if score.get("hth") is None or score.get("hta") is None:
             return "void"
         h, a = score["hth"], score["hta"]
     else:
+        if score.get("h") is None or score.get("a") is None:
+            return "void"
         h, a = score["h"], score["a"]
     r = m.sels[sel](h, a)
     if r is None:
         return "void"
     return "won" if r else "lost"
+
+
+OPPOSITE_SIDE = {"1": "2", "2": "1", "over": "under", "under": "over"}
+
+
+def pick_side(market, sel):
+    """Direzione semantica di una giocata ('1', '2', 'over', 'under' o None), condivisa da social e podcast."""
+    m, s = str(market or ""), str(sel or "")
+    if m in ("1X2", "DNB", "HT1X2") or m.startswith("AH"):
+        return s if s in ("1", "2") else None
+    if m == "DC":
+        return "1" if s == "1X" else ("2" if s == "X2" else None)
+    if m == "COMBO" and s[:1] in ("1", "2"):
+        return s[:1]
+    if m.startswith(("OU", "HTOU")) or m == "GGNG":
+        return "over" if s in ("Over", "GG") else ("under" if s in ("Under", "NG") else None)
+    return None

@@ -522,41 +522,45 @@ def _hydrogen_left(db, now):
     return (db.get_meta("ai_blocked") or {}).get(PREFERRED, 0) <= now
 
 
-def update(db, cfg=None, budget_s=150, sync_mem=True):
-    """Scrive i post mancanti partendo da Hydrogen (poi i modelli di riserva, dal piu' potente);
-    se Hydrogen e' ancora disponibile riscrive con Hydrogen i post in corso scritti dalle riserve.
-    Restituisce il numero di testi salvati."""
+def update(db, cfg=None, budget_s=150, sync_mem=True, deadline=None):
+    """Scrive i post mancanti e le reazioni sulle schedine chiuse. Restituisce il numero di testi salvati."""
     ensure_table(db)
     if sync_mem:
         try:
             agent_memory.sync_factual_memory(db)
         except Exception as e:
             print(f"[post] memoria fattuale non aggiornata: {type(e).__name__}: {e}")
+    if deadline and time.time() >= deadline - 20:
+        return 0
+    if deadline:
+        budget_s = min(budget_s, max(20, int(deadline - time.time() - 10)))
+    try:
+        from . import usage
+        hidden = usage.bots_hidden()
+    except Exception:
+        hidden = set()
     now = time.time()
-    new_rows = db.q(
-        """SELECT s.* FROM slips s LEFT JOIN slip_posts p ON p.slip_id=s.id
-           WHERE (p.post IS NULL OR p.post='') AND (p.at IS NULL OR p.at < ?)
-             AND datetime(s.created_at) >= datetime('now', '-4 days')
-           ORDER BY s.id DESC LIMIT ?""", (now - RETRY_AFTER, MAX_POSTS))
-    settled = db.q(
-        """SELECT s.* FROM slips s LEFT JOIN slip_posts p ON p.slip_id=s.id
-           WHERE s.status!='pending' AND (p.reaction IS NULL OR p.reaction='')
-             AND COALESCE(p.tries, 0) < 3
-             AND datetime(s.settled_at) >= datetime('now', '-2 days')
-           ORDER BY s.settled_at DESC LIMIT ?""", (MAX_REACTIONS,))
+    new_rows = [
+        r for r in db.q(
+            """SELECT s.* FROM slips s LEFT JOIN slip_posts p ON p.slip_id=s.id
+               WHERE (p.post IS NULL OR p.post='') AND (p.at IS NULL OR p.at < ?)
+                 AND datetime(s.created_at) >= datetime('now', '-4 days')
+               ORDER BY s.id DESC LIMIT ?""", (now - RETRY_AFTER, MAX_POSTS + len(hidden) * 2))
+        if r.get("bot_id") not in hidden
+    ][:MAX_POSTS]
+    settled = [
+        r for r in db.q(
+            """SELECT s.* FROM slips s LEFT JOIN slip_posts p ON p.slip_id=s.id
+               WHERE s.status!='pending' AND (p.reaction IS NULL OR p.reaction='')
+                 AND COALESCE(p.tries, 0) < 3
+                 AND (p.at IS NULL OR p.at < ?)
+                 AND datetime(s.settled_at) >= datetime('now', '-2 days')
+               ORDER BY s.settled_at DESC LIMIT ?""", (now - RETRY_AFTER, MAX_REACTIONS + len(hidden) * 2))
+        if r.get("bot_id") not in hidden
+    ][:MAX_REACTIONS]
     saved = 0
     if new_rows or settled:
         saved += _write(db, cfg, new_rows, settled, now, budget_s, label="post", role="posts")
-
-    if _hydrogen_left(db, now):
-        ups = db.q(
-            """SELECT s.* FROM slips s JOIN slip_posts p ON p.slip_id=s.id
-               WHERE s.status='pending' AND p.post IS NOT NULL AND p.post!=''
-                 AND COALESCE(p.model, '') NOT LIKE ? AND datetime(s.created_at) >= datetime('now', '-3 days')
-               ORDER BY s.id DESC LIMIT ?""", (PREFERRED + "%", MAX_UPGRADES))
-        if ups:
-            saved += _write(db, cfg, ups, [], now, min(budget_s, 120), label="post-hydrogen", role="posts",
-                            only=(PREFERRED,), upgrade=True)
     return saved
 
 
@@ -636,7 +640,7 @@ def _write(db, cfg, rows, settled, now, budget_s, label, role, only=None, upgrad
                 db.conn.execute("UPDATE slip_posts SET reaction=?, model=COALESCE(model, ?) WHERE slip_id=?", (reacts[sid], mdl, sid))
                 saved += 1
             elif sid in set_ids:
-                db.conn.execute("UPDATE slip_posts SET tries=COALESCE(tries, 0)+1 WHERE slip_id=?", (sid,))
+                db.conn.execute("UPDATE slip_posts SET tries=COALESCE(tries, 0)+1, at=? WHERE slip_id=?", (now, sid))
         db.conn.commit()
     what = "riscritti con Hydrogen" if upgrade else "scritti"
     print(f"[{label}] {len(posts)} post e {len(reacts)} reazioni {what} ({model if data else 'nessun modello'})")
@@ -755,5 +759,10 @@ def _tidy(t, limit):
     t = safe_public_text(t)
     if len(t) > limit:
         cut = t[:limit]
-        t = cut[: max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? ")) + 1] or cut.rstrip() + "…"
+        # Non spezzare a meta' un tag cliccabile @[Nome](id)
+        last_at = cut.rfind("@[")
+        if last_at >= 0 and ")" not in cut[last_at:]:
+            cut = cut[:last_at].rstrip()
+        end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
+        t = cut[: end + 1] if end > limit * 0.4 else (cut.rstrip() + "…")
     return t

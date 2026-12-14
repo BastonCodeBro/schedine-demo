@@ -43,10 +43,15 @@ jobs:
         env:
           NPM_CONFIG_IGNORE_SCRIPTS: "true"
         run: |
-          for f in schedine/static/*.js schedine/static/js/*.js; do
+          for f in schedine/static/*.js schedine/static/js/*.js sveglia-cloudflare/src/index.js; do
             [ -f "$f" ] && node --check "$f"
           done
           python -m schedine.webassets "$RUNNER_TEMP/app.js" && node --check "$RUNNER_TEMP/app.js"
+          python -c "import pathlib, sys
+for p in [pathlib.Path(sys.argv[1]), pathlib.Path('schedine/static/admin.js')]:
+    txt = p.read_text(encoding='utf-8')
+    assert 'sb.from(' not in txt, f'sb.from( trovato in {p}'
+" "$RUNNER_TEMP/app.js"
           for f in schedine/static/*.css; do
             [ -f "$f" ] && npx --yes esbuild@0.24.0 "$f" --log-level=error > /dev/null && echo "ok $f"
           done
@@ -55,6 +60,6 @@ jobs:
         env:
           NPM_CONFIG_IGNORE_SCRIPTS: "true"
         run: |
-          for f in supabase/functions/_shared/*.ts supabase/functions/*/index.ts; do
-            npx --yes esbuild@0.24.0 "$f" --format=esm --log-level=error > /dev/null && echo "ok $f"
+          for f in supabase/functions/*/*.ts; do
+            [ -f "$f" ] && npx --yes esbuild@0.24.0 "$f" --format=esm --log-level=error > /dev/null && echo "ok $f"
           done

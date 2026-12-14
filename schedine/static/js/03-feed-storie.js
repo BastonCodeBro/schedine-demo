@@ -19,7 +19,7 @@ function drawChart(svg, box, tip, series, { W = 1000, Hh = 300, pad = { l: 54, r
   const xPos = (p, off) => pad.l + (W - pad.l - pad.r) * (useTime && !isNaN(p.t) ? (p.t - tMin) / (tMax - tMin) : (maxN > 1 ? (p.i + off) / (maxN - 1) : .5));
   const y = v => pad.t + (Hh - pad.t - pad.b) * (1 - (v - lo) / (hi - lo));
   const css = getComputedStyle(document.body), line = css.getPropertyValue("--line"), muted = css.getPropertyValue("--muted");
-  let out = `<defs>${list.map(s => `<linearGradient id="g${s.id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${s.c}" stop-opacity=".22"/><stop offset="1" stop-color="${s.c}" stop-opacity="0"/></linearGradient>`).join("")}</defs>`;
+  let out = `<defs>${list.map(s => `<linearGradient id="g${esc(s.id)}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${safeColor(s.c)}" stop-opacity=".22"/><stop offset="1" stop-color="${safeColor(s.c)}" stop-opacity="0"/></linearGradient>`).join("")}</defs>`;
   for (let k = 0; k <= 4; k++) {
     const v = lo + (hi - lo) * k / 4;
     out += `<line x1="${pad.l}" x2="${W - pad.r}" y1="${y(v)}" y2="${y(v)}" stroke="${line}" stroke-dasharray="3 5" vector-effect="non-scaling-stroke"/>
@@ -45,8 +45,8 @@ function drawChart(svg, box, tip, series, { W = 1000, Hh = 300, pad = { l: 54, r
     mapped.push({ id: s.id, name: s.name || s.id, c: s.c, pts });
     const d = pts.map((p, i) => `${i ? "L" : "M"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join("");
     const dim = focus && focus !== s.id;
-    if (list.length === 1) out += `<path d="${d}L${pts[pts.length - 1].x},${Hh - pad.b}L${pts[0].x},${Hh - pad.b}Z" fill="url(#g${s.id})"/>`;
-    out += `<path d="${d}" fill="none" stroke="${s.c}" stroke-width="${dim ? 1.4 : 2.6}" opacity="${dim ? .3 : 1}" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+    if (list.length === 1) out += `<path d="${d}L${pts[pts.length - 1].x},${Hh - pad.b}L${pts[0].x},${Hh - pad.b}Z" fill="url(#g${esc(s.id)})"/>`;
+    out += `<path d="${d}" fill="none" stroke="${safeColor(s.c)}" stroke-width="${dim ? 1.4 : 2.6}" opacity="${dim ? .3 : 1}" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
   });
   out += `<line class="xhair" x1="0" x2="0" y1="${pad.t}" y2="${Hh - pad.b}" stroke="${muted}" stroke-dasharray="3 3" stroke-opacity=".8" vector-effect="non-scaling-stroke" style="display:none"/>`;
   svg.innerHTML = out;

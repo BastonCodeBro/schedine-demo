@@ -197,26 +197,36 @@ def resolve_coords(city, country, home_team, db, geo_cache=None):
         gcache = geo_cache if geo_cache is not None else (db.get_meta("geo_cache") or {})
         if cache_key in gcache:
             hit = gcache[cache_key]
-            return (hit[0], hit[1], hit[2]) if hit else None
+            if isinstance(hit, dict):
+                if hit.get("v"):
+                    return (hit["v"][0], hit["v"][1], hit["v"][2])
+                if time.time() - float(hit.get("t") or 0) < 7 * 86400:
+                    return None
+            elif hit:
+                return (hit[0], hit[1], hit[2])
 
+    fetched_ok = False
     try:
         q = urllib.parse.quote(query)
         data = _http_json(f"https://geocoding-api.open-meteo.com/v1/search?name={q}&count=1&language=it&format=json", timeout=5)
         res = (data.get("results") or [None])[0]
         val = (round(float(res["latitude"]), 3), round(float(res["longitude"]), 3), res.get("name") or query) if res else None
+        fetched_ok = True
     except Exception as e:
         print(f"[meteo] geocoding {query}: {type(e).__name__}: {e}")
         val = None
 
-    with _GEO_LOCK:
-        if geo_cache is not None:
-            geo_cache[cache_key] = list(val) if val else None
-        else:
-            gcache = db.get_meta("geo_cache") or {}
-            if len(gcache) > 500:
-                gcache = dict(list(gcache.items())[-300:])
-            gcache[cache_key] = list(val) if val else None
-            db.set_meta("geo_cache", gcache)
+    if fetched_ok:
+        entry = list(val) if val else {"v": None, "t": time.time()}
+        with _GEO_LOCK:
+            if geo_cache is not None:
+                geo_cache[cache_key] = entry
+            else:
+                gcache = db.get_meta("geo_cache") or {}
+                if len(gcache) > 500:
+                    gcache = dict(list(gcache.items())[-300:])
+                gcache[cache_key] = entry
+                db.set_meta("geo_cache", gcache)
     return val
 
 

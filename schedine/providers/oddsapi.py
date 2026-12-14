@@ -79,12 +79,18 @@ def _norm(name):
     return " ".join(words)
 
 
+_GENERIC = {"city", "united", "real", "inter", "sporting", "athletic", "atletico", "saint", "san", "santa", "dynamo", "olympic", "olympique", "racing"}
+
+
 def _sim(a, b):
     a, b = _norm(a), _norm(b)
     if not a or not b:
         return 0.0
-    if a in b or b in a:
+    if a == b:
         return 1.0
+    shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
+    if len(shorter) >= 4 and shorter not in _GENERIC and re.search(rf"(?<![a-z0-9]){re.escape(shorter)}(?![a-z0-9])", longer):
+        return 0.92
     return difflib.SequenceMatcher(None, a, b).ratio()
 
 
@@ -192,9 +198,14 @@ def fetch_daily(db, key, espn_events, log=print):
     cache["odds"] = {k: v for k, v in (cache.get("odds") or {}).items() if ko_map.get(k, "9") > now_iso}
     cache["ko"] = {k: v for k, v in ko_map.items() if k in cache["odds"]}
     hour, wd = now_dt.hour, now_dt.weekday()
+    month = now_dt.strftime("%Y-%m")
     try:
         raw_rem = db.get_meta("api_remaining")
-        rem = MONTHLY_CREDITS if raw_rem is None else int(raw_rem)
+        rem_month = db.get_meta("oa_rem_month")
+        if raw_rem is None or (rem_month and rem_month != month):
+            rem = MONTHLY_CREDITS
+        else:
+            rem = int(raw_rem)
     except (TypeError, ValueError):
         rem = MONTHLY_CREDITS
     slot = "pm" if (wd in (4, 5, 6) and hour >= 15) else "am"
@@ -237,6 +248,7 @@ def fetch_daily(db, key, espn_events, log=print):
             spent += COST_PER_LEAGUE
             if remaining is not None:
                 db.set_meta("api_remaining", remaining)
+                db.set_meta("oa_rem_month", month)
             for oe in data:
                 t = datetime.strptime(oe["commence_time"][:19], "%Y-%m-%dT%H:%M:%S")
                 best, score = None, 0.0
@@ -244,10 +256,14 @@ def fetch_daily(db, key, espn_events, log=print):
                     k = datetime.strptime(ev["kickoff"][:19], "%Y-%m-%dT%H:%M:%S")
                     if abs((k - t).total_seconds()) > 5400:
                         continue
-                    s = _sim(oe["home_team"], ev["home"]) + _sim(oe["away_team"], ev["away"])
+                    sh = _sim(oe["home_team"], ev["home"])
+                    sa = _sim(oe["away_team"], ev["away"])
+                    if sh < 0.55 or sa < 0.55:
+                        continue
+                    s = sh + sa
                     if s > score:
                         best, score = ev, s
-                if best and score >= 1.0:
+                if best and score >= 1.25:
                     conv = _convert(oe)
                     if conv:
                         cache["odds"][best["id"]] = conv

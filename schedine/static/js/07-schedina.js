@@ -32,7 +32,7 @@ function togglePick(ev, market, sel, pick) {
   saveCart(); renderEvents(); renderSlipBox();
 }
 function renderEvents() {
-  const all = (CATALOG?.events || []).filter(ev => Date.parse(ev.kickoff) > Date.now() + 60_000);
+  const all = (CATALOG?.events || []).filter(ev => parseTS(ev.kickoff) > Date.now() + 60_000);
   const lMap = new Map(), dCounts = { "": all.length, "0": 0, "1": 0, "2": 0, "3+": 0 };
   for (const ev of all) {
     const lk = ev.league_key || ev.league;
@@ -129,19 +129,19 @@ function renderEvents() {
   if ($("evMoreBtn")) $("evMoreBtn").onclick = () => { evLimit += 25; renderEvents(); };
 }
 const SYS_PRESETS = {
-  "2/3": { ks: [2], label: "Sistema 2/3 (1 errore)" },
-  "trixie": { ks: [2, 3], label: "Trixie (3 doppie + 1 tripla)" },
-  "3/4": { ks: [3], label: "Sistema 3/4 (1 errore)" },
-  "2/4": { ks: [2], label: "Sistema 2/4 (2 errori)" },
-  "yankee": { ks: [2, 3, 4], label: "Yankee (11 colonne)" },
-  "4/5": { ks: [4], label: "Sistema 4/5 (1 errore)" },
-  "3/5": { ks: [3], label: "Sistema 3/5 (2 errori)" },
-  "5/6": { ks: [5], label: "Sistema 5/6 (1 errore)" },
-  "4/6": { ks: [4], label: "Sistema 4/6 (2 errori)" },
+  "2/3": { legs: 3, ks: [2], label: "Sistema 2/3 (1 errore)" },
+  "trixie": { legs: 3, ks: [2, 3], label: "Trixie (3 doppie + 1 tripla)" },
+  "3/4": { legs: 4, ks: [3], label: "Sistema 3/4 (1 errore)" },
+  "2/4": { legs: 4, ks: [2], label: "Sistema 2/4 (2 errori)" },
+  "yankee": { legs: 4, ks: [2, 3, 4], label: "Yankee (11 colonne)" },
+  "4/5": { legs: 5, ks: [4], label: "Sistema 4/5 (1 errore)" },
+  "3/5": { legs: 5, ks: [3], label: "Sistema 3/5 (2 errori)" },
+  "5/6": { legs: 6, ks: [5], label: "Sistema 5/6 (1 errore)" },
+  "4/6": { legs: 6, ks: [4], label: "Sistema 4/6 (2 errori)" },
 };
 function validSystemsFor(n) {
   if (n < 3) return [];
-  return Object.entries(SYS_PRESETS).filter(([, p]) => p.ks.every(k => k <= n) && p.ks.some(k => k < n)).map(([code, p]) => [code, p.label]);
+  return Object.entries(SYS_PRESETS).filter(([, p]) => p.legs === n).map(([code, p]) => [code, p.label]);
 }
 function calcSystemPreview(code, legs, stake) {
   const preset = SYS_PRESETS[code];
@@ -260,9 +260,18 @@ async function submitUserSlip() {
   if (!ME || !AUTH) { openAuthModal("login"); return; }
   const token = await ensureSession();
   if (!token) { openAuthModal("login"); return; }
+  const stNum = Number(String(stakeVal).replace(",", "."));
+  if (sysCode) {
+    const sp = calcSystemPreview(sysCode, CART, Number.isFinite(stNum) ? stNum : 0);
+    if (sp && sp.unitStake < 0.10) {
+      const minSt = Math.ceil(sp.columns * 10) / 100;
+      slipMsg = { err: true, text: `Importo troppo basso per questo sistema: servono almeno ${eur(minSt)} (0,10 € a colonna × ${sp.columns} colonne).` };
+      renderSlipBox();
+      return;
+    }
+  }
   if (prefOn("combibet_confirm_play", false)) {
-    const st = Number(String(stakeVal).replace(",", "."));
-    if (!confirm(`Giochi questa schedina con ${eur(st)}? I soldi vengono scalati subito dal saldo.`)) return;
+    if (!confirm(`Giochi questa schedina con ${eur(stNum)}? I soldi vengono scalati subito dal saldo.`)) return;
   }
   const btn = $("bsSubmit");
   btn.disabled = true; btn.textContent = "Invio…"; slipMsg = null;
@@ -271,14 +280,19 @@ async function submitUserSlip() {
       method: "POST",
       headers: { ...sbHeaders(token), "Content-Type": "application/json" },
       body: JSON.stringify({
-        stake: Number(String(stakeVal).replace(",", ".")),
+        stake: stNum,
         note: noteVal.trim() || null,
         system_code: sysCode || undefined,
         legs: CART.map(x => ({ event_id: x.event_id, market: x.market, selection: x.selection })),
       }),
     });
-    const d = await r.json();
-    if (!r.ok) throw new Error(d.error || "Errore nel salvataggio schedina");
+    const d = await safeJson(r);
+    if (!r.ok) {
+      const fallback = r.status === 429 ? "Stai inviando troppo in fretta: aspetta qualche secondo e riprova."
+        : r.status === 503 ? "Servizio temporaneamente occupato: riprova tra qualche secondo."
+        : "Errore nel salvataggio schedina";
+      throw new Error(d.error || fallback);
+    }
     CART = []; noteVal = ""; sysCode = ""; saveCart();
     // i soldi si scalano subito anche a schermo, senza aspettare il ricaricamento dei dati
     if (ME && Number.isFinite(Number(d.bankroll))) { ME.bankroll = Number(d.bankroll); renderAuthBar(); }
@@ -371,7 +385,8 @@ function formatPlayerSlipsWhatsApp(d, rows) {
 function formatCartWhatsApp() {
   const totOdds = CART.reduce((a, x) => a * x.odds, 1);
   const stake = Math.max(0, Number(String(stakeVal).replace(",", ".")) || 0);
-  const kind = CART.length === 1 ? "Singola" : `Multipla x${CART.length}`;
+  const sysPrev = sysCode ? calcSystemPreview(sysCode, CART, stake) : null;
+  const kind = sysPrev ? sysPrev.label : (CART.length === 1 ? "Singola" : `Multipla x${CART.length}`);
   const author = ME ? ME.username : "La mia bozza";
   const lines = [
     `⚽ *CombiBet* · Schedina di *${author}* (${kind})`,
@@ -382,7 +397,11 @@ function formatCartWhatsApp() {
     lines.push(`  *${pickText(x)}* @ ${odd(x.odds)}`);
   }
   lines.push("");
-  lines.push(`💶 Importo: ${eur(stake)} · Quota tot: *${odd(totOdds)}* · Vincita pot: *${eur(stake * totOdds)}*`);
+  if (sysPrev) {
+    lines.push(`💶 Importo: ${eur(stake)} (${sysPrev.columns} col. × ${eur(sysPrev.unitStake)}) · Quota media: *${odd(sysPrev.effectiveOdds)}* · Vincita max: *${eur(sysPrev.maxPayout)}*`);
+  } else {
+    lines.push(`💶 Importo: ${eur(stake)} · Quota tot: *${odd(totOdds)}* · Vincita pot: *${eur(stake * totOdds)}*`);
+  }
   if (noteVal.trim()) lines.push(`💬 ${noteVal.trim().slice(0, 160)}`);
   lines.push("");
   lines.push(`🔗 Gioca su CombiBet: ${PUBLIC_URL}`);
@@ -391,7 +410,7 @@ function formatCartWhatsApp() {
 
 function playableEvents() {
   const lim = Date.now() + 60_000;
-  return new Map((CATALOG?.events || []).filter(ev => Date.parse(ev.kickoff) > lim).map(ev => [ev.id, ev]));
+  return new Map((CATALOG?.events || []).filter(ev => parseTS(ev.kickoff) > lim).map(ev => [ev.id, ev]));
 }
 function copyableLegs(s, evMap = playableEvents()) {
   if (safeStatus(s.status) !== "pending") return [];

@@ -16,6 +16,7 @@ import android.util.Base64;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -63,6 +64,8 @@ public class MainActivity extends Activity {
     /** Pagina principale aperta nella WebView: il ponte CombiBetNative risponde solo alle pagine del sito CombiBet. */
     private volatile String currentUrl = HOME_URL;
     private static final int REQ_NOTIF = 4107;
+    private static final int REQ_FILE_CHOOSER = 4108;
+    private ValueCallback<Uri[]> filePathCallback;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -81,7 +84,7 @@ public class MainActivity extends Activity {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(false);
+        settings.setAllowContentAccess(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setSupportMultipleWindows(true);
         settings.setUserAgentString(settings.getUserAgentString() + " CombiBetApp/" + BuildConfig.VERSION_NAME);
@@ -144,6 +147,27 @@ public class MainActivity extends Activity {
                     }
                 }
                 return false;
+            }
+
+            @Override
+            @SuppressWarnings("deprecation")
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (filePathCallback != null) {
+                    filePathCallback.onReceiveValue(null);
+                    filePathCallback = null;
+                }
+                filePathCallback = callback;
+                try {
+                    Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("image/*");
+                    startActivityForResult(Intent.createChooser(intent, "Scegli un'immagine"), REQ_FILE_CHOOSER);
+                    return true;
+                } catch (Exception e) {
+                    filePathCallback = null;
+                    callback.onReceiveValue(null);
+                    return false;
+                }
             }
         });
 
@@ -266,7 +290,14 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (webView != null) webView.onResume();
+        if (webView != null) {
+            webView.onResume();
+            String pendingTok = getSharedPreferences("combibet", MODE_PRIVATE).getString("cb_fcm_pending", null);
+            if (pendingTok != null && !pendingTok.isEmpty() && currentUrl != null && currentUrl.startsWith(HOME_URL)) {
+                getSharedPreferences("combibet", MODE_PRIVATE).edit().remove("cb_fcm_pending").apply();
+                pushToJs(true, pendingTok, "granted", true);
+            }
+        }
     }
 
     @Override
@@ -277,6 +308,10 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (filePathCallback != null) {
+            filePathCallback.onReceiveValue(null);
+            filePathCallback = null;
+        }
         ioExecutor.shutdownNow();
         if (webView != null) {
             webView.removeJavascriptInterface(JS_BRIDGE_NAME);
@@ -292,9 +327,47 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    @SuppressWarnings("deprecation")
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_FILE_CHOOSER) return;
+        ValueCallback<Uri[]> cb = filePathCallback;
+        filePathCallback = null;
+        if (cb == null) return;
+        Uri[] results = null;
+        if (resultCode == RESULT_OK && data != null) {
+            Uri single = data.getData();
+            if (single != null) {
+                results = new Uri[]{single};
+            } else if (data.getClipData() != null && data.getClipData().getItemCount() > 0) {
+                ClipData clip = data.getClipData();
+                results = new Uri[clip.getItemCount()];
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    results[i] = clip.getItemAt(i).getUri();
+                }
+            }
+        }
+        cb.onReceiveValue(results);
+    }
+
+    @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        if (intent != null && webView != null
+                && authReturnUrl(intent) == null
+                && openInAppUrl(intent) == null
+                && intent.getStringExtra(PushService.EXTRA_URL) != null
+                && currentUrl != null && currentUrl.startsWith(HOME_URL)) {
+            String rawNid = intent.getStringExtra(PushService.EXTRA_URL);
+            intent.removeExtra(PushService.EXTRA_URL);
+            String nid = (rawNid != null && rawNid.matches("[0-9]{1,18}")) ? rawNid : "1";
+            String js = !"1".equals(nid)
+                    ? "if(typeof openNotifById==='function'){openNotifById('" + nid + "');}else{location.href='" + HOME_URL + "?notif=" + nid + "';}"
+                    : "if(typeof openNotifModal==='function'){if(typeof loadNotifications==='function'&&typeof ME!=='undefined'&&ME)loadNotifications();openNotifModal();}else{location.href='" + HOME_URL + "?notif=1';}";
+            webView.evaluateJavascript(js, null);
+            return;
+        }
         String authUrl = startUrl(intent);
         if (authUrl != null && webView != null) {
             webView.loadUrl(authUrl);
@@ -342,6 +415,7 @@ public class MainActivity extends Activity {
             CombiBetApp.initFirebase(this);
             FirebaseMessaging.getInstance().getToken().addOnCompleteListener(task -> {
                 if (task.isSuccessful() && task.getResult() != null) {
+                    getSharedPreferences("combibet", MODE_PRIVATE).edit().remove("cb_fcm_pending").apply();
                     pushToJs(true, task.getResult(), "granted", silent);
                 } else {
                     pushToJs(false, null, "error", silent);

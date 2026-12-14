@@ -8,7 +8,6 @@ from .base import (
     _model_prob,
     _unique_by_event,
     news_adj,
-    record_market_use,
 )
 
 
@@ -107,7 +106,7 @@ class Davide(Bot):
             if not 1.35 <= c.odds <= 2.90:
                 continue
             eid = c.event["id"]
-            if eid in used or not _decision_ok(c.event, ctx):
+            if eid in used or not _decision_ok(c.event, ctx) or eid not in decisions:
                 continue
             dec = decisions[eid]
             checks = dec.get("checks") or {}
@@ -237,5 +236,4 @@ class Davide(Bot):
                 sm=_avg_sm(picks, lambda x: x[5]),
                 kind_label="Doppia Calibrata",
             ))
-        record_market_use(ctx, self.id, [c for _, legs, _, _ in out for c in legs])
         return out

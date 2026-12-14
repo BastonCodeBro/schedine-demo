@@ -20,6 +20,33 @@ function rememberUser(id, color, avatar) {
   if (color) COLORS[id] = safeColor(color);
   if (avatar !== undefined) USER_AV.set(id, avatar || "");
 }
+let SOC_CMT_BY_KEY = new Map(), SOC_SH_BY_KEY = new Map(), UCMT_BY_KEY = new Map(), USH_BY_KEY = new Map();
+function rebuildSocialIndex() {
+  SOC_CMT_BY_KEY = new Map();
+  SOC_SH_BY_KEY = new Map();
+  UCMT_BY_KEY = new Map();
+  USH_BY_KEY = new Map();
+  for (const it of SOCIAL || []) {
+    if (!it.post_key) continue;
+    if (it.kind === "comment") {
+      const arr = SOC_CMT_BY_KEY.get(it.post_key);
+      if (arr) arr.push(it); else SOC_CMT_BY_KEY.set(it.post_key, [it]);
+    } else if (it.kind === "share") {
+      const arr = SOC_SH_BY_KEY.get(it.post_key);
+      if (arr) arr.push(it); else SOC_SH_BY_KEY.set(it.post_key, [it]);
+    }
+  }
+  for (const c of UCOMMENTS || []) {
+    if (!c.post_key) continue;
+    const arr = UCMT_BY_KEY.get(c.post_key);
+    if (arr) arr.push(c); else UCMT_BY_KEY.set(c.post_key, [c]);
+  }
+  for (const x of USHARES || []) {
+    if (!x.post_key) continue;
+    const arr = USH_BY_KEY.get(x.post_key);
+    if (arr) arr.push(x); else USH_BY_KEY.set(x.post_key, [x]);
+  }
+}
 async function loadSocial() {
   try { const d = await api("api/social"); SOCIAL = Array.isArray(d) ? d : []; } catch (e) { SOCIAL = []; }
   loadFollows().catch(() => {});
@@ -39,6 +66,7 @@ async function loadSocial() {
     rememberUser(x.user_id, x.profiles.color, x.profiles.avatar);
     return normUserSlip(x, { id: x.user_id, username: x.profiles.username });
   });
+  rebuildSocialIndex();
 }
 function postByKey(key) {
   const i = String(key || "").lastIndexOf(":");
@@ -136,7 +164,10 @@ function attachMentions(el) {
 function encodeMentions(el, text) {
   let out = String(text || "");
   const names = [...((el && el._mentions) || new Map()).entries()].sort((a, b) => b[0].length - a[0].length);
-  for (const [name, id] of names) out = out.split("@" + name).join(`@[${name}](${id})`);
+  for (const [name, id] of names) {
+    const escRe = String(name).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    out = out.replace(new RegExp(`@${escRe}(?![\\p{L}\\p{N}_])`, "gu"), `@[${name}](${id})`);
+  }
   return out;
 }
 document.addEventListener("focusin", e => {
@@ -226,13 +257,11 @@ function authorName(id) {
 }
 function threadFor(key) {
   const all = [];
-  for (const it of SOCIAL) {
-    if (it.kind === "comment" && it.post_key === key)
-      all.push({ ref: "a:" + it.id, parent: it.parent_ref, id: it.bot_id, name: it.bot_name, bot: true, text: it.text, t: it.created_at });
+  for (const it of (SOC_CMT_BY_KEY.get(key) || [])) {
+    all.push({ ref: "a:" + it.id, parent: it.parent_ref, id: it.bot_id, name: it.bot_name, bot: true, text: it.text, t: it.created_at });
   }
-  for (const c of UCOMMENTS) {
-    if (c.post_key === key)
-      all.push({ ref: "u:" + c.id, parent: c.parent_ref, id: c.user_id, name: c.username || "Giocatore", bot: false, text: c.body, t: c.created_at, mine: Boolean(ME && c.user_id === ME.id), uid: c.id });
+  for (const c of (UCMT_BY_KEY.get(key) || [])) {
+    all.push({ ref: "u:" + c.id, parent: c.parent_ref, id: c.user_id, name: c.username || "Giocatore", bot: false, text: c.body, t: c.created_at, mine: Boolean(ME && c.user_id === ME.id), uid: c.id });
   }
   all.sort((a, b) => parseTS(a.t) - parseTS(b.t));
   const byRef = new Map(all.map(x => [x.ref, x]));
@@ -251,8 +280,8 @@ function threadFor(key) {
 }
 function sharesFor(key) {
   const out = [];
-  for (const it of SOCIAL) if (it.kind === "share" && it.post_key === key) out.push({ id: it.bot_id, name: it.bot_name, bot: true });
-  for (const x of USHARES) if (x.post_key === key) out.push({ id: x.user_id, name: x.username || "Giocatore", bot: false });
+  for (const it of (SOC_SH_BY_KEY.get(key) || [])) out.push({ id: it.bot_id, name: it.bot_name, bot: true });
+  for (const x of (USH_BY_KEY.get(key) || [])) out.push({ id: x.user_id, name: x.username || "Giocatore", bot: false });
   return out;
 }
 function cmtHTML(x, key, isReply) {
@@ -272,7 +301,7 @@ function cmtHTML(x, key, isReply) {
 function socialBlock(key) {
   const th = threadFor(key), nC = th.all.length, open = OPEN_THREADS.has(key);
   const shares = sharesFor(key);
-  const myShare = Boolean(ME && USHARES.some(x => x.post_key === key && x.user_id === ME.id));
+  const myShare = Boolean(ME && (USH_BY_KEY.get(key) || []).some(x => x.user_id === ME.id));
   const tops = open ? th.tops : th.tops.slice(-2);
   const shown = tops.reduce((n, t) => n + 1 + (open ? (th.kids.get(t.ref) || []).length : 0), 0);
   const list = tops.map(t => cmtHTML(t, key, false) + (open
@@ -438,7 +467,8 @@ function shareHTML(x) {
     </div>`;
   } else {
     const o = res.slip, oc = col(o.bot_id), ok = res.isBot ? "bot" : "user";
-    const kind = o.system?.short ? o.system.short : `Multipla da ${(o.legs || []).length}`;
+    const nLegs = (o.legs || []).length;
+    const kind = o.system?.short ? o.system.short : (nLegs === 1 ? "Singola" : `Multipla da ${nLegs}`);
     const story = slipStory(o, res.isBot), stKey = safeStatus(o.status);
     sub = `ha condiviso la schedina di <button type="button" class="name-link" data-open-bot="${esc(o.bot_id)}" data-kind="${ok}">${esc(o.bot_name)}</button>`;
     card = `<div class="shared-card" style="--c:${oc}" data-open-post="${esc(x.key)}" role="link" tabindex="0" aria-label="Apri il post condiviso">
@@ -488,6 +518,7 @@ async function sendComment(form) {
     if (!r.ok) throw new Error((d && d.message) || "Commento non inviato, riprova");
     const row = Array.isArray(d) ? d[0] : d;
     UCOMMENTS.unshift({ ...row, username: ME.username, avatar: ME.avatar || "", color: ME.color });
+    rebuildSocialIndex();
     delete DRAFTS[key]; delete REPLY_TO[key];
     rerenderSocial(key);
   } catch (e) { btn.disabled = false; showSocErr(form, e.message); }
@@ -507,6 +538,7 @@ async function sendShare(form) {
     if (!r.ok) throw new Error((d && d.message) || "Condivisione non riuscita, riprova");
     const row = Array.isArray(d) ? d[0] : d;
     USHARES.unshift({ ...row, username: ME.username, avatar: ME.avatar || "", color: ME.color });
+    rebuildSocialIndex();
     SHARE_BOX = null;
     loadFeed();
     rerenderSocial(key);
@@ -518,6 +550,7 @@ async function undoShare(key) {
   await fetch(`${SB_URL}/rest/v1/post_shares?post_key=eq.${encodeURIComponent(key)}&user_id=eq.${encodeURIComponent(ME.id)}`,
     { method: "DELETE", headers: sbHeaders(token) }).catch(() => {});
   USHARES = USHARES.filter(x => !(x.post_key === key && x.user_id === ME.id));
+  rebuildSocialIndex();
   loadFeed();
   rerenderSocial(key);
 }
@@ -527,6 +560,7 @@ async function deleteComment(id, key) {
   await fetch(`${SB_URL}/rest/v1/post_comments?id=eq.${encodeURIComponent(id)}&user_id=eq.${encodeURIComponent(ME.id)}`,
     { method: "DELETE", headers: sbHeaders(token) }).catch(() => {});
   UCOMMENTS = UCOMMENTS.filter(x => String(x.id) !== String(id));
+  rebuildSocialIndex();
   rerenderSocial(key);
 }
 document.addEventListener("click", e => {

@@ -671,9 +671,9 @@ def _fix_old_tags(db, bots):
     people = {NAMES[b]: b for b in bots if b in NAMES}
     n = 0
     with db.lock:
-        for r in db.q("""SELECT id, text, parent_ref, ref FROM social WHERE text LIKE '%@%'
+        for r in db.q("""SELECT id, bot_id, text, parent_ref, ref FROM social WHERE text LIKE '%@%'
                          AND datetime(created_at) >= datetime('now', '-10 days')"""):
-            new = dedupe_tags(_encode_tags(fix_llm_tags(r["text"]), people))
+            new = _strip_self_tags(dedupe_tags(_encode_tags(fix_llm_tags(r["text"]), people)), r["bot_id"])
             if r["parent_ref"]:
                 try:
                     ref = json.loads(r["ref"] or "{}")
@@ -839,7 +839,7 @@ def react_round(db, bots, rng, open_legs=None, sb_data=None):
     return saved
 
 
-def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True):
+def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True, deadline=None):
     """Un giro di vita social: decide chi scrive cosa, fa scrivere i testi a Gemini e li salva."""
     ensure_tables(db)
     if sync_mem:
@@ -847,6 +847,10 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True):
             agent_memory.sync_factual_memory(db)
         except Exception as e:
             print(f"[social] memoria fattuale non aggiornata: {type(e).__name__}: {e}")
+    if deadline and time.time() >= deadline - 20:
+        return 0
+    if deadline:
+        budget_s = min(budget_s, max(20, int(deadline - time.time() - 10)))
     rng = rng or random.Random()
     try:
         from . import usage
@@ -854,6 +858,7 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True):
     except Exception:
         hidden = set()
     bots = [r["id"] for r in db.q("SELECT id FROM bots") if r["id"] in PERSONAS and r["id"] not in hidden]
+    bots_set = set(bots)
     if not bots:
         return 0
     try:
@@ -868,19 +873,38 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True):
         if l["bot_id"] in open_legs:
             open_legs[l["bot_id"]].append(l)
 
-    # Fetch unico delle tabelle Supabase e dei punteggi live (FUORI da db.lock!)
-    sb_counts_raw = _sb("follow_counts?select=target,followers", on_err=False)
+    # Fetch parallelo delle tabelle Supabase e dei punteggi live (FUORI da db.lock!)
+    from concurrent.futures import ThreadPoolExecutor
+    fetch_jobs = {
+        "counts": lambda: _sb("follow_counts?select=target,followers", on_err=False),
+        "follows": lambda: _sb("user_follows?select=follower,target,created_at,profiles(username)&order=created_at.desc&limit=300"),
+        "comments": lambda: _sb("social_comments?select=*&order=id.desc&limit=120"),
+        "posts": lambda: _sb("user_posts?select=id,user_id,body,created_at,profiles(username)&order=id.desc&limit=40"),
+        "shares": lambda: _sb("social_shares?select=id,post_key,user_id,body,created_at,username&order=id.desc&limit=60"),
+        "slips": lambda: _sb("user_slips?select=id,user_id,status,note,stake,total_odds,payout,created_at,settled_at,"
+                             "user_legs(*),profiles(username)&order=id.desc&limit=100"),
+        "users": lambda: _sb("leaderboard_users?select=id,username,equity,start_bankroll,n,created_at&order=created_at.desc&limit=200"),
+        "live": _live_scores,
+    }
+    fetched = {}
+    with ThreadPoolExecutor(max_workers=6) as fpool:
+        futs = {k: fpool.submit(fn) for k, fn in fetch_jobs.items()}
+        for k, fut in futs.items():
+            try:
+                fetched[k] = fut.result()
+            except Exception:
+                fetched[k] = False if k == "counts" else ({} if k == "live" else [])
+    sb_counts_raw = fetched["counts"]
     sb_counts_ok = isinstance(sb_counts_raw, list)
     sb_counts = sb_counts_raw if sb_counts_ok else []
-    fol_rows = _sb("user_follows?select=follower,target,created_at,profiles(username)&order=created_at.desc&limit=300")
-    sb_comments = _sb("social_comments?select=*&order=id.desc&limit=120")
-    sb_posts = _sb("user_posts?select=id,user_id,body,created_at,profiles(username)&order=id.desc&limit=40")
-    sb_shares = _sb("social_shares?select=id,post_key,user_id,body,created_at,username&order=id.desc&limit=60")
-    sb_slips = _sb("user_slips?select=id,user_id,status,note,stake,total_odds,payout,created_at,settled_at,"
-                   "user_legs(*),profiles(username)&order=id.desc&limit=100")
-    sb_users = _sb("leaderboard_users?select=id,username,equity,start_bankroll,n,created_at&order=created_at.desc&limit=200")
+    fol_rows = fetched["follows"] or []
+    sb_comments = fetched["comments"] or []
+    sb_posts = fetched["posts"] or []
+    sb_shares = fetched["shares"] or []
+    sb_slips = fetched["slips"] or []
+    sb_users = fetched["users"] or []
     sb_slips_by_id = {u.get("id"): u for u in sb_slips if u.get("id") is not None}
-    live = _live_scores()
+    live = fetched["live"] or {}
 
     try:
         nr = react_round(db, bots, rng, open_legs,
@@ -1434,13 +1458,15 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True):
     n_sh = 0
     for s in db.q("""SELECT s.*, p.post FROM slips s LEFT JOIN slip_posts p ON p.slip_id=s.id
                      WHERE datetime(s.created_at) >= datetime('now', '-8 hours') ORDER BY s.id DESC"""):
+        if n_sh >= MAX_SHARES:
+            break
         key = f"share-check:{s['id']}"
-        if _done(db, key) or s["bot_id"] not in PERSONAS:
+        if _done(db, key) or s["bot_id"] not in bots_set:
             continue
         legs = _legs(db, s["id"])
         picked_share = False
         for b in rng.sample(bots, len(bots)):
-            if b == s["bot_id"] or n_sh >= MAX_SHARES:
+            if b == s["bot_id"]:
                 continue
             rel, match, my_pk = _relation_detail(open_legs[b], legs)
             if rel == "accordo" and rng.random() < 0.55:
@@ -1455,8 +1481,10 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True):
         if not picked_share:
             _mark(db, key)
     for p_aud in daily_posts:
+        if n_sh >= MAX_SHARES:
+            break
         pid, pbot = p_aud.get("id"), p_aud.get("bot_id")
-        if not pid or pbot not in PERSONAS:
+        if not pid or pbot not in bots_set:
             continue
         key = f"share-check:audio:{pid}"
         if _done(db, key):
@@ -1466,7 +1494,7 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True):
                   for pk in (p_aud.get("picks") or [])]
         picked_share = False
         for b in rng.sample(bots, len(bots)):
-            if b == pbot or n_sh >= MAX_SHARES:
+            if b == pbot:
                 continue
             rel, match, my_pk = _relation_detail(open_legs[b], p_legs)
             if rel == "accordo" and rng.random() < 0.45:
@@ -1816,7 +1844,7 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True):
                 if side:
                     known_teams.add(short_team(side))
 
-    texts, skipped_ids, all_memories, models_used = {}, set(), [], []
+    texts, model_by_tid, skipped_ids, all_memories, models_used = {}, {}, set(), [], []
     t_start = time.time()
     for bi, batch in enumerate(batches):
         rem_s = budget_s - (time.time() - t_start)
@@ -1873,6 +1901,8 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True):
                     print(f"[social] scartato testo ripetitivo di {t_obj['bot']}: {txt[:80]}")
                     continue
                 texts[tid] = txt
+                if model:
+                    model_by_tid[tid] = str(model)[:60]
                 if t_obj:
                     recent_by_bot.setdefault(t_obj["bot"], []).insert(0, txt)
             for rec in (data.get("ricordi") or [])[:12]:
@@ -1880,7 +1910,7 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True):
                     all_memories.append(rec)
 
     saved = 0
-    mdl = models_used[0] if models_used else None
+    mdl_default = models_used[0] if models_used else None
     with db.lock:
         for t in ordered_tasks:
             txt = texts.get(t["id"])
@@ -1901,13 +1931,14 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True):
             db.conn.execute("""INSERT INTO social(kind, bot_id, post_key, parent_ref, text, ref, created_at, model)
                                VALUES(?,?,?,?,?,?,?,?)""",
                             (t["kind"], t["bot"], t["post_key"], t["parent_ref"], txt,
-                             json.dumps(t["ref"], ensure_ascii=False), _now_iso(), mdl))
+                             json.dumps(t["ref"], ensure_ascii=False), _now_iso(), model_by_tid.get(t["id"], mdl_default)))
             if t.get("done_key"):
                 _mark(db, t["done_key"])
                 db.conn.execute("DELETE FROM social_tries WHERE key=?", (t["done_key"],))
             saved += 1
         db.conn.execute("DELETE FROM social WHERE datetime(created_at) < datetime('now', '-10 days')")
-        db.conn.execute("DELETE FROM social_done WHERE at < ?", (time.time() - 12 * 86400,))
+        db.conn.execute("DELETE FROM social_done WHERE at < ? AND key NOT LIKE 'fb:%'", (time.time() - 12 * 86400,))
+        db.conn.execute("DELETE FROM social_tries WHERE n >= 3")
         db.conn.commit()
     # Aggiorna la memoria degli agenti sulle persone con cui hanno appena parlato e sui ricordi estratti (risolvendo UUID!)
     try:

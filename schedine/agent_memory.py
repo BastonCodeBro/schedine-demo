@@ -29,10 +29,17 @@ MAX_PEOPLE = 40
 MAX_RIVALS = 10
 
 
+_ENSURED_CONNS = set()
+
+
 def ensure_table(db):
+    cid = id(db.conn)
+    if cid in _ENSURED_CONNS:
+        return
     with db.lock:
         db.conn.execute(SCHEMA_SQL)
         db.conn.commit()
+    _ENSURED_CONNS.add(cid)
 
 
 def _loads(raw, default):
@@ -358,7 +365,17 @@ def sync_factual_memory(db, force=False):
                     break
 
         existing_ids = {e.get("id") for e in mem["episodic"] if isinstance(e, dict) and e.get("id")}
+        # Evita loop di evizione: non re-inserire schedine con id <= massimo gia' registrato in memoria
+        max_seen_slip = 0
+        for eid_str in existing_ids:
+            if isinstance(eid_str, str) and eid_str.startswith("slip:"):
+                try:
+                    max_seen_slip = max(max_seen_slip, int(eid_str.split(":", 1)[1]))
+                except ValueError:
+                    pass
         for s in reversed(recent[:8]):
+            if int(s["id"]) <= max_seen_slip:
+                continue
             ev_key = f"slip:{s['id']}"
             if ev_key in existing_ids:
                 continue
@@ -547,6 +564,23 @@ def record_user_interaction(db, bot_id, user_id, username, user_text="", bot_rep
     if not key:
         return
     cur = people.get(key) or {"name": username or "Giocatore", "interactions": 0, "notes": []}
+    # Se arriva user_id e prima esisteva un record legacy salvato solo sotto username, uniscilo e rimuovi il duplicato
+    if user_id and username:
+        uid_s = str(user_id).strip()
+        uname_low = str(username).strip().lower()
+        if key == uid_s:
+            for legacy_k in list(people.keys()):
+                if legacy_k != uid_s and legacy_k.strip().lower() == uname_low:
+                    leg = people.pop(legacy_k) or {}
+                    cur["interactions"] = int(cur.get("interactions") or 0) + int(leg.get("interactions") or 0)
+                    merged_notes = list(dict.fromkeys((leg.get("notes") or []) + (cur.get("notes") or [])))
+                    if merged_notes:
+                        cur["notes"] = merged_notes[-4:]
+                    if not cur.get("last_user_msg") and leg.get("last_user_msg"):
+                        cur["last_user_msg"] = leg["last_user_msg"]
+                    if not cur.get("last_bot_reply") and leg.get("last_bot_reply"):
+                        cur["last_bot_reply"] = leg["last_bot_reply"]
+                    break
     if username:
         cur["name"] = str(username)[:40]
     cur["interactions"] = int(cur.get("interactions") or 0) + 1

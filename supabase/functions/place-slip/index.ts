@@ -1,5 +1,6 @@
-import { createClient } from "npm:@supabase/supabase-js@2";
-import { corsHeaders, jsonFor } from "../_shared/http.ts";
+import { corsHeaders, getAdminClient, installApiLog, jsonFor } from "../_shared/http.ts";
+
+installApiLog("place-slip");
 
 const EVENTS_URL = "https://bastoncodebro.github.io/schedine-demo/data/events.json";
 const json = jsonFor();
@@ -20,11 +21,20 @@ type Catalog = {
 let cacheData: Catalog | null = null;
 let cacheAt = 0;
 
+class UpstreamError extends Error {}
+
 async function loadCatalog(): Promise<Catalog> {
   if (cacheData && Date.now() - cacheAt < 45_000) return cacheData;
-  const r = await fetch(`${EVENTS_URL}?t=${Date.now()}`, { signal: AbortSignal.timeout(10_000) });
-  if (!r.ok) throw new Error("Palinsesto temporaneamente non disponibile");
-  cacheData = await r.json();
+  let r: Response;
+  try {
+    r = await fetch(`${EVENTS_URL}?t=${Date.now()}`, { signal: AbortSignal.timeout(10_000) });
+  } catch (_e) {
+    throw new UpstreamError("Palinsesto temporaneamente non disponibile");
+  }
+  if (!r.ok) throw new UpstreamError("Palinsesto temporaneamente non disponibile");
+  const d = await r.json().catch(() => null);
+  if (!d || !Array.isArray(d.events)) throw new UpstreamError("Palinsesto temporaneamente non disponibile");
+  cacheData = d;
   cacheAt = Date.now();
   return cacheData!;
 }
@@ -54,18 +64,23 @@ function combinations(n: number, k: number, start = 0, cur: number[] = [], out: 
   return out;
 }
 
-function buildSystemSpec(code: string, oddsList: number[], totalStake: number) {
+function buildSystemSpec(code: string, oddsList: number[], totalStake: number): { spec?: any; error?: string } {
   const preset = SYSTEM_PRESETS[code];
-  if (!preset) return null;
+  if (!preset) return { error: "Sistema sconosciuto" };
   const n = oddsList.length;
-  if (n !== preset.legs || preset.ks.some((k) => k > n)) return null;
+  if (n !== preset.legs || preset.ks.some((k) => k > n)) {
+    return { error: `Il sistema ${preset.short} richiede esattamente ${preset.legs} partite` };
+  }
   const cols: number[][] = [];
   for (const k of preset.ks) {
     combinations(n, k, 0, [], cols);
   }
-  if (!cols.length || cols.length > 60) return null;
+  if (!cols.length || cols.length > 60) return { error: "Sistema non valido" };
   const unitStake = totalStake / cols.length;
-  if (unitStake < 0.1) return null;
+  if (unitStake < 0.1) {
+    const minStake = Math.ceil(cols.length * 0.1 * 100) / 100;
+    return { error: `Puntata minima per colonna: 0,10 € (minimo ${minStake.toFixed(2).replace(".", ",")} € per ${cols.length} colonne)` };
+  }
   let sumMult = 0;
   for (const col of cols) {
     let p = 1;
@@ -75,18 +90,20 @@ function buildSystemSpec(code: string, oddsList: number[], totalStake: number) {
   const effectiveOdds = Math.round((sumMult / cols.length) * 100) / 100;
   const maxPayout = Math.round(unitStake * sumMult * 100) / 100;
   return {
-    kind: "system",
-    code,
-    short: preset.short,
-    name: preset.name,
-    ks: preset.ks,
-    legs: n,
-    columns: cols.length,
-    unit_stake: Math.round(unitStake * 10000) / 10000,
-    effective_odds: effectiveOdds,
-    max_payout: maxPayout,
-    min_hits: Math.min(...preset.ks),
-    cols,
+    spec: {
+      kind: "system",
+      code,
+      short: preset.short,
+      name: preset.name,
+      ks: preset.ks,
+      legs: n,
+      columns: cols.length,
+      unit_stake: Math.round(unitStake * 10000) / 10000,
+      effective_odds: effectiveOdds,
+      max_payout: maxPayout,
+      min_hits: Math.min(...preset.ks),
+      cols,
+    },
   };
 }
 
@@ -99,23 +116,11 @@ Deno.serve(async (req: Request) => {
     const token = authHeader.replace(/^Bearer\s+/i, "").trim();
     if (!token) return json(req, { error: "Devi accedere per giocare una schedina" }, 401);
 
-    const admin = createClient(
-      Deno.env.get("SUPABASE_URL") ?? "",
-      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "",
-    );
+    const admin = getAdminClient();
 
     const { data: authData, error: authErr } = await admin.auth.getUser(token);
     if (authErr || !authData?.user) {
       return json(req, { error: "Sessione scaduta: accedi di nuovo" }, 401);
-    }
-
-    const { data: allowed, error: rlErr } = await admin.rpc("check_rate_limit", {
-      p_bucket: `slip:${authData.user.id}`,
-      p_limit: 30,
-      p_window_sec: 3600,
-    });
-    if (!rlErr && allowed === false) {
-      return json(req, { error: "Hai raggiunto il limite orario di schedine (30/ora)." }, 429);
     }
 
     const body = await req.json().catch(() => ({}));
@@ -129,6 +134,19 @@ Deno.serve(async (req: Request) => {
     }
     if (rawLegs.length < 1 || rawLegs.length > 12) {
       return json(req, { error: "Seleziona da 1 a 12 partite" }, 400);
+    }
+
+    const { data: allowed, error: rlErr } = await admin.rpc("check_rate_limit", {
+      p_bucket: `slip:${authData.user.id}`,
+      p_limit: 30,
+      p_window_sec: 3600,
+    });
+    if (rlErr) {
+      console.error("place-slip rate_limit error:", rlErr.message);
+      return json(req, { error: "Servizio momentaneamente non disponibile, riprova tra poco" }, 503);
+    }
+    if (allowed === false) {
+      return json(req, { error: "Hai raggiunto il limite orario di schedine (30/ora)." }, 429);
     }
 
     const catalog = await loadCatalog();
@@ -162,23 +180,24 @@ Deno.serve(async (req: Request) => {
         home: ev.home,
         away: ev.away,
         league: ev.league,
-        country: ev.country,
+        country: ev.country || "",
         kickoff: ev.kickoff,
         market,
         market_label: labels[market] || market,
         selection,
         odds: Math.round(pick.o * 100) / 100,
-        bookmaker: pick.b,
+        bookmaker: pick.b || "",
         estimated: Boolean(pick.e),
       });
     }
 
     let systemJson = null;
     if (sysCode) {
-      systemJson = buildSystemSpec(sysCode, verified.map((v) => v.odds), stake);
-      if (!systemJson) {
-        return json(req, { error: "Sistema non compatibile con il numero di partite selezionate" }, 400);
+      const built = buildSystemSpec(sysCode, verified.map((v) => v.odds), stake);
+      if (!built.spec) {
+        return json(req, { error: built.error || "Sistema non compatibile con il numero di partite selezionate" }, 400);
       }
+      systemJson = built.spec;
     }
 
     const totalOdds = systemJson
@@ -208,6 +227,9 @@ Deno.serve(async (req: Request) => {
     }
     return json(req, { ok: true, ...res, system: systemJson });
   } catch (e) {
+    if (e instanceof UpstreamError) {
+      return json(req, { error: e.message }, 503);
+    }
     console.error("place-slip internal error:", e);
     return json(req, { error: "Errore interno" }, 500);
   }

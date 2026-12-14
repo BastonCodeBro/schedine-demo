@@ -1,8 +1,7 @@
 // Controllo di ogni minuto (pg_cron) e di ogni giro su GitHub:
 // 1) gol in diretta nelle partite delle schedine delle persone -> notifica "gol"
 // 2) refertazione delle partite finite (inclusi Marcatori SCORER) -> vincite accreditate subito sul saldo
-import { createClient } from "npm:@supabase/supabase-js@2";
-import { corsHeaders, installApiLog, jsonFor, sha256Hex } from "../_shared/http.ts";
+import { corsHeaders, getAdminClient, installApiLog, jsonFor, verifyCronSecret } from "../_shared/http.ts";
 
 installApiLog("settle-slips");
 
@@ -47,8 +46,14 @@ function parseEspnSummary(d: any): { dead?: boolean; score?: Score | null } | nu
     [String(hc.team?.id)]: "home",
     [String(ac.team?.id)]: "away",
   };
-  const finalScore = { home: Number(hc.score || 0), away: Number(ac.score || 0) };
-  const details = d?.keyEvents || d?.scoringPlays || comp?.details || [];
+  const hRaw = hc.score;
+  const aRaw = ac.score;
+  if (hRaw == null || aRaw == null || String(hRaw).trim() === "" || String(aRaw).trim() === "") return null;
+  const hNum = Number(hRaw);
+  const aNum = Number(aRaw);
+  if (!Number.isInteger(hNum) || !Number.isInteger(aNum) || hNum < 0 || aNum < 0) return null;
+  const finalScore = { home: hNum, away: aNum };
+  const details = [d?.keyEvents, d?.scoringPlays, comp?.details].find((a) => Array.isArray(a) && a.length > 0) || [];
   const goals: Array<{ side: "home" | "away"; min: number; own: boolean; scorer: string }> = [];
 
   for (const item of details) {
@@ -106,7 +111,7 @@ function parseEspnSummary(d: any): { dead?: boolean; score?: Score | null } | nu
       },
     };
   }
-  if (flip === null) return { score: null };
+  if (flip === null) return null;
   const ft = count(flip, 90);
   const ht = count(flip, 45);
   return { score: { h: ft.home, a: ft.away, hth: ht.home, hta: ht.away, scorers: scorersUpto(90) } };
@@ -205,7 +210,8 @@ async function liveGoals(admin: any): Promise<number> {
   const wanted = new Set<string>(fullId.keys());
   if (!wanted.size) return 0;
   let notified = 0;
-  const days = new Set([ymd(now), ymd(now - 3 * 3600_000)]);
+  const days = new Set([ymd(now), ymd(now - 6 * 3600_000)]);
+  const liveUpdates: Array<{ eventId: string; h: number; a: number }> = [];
   for (const day of days) {
     let data: any = null;
     try {
@@ -224,11 +230,19 @@ async function liveGoals(admin: any): Promise<number> {
       if (state !== "in" && state !== "post") continue;
       const hc = (comp?.competitors || []).find((c: any) => c.homeAway === "home");
       const ac = (comp?.competitors || []).find((c: any) => c.homeAway === "away");
-      const h = Number(hc?.score), a = Number(ac?.score);
+      if (hc?.score == null || ac?.score == null || String(hc.score).trim() === "" || String(ac.score).trim() === "") continue;
+      const h = Number(hc.score), a = Number(ac.score);
       if (!Number.isFinite(h) || !Number.isFinite(a)) continue;
-      const { data: n } = await admin.rpc("record_live_score", { p_event_id: fullId.get(id) || id, p_h: h, p_a: a });
-      notified += Number(n || 0);
+      liveUpdates.push({ eventId: fullId.get(id) || id, h, a });
     }
+  }
+  for (let i = 0; i < liveUpdates.length; i += 6) {
+    const batch = liveUpdates.slice(i, i + 6);
+    const res = await Promise.all(batch.map(async (u) => {
+      const { data: n } = await admin.rpc("record_live_score", { p_event_id: u.eventId, p_h: u.h, p_a: u.a });
+      return Number(n || 0);
+    }));
+    for (const n of res) notified += n;
   }
   return notified;
 }
@@ -237,22 +251,10 @@ Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders(req, "x-cron-secret") });
   if (req.method !== "POST") return json(req, { error: "Metodo non consentito" }, 405);
 
-  const admin = createClient(
-    Deno.env.get("SUPABASE_URL") ?? "",
-    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "",
-  );
+  const admin = getAdminClient();
 
-  const rawSecret = (req.headers.get("x-cron-secret") || "").trim();
-  if (!rawSecret || rawSecret.length > 256) {
-    return json(req, { error: "Non autorizzato" }, 401);
-  }
-  const secretHex = await sha256Hex(rawSecret);
-  let ok = false;
-  for (const key of ["internal", "settle_slips"]) {
-    const { data } = await admin.rpc("verify_cron_secret", { p_key: key, p_sha256_hex: secretHex });
-    if (data === true) { ok = true; break; }
-  }
-  if (!ok) return json(req, { error: "Non autorizzato" }, 401);
+  const auth = await verifyCronSecret(req, admin, ["internal", "settle_slips"], "settle_slips");
+  if (!auth.ok) return json(req, { error: "Non autorizzato" }, auth.status);
 
   let goals = 0;
   try { goals = await liveGoals(admin); } catch (e) { console.error("live goals:", e); }
@@ -284,7 +286,17 @@ Deno.serve(async (req: Request) => {
   const staleCutoff = Date.now() - 4 * 86_400_000;
   // nei giorni pieni si referta il piu' possibile entro ~45 secondi (il resto al controllo del minuto dopo)
   const deadline = Date.now() + 45_000;
-  const entries = Array.from(byEvent.entries()).slice(0, 150);
+  // Prima gli eventi finiti di recente (ultime 12h) per evitare starvation da partite sospese nel backlog
+  const recentCutoff = Date.now() - 12 * 3600_000;
+  const allEntries = Array.from(byEvent.entries());
+  allEntries.sort((a, b) => {
+    const ka = Date.parse(a[1][0]?.kickoff || "") || 0;
+    const kb = Date.parse(b[1][0]?.kickoff || "") || 0;
+    const ra = ka >= recentCutoff ? 0 : 1;
+    const rb = kb >= recentCutoff ? 0 : 1;
+    return ra - rb || kb - ka;
+  });
+  const entries = allEntries.slice(0, 150);
   const CONCURRENCY = 6;
 
   for (let i = 0; i < entries.length; i += CONCURRENCY) {
@@ -323,8 +335,16 @@ Deno.serve(async (req: Request) => {
       if (!parsed) return;
 
       // Raggruppa gli aggiornamenti per stato (won/lost/void): al massimo 3 query per evento invece di N
+      // Se ESPN ha pubblicato il finale prima dei keyEvents (hth/scorers mancanti) su partita recente (< 4h),
+      // rimanda le sole leg HT* e SCORER al giro successivo invece di chiuderle subito void.
+      const detailsPendingGrace = !parsed.dead && parsed.score && (parsed.score.h + parsed.score.a > 0)
+        && Number.isFinite(kickMs) && (Date.now() - kickMs < 4 * 3600_000);
       const grouped: Record<"won" | "lost" | "void", number[]> = { won: [], lost: [], void: [] };
       for (const leg of legs) {
+        if (detailsPendingGrace) {
+          if (leg.market.startsWith("HT") && (parsed.score!.hth === null || parsed.score!.hta === null)) continue;
+          if (leg.market === "SCORER" && !Array.isArray(parsed.score!.scorers)) continue;
+        }
         const status = parsed.dead ? "void" : settleOutcome(leg.market, leg.selection, parsed.score ?? null);
         grouped[status].push(leg.id);
       }

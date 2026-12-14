@@ -47,26 +47,50 @@ def _resolve_logo(ex, side, team_name, logos_map):
 
 def state(engine):
     db = engine.db
-    bots = db.q(
-        """SELECT b.*,
-             (SELECT COUNT(*) FROM slips WHERE bot_id=b.id) AS n,
-             (SELECT COUNT(*) FROM slips WHERE bot_id=b.id AND status='won') AS won,
-             (SELECT COUNT(*) FROM slips WHERE bot_id=b.id AND status='lost') AS lost,
-             (SELECT COUNT(*) FROM slips WHERE bot_id=b.id AND status='pending') AS pending,
-             (SELECT COALESCE(SUM(stake),0) FROM slips WHERE bot_id=b.id AND status='pending') AS at_risk,
-             (SELECT COALESCE(SUM(stake),0) FROM slips WHERE bot_id=b.id AND status!='pending') AS staked,
-             (SELECT COALESCE(SUM(payout),0) FROM slips WHERE bot_id=b.id AND status!='pending') AS returned,
-             (SELECT COALESCE(MAX(payout),0) FROM slips WHERE bot_id=b.id) AS best,
-             (SELECT AVG((l.odds * l.close_prob - 1.0) * 100.0) FROM legs l JOIN slips s ON s.id=l.slip_id
-              WHERE s.bot_id=b.id AND l.close_prob IS NOT NULL AND l.close_prob > 0) AS clv,
-             (SELECT COUNT(*) FROM legs l JOIN slips s ON s.id=l.slip_id
-              WHERE s.bot_id=b.id AND l.close_prob IS NOT NULL AND l.close_prob > 0) AS clv_n
-           FROM bots b ORDER BY rowid""")
+    bots = db.q("SELECT b.* FROM bots b ORDER BY rowid")
+    slip_agg = {
+        r["bot_id"]: r
+        for r in db.q(
+            """SELECT bot_id,
+                      COUNT(*) AS n,
+                      SUM(CASE WHEN status='won' THEN 1 ELSE 0 END) AS won,
+                      SUM(CASE WHEN status='lost' THEN 1 ELSE 0 END) AS lost,
+                      SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) AS pending,
+                      COALESCE(SUM(CASE WHEN status='pending' THEN stake ELSE 0 END), 0) AS at_risk,
+                      COALESCE(SUM(CASE WHEN status!='pending' THEN stake ELSE 0 END), 0) AS staked,
+                      COALESCE(SUM(CASE WHEN status!='pending' THEN payout ELSE 0 END), 0) AS returned,
+                      COALESCE(MAX(payout), 0) AS best
+               FROM slips GROUP BY bot_id"""
+        )
+    }
+    clv_agg = {
+        r["bot_id"]: r
+        for r in db.q(
+            """SELECT s.bot_id,
+                      AVG((l.odds * l.close_prob - 1.0) * 100.0) AS clv,
+                      COUNT(*) AS clv_n
+               FROM legs l JOIN slips s ON s.id=l.slip_id
+               WHERE l.close_prob IS NOT NULL AND l.close_prob > 0
+               GROUP BY s.bot_id"""
+        )
+    }
     for b in bots:
+        sa = slip_agg.get(b["id"]) or {}
+        ca = clv_agg.get(b["id"]) or {}
+        b["n"] = sa.get("n") or 0
+        b["won"] = sa.get("won") or 0
+        b["lost"] = sa.get("lost") or 0
+        b["pending"] = sa.get("pending") or 0
+        b["at_risk"] = sa.get("at_risk") or 0
+        b["staked"] = sa.get("staked") or 0
+        b["returned"] = sa.get("returned") or 0
+        b["best"] = sa.get("best") or 0
+        b["clv"] = round(ca["clv"], 2) if ca.get("clv") is not None else None
+        b["clv_n"] = ca.get("clv_n") or 0
         b["equity"] = round(b["bankroll"] + b["at_risk"], 2)
         b["profit"] = round(b["returned"] - b["staked"], 2)
         b["roi"] = round(100 * b["profit"] / b["staked"], 2) if b["staked"] else 0.0
-        b["clv"] = round(b["clv"], 2) if b["clv"] is not None else None
+    af_cache = db.get_meta("af_cache") or {}
     return {
         "mode": engine.provider.name, "mode_label": engine.provider.label,
         "clock": engine.provider.clock_label(), "running": engine.running,
@@ -79,7 +103,7 @@ def state(engine):
         "decision_count": db.one("SELECT COUNT(*) AS n FROM decisions")["n"] if _has(db, "decisions") else 0,
         "dossier_count": db.one("SELECT COUNT(*) AS n FROM dossiers")["n"] if _has(db, "dossiers") else 0,
         "core_leagues_count": len(CORE_LEAGUES),
-        "api_football_active": bool(db.get_meta("af_cache")),
+        "api_football_active": bool(isinstance(af_cache, dict) and af_cache.get("data") and not af_cache.get("suspended")),
         "intel_cal": learning.intel_calibration(db) if _has(db, "intel") else {"samples": 0, "hits": 0, "hit_rate": None, "scale": 1.0},
         "decision_cal": learning.decision_calibration(db),
         "open_events": db.one("SELECT COUNT(*) AS n FROM events WHERE status='open'")["n"],

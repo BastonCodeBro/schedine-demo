@@ -171,26 +171,38 @@ def _cloud_secret():
 # ------------------------------------------------------------------ impostazioni dalla dashboard
 _settings_cache = None
 _settings_at = 0.0
+_settings_ok = False
 
 
 def settings():
     """Impostazioni pubbliche scelte dalla dashboard admin (dizionario chiave -> valore), rilette ogni 10 minuti."""
-    global _settings_cache, _settings_at
+    global _settings_cache, _settings_at, _settings_ok
     with _lock:
-        if _settings_cache is not None and time.time() - _settings_at < 600:
+        ttl = 600 if _settings_ok else 30
+        if _settings_cache is not None and time.time() - _settings_at < ttl:
             return _settings_cache
-    out = {}
+    out = None
     try:
         req = urllib.request.Request(f"{SB_URL}/rest/v1/app_settings?select=key,value",
                                      headers={"apikey": SB_KEY, "Accept": "application/json"})
         with _orig_urlopen(req, timeout=10) as r:
             out = {row["key"]: row["value"] for row in json.loads(r.read().decode("utf-8"))}
     except Exception as e:
-        print(f"[impostazioni] non lette ({type(e).__name__}): uso i valori normali")
+        print(f"[impostazioni] non lette ({type(e).__name__}): mantengo cache precedente o valori normali")
     with _lock:
-        _settings_cache = out
+        if out is not None:
+            _settings_cache = out
+            _settings_at = time.time()
+            _settings_ok = True
+            return _settings_cache
+        if _settings_cache is not None:
+            _settings_at = time.time()
+            _settings_ok = False
+            return _settings_cache
+        _settings_cache = {}
         _settings_at = time.time()
-    return out
+        _settings_ok = False
+        return _settings_cache
 
 
 def bots_hidden():
@@ -224,19 +236,21 @@ def gemini_cooldowns(refresh=False):
     secret = _cloud_secret()
     if not secret:
         return {}
-    out = {}
+    out = None
     try:
         body = json.dumps({"p_secret": secret}).encode()
         req = urllib.request.Request(f"{SB_URL}/rest/v1/rpc/gemini_cooldowns", data=body, method="POST",
                                      headers={"apikey": SB_KEY, "Content-Type": "application/json"})
         with _orig_urlopen(req, timeout=10) as r:
+            out = {}
             for m, v in (json.loads(r.read().decode("utf-8")) or {}).items():
                 out[m] = (float(v.get("until") or 0), str(v.get("reason") or ""))
     except Exception as e:
         print(f"[modelli] stato condiviso non letto ({type(e).__name__})")
     with _lock:
-        _cool_cache = out
-        return dict(_cool_cache)
+        if out is not None:
+            _cool_cache = out
+        return dict(_cool_cache) if _cool_cache is not None else {}
 
 
 def report_cooldown(model, until_ts, reason):

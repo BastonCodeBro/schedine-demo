@@ -26,10 +26,11 @@ async function openUserDrawer(id) {
   $("close").onclick = () => closeDrawer(); $("dhIntro").hidden = true; $("dhIntro").innerHTML = "";
   $("db").innerHTML = `<div class="empty">Carico lo storico…</div>`;
   try {
+    const getArr = u => fetch(u, { headers: sbHeaders(), cache: "no-store" }).then(r => r.ok ? r.json() : []).then(d => Array.isArray(d) ? d : []);
     const [uRows, sRows, hRows] = await Promise.all([
-      fetch(`${SB_URL}/rest/v1/leaderboard_users?id=eq.${encodeURIComponent(id)}&select=${LB_USER_COLS}`, { headers: sbHeaders(), cache: "no-store" }).then(r => r.json()),
-      fetch(`${SB_URL}/rest/v1/user_slips?user_id=eq.${encodeURIComponent(id)}&select=id,user_id,created_at,stake,total_odds,status,payout,settled_at,note,system_json,user_legs(*)&order=id.desc&limit=200`, { headers: sbHeaders(), cache: "no-store" }).then(r => r.json()),
-      fetch(`${SB_URL}/rest/v1/user_history?user_id=eq.${encodeURIComponent(id)}&select=ts,equity&order=ts.asc&limit=600`, { headers: sbHeaders(), cache: "no-store" }).then(r => r.json()),
+      getArr(`${SB_URL}/rest/v1/leaderboard_users?id=eq.${encodeURIComponent(id)}&select=${LB_USER_COLS}`),
+      getArr(`${SB_URL}/rest/v1/user_slips?user_id=eq.${encodeURIComponent(id)}&select=id,user_id,created_at,stake,total_odds,status,payout,settled_at,note,system_json,user_legs(*)&order=id.desc&limit=200`),
+      getArr(`${SB_URL}/rest/v1/user_history?user_id=eq.${encodeURIComponent(id)}&select=ts,equity&order=ts.asc&limit=600`),
     ]);
     if (seq !== drawerSeq || drawerBot !== id) return;
     const u = uRows[0];
@@ -305,7 +306,8 @@ function renderDrawer(d) {
     ${isMe ? `<button type="button" class="btn sm ghost" id="drawerLogout">Esci</button>` : ""}
     <button type="button" class="wa-btn wa-mini" id="drawerWaHead" title="Invia le schedine su WhatsApp" aria-label="Invia le schedine su WhatsApp">${WA_SVG}<span class="hide-m">WhatsApp</span></button>
     <button class="close" id="close" aria-label="Chiudi">${IC_X}</button>`;
-  const since = b.created_at ? new Date(b.created_at).toLocaleDateString("it-IT", { month: "long", year: "numeric" }) : "";
+  const createdTs = b.created_at ? parseTS(b.created_at) : NaN;
+  const since = Number.isFinite(createdTs) ? new Date(createdTs).toLocaleDateString("it-IT", { month: "long", year: "numeric" }) : "";
   const bio = isBot ? (AGENT_BIO[b.id] || "") : (b.bio || "");
   const g = profitPct({ profit: b.profit, start: b.start_bankroll || 1000 });
   $("dhIntro").hidden = false;
@@ -368,7 +370,11 @@ function renderDrawer(d) {
         ${tr.ranking.map((x, i) => `<tr><td>${i === 0 ? "🏆 " : ""}${esc(x.name)}</td><td class="r">${i === 0 ? `<b>${x.logloss.toFixed(4)}</b>` : x.logloss.toFixed(4)}</td></tr>`).join("")}
       </table>` : ""}
     </div>` : "";
-  const canUserReload = !isBot && ME && b.id === ME.id && b.equity < 50 && (!b.last_reload_at || (Date.now() - Date.parse(b.last_reload_at)) > 7 * 86400_000);
+  const relThr = Number(RELOAD_CFG?.threshold ?? 50);
+  const relAmt = Number(RELOAD_CFG?.amount ?? 250);
+  const relCd = Number(RELOAD_CFG?.cooldown_days ?? 7);
+  const lastRelTs = b.last_reload_at ? parseTS(b.last_reload_at) : NaN;
+  const canUserReload = !isBot && ME && b.id === ME.id && b.equity < relThr && (!Number.isFinite(lastRelTs) || (Date.now() - lastRelTs) > relCd * 86400_000);
   if (!["posts", "slips", "activity", "stats"].includes(drawerTab)) drawerTab = "posts";
   const acts = profileActivity(d, isBot);
   const evmD = playableEvents();
@@ -403,7 +409,7 @@ function renderDrawer(d) {
         : `<div class="card empty">${isMe && !d.slips.length ? "Non hai ancora giocato schedine: vai su <b>Gioca</b>, scegli le partite e pubblica la tua prima schedina." : "Nessuna schedina."}</div>`}</div>`;
   }
   $("db").innerHTML = `
-    ${canUserReload ? `<div class="notice reload-notice" style="margin:0"><span>Saldo sotto 50 €: ottieni la ricarica settimanale.</span><button type="button" class="btn primary sm" id="drawerReloadBtn">♻️ +250 € gratis</button></div>` : ""}
+    ${canUserReload ? `<div class="notice reload-notice" style="margin:0"><span>Saldo sotto ${relThr} €: ottieni la ricarica gratuita.</span><button type="button" class="btn primary sm" id="drawerReloadBtn">♻️ +${relAmt} € gratis</button></div>` : ""}
     ${tabs}${body}`;
   if (drawerTab === "stats") drawChart($("dChart"), $("dChartBox"), $("dChartTip"), [{ id: "d" + b.id, name: b.name, c, pts: d.equity || [] }], { Hh: 240, start: b.start_bankroll });
   $("db").querySelectorAll(".prof-tabs button").forEach(x => x.onclick = () => { drawerTab = x.dataset.t; renderDrawer(D); });
