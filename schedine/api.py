@@ -588,6 +588,13 @@ def chat_context(engine, st=None, sl=None, intl=None, cat=None, dos_map=None):
             }
         chat_dossiers[eid] = slim_dos
 
+    chat_models = {}
+    try:
+        from . import model_rank
+        chat_models = model_rank.chat_models_config(engine.db)
+    except Exception:
+        chat_models = {}
+
     return {
         "state": chat_state,
         "slips": chat_slips,
@@ -595,6 +602,7 @@ def chat_context(engine, st=None, sl=None, intl=None, cat=None, dos_map=None):
         "events": chat_events,
         "labels": cat.get("labels") or {},
         "dossiers": chat_dossiers,
+        "chat_models": chat_models,
     }
 
 

@@ -36,7 +36,7 @@ def main():
         "mode": "real", "db_path": args.db, "start_bankroll": 1000,
         "bot_horizon_hours": 72, "bot_min_minutes": 20, "horizon_hours": 72, "catalog_hours": 168,
         "gemini_model": os.environ.get("GEMINI_MODEL", ""),
-        "decision_model": os.environ.get("DECISION_MODEL", "gemini-decision-1"),
+        "decision_model": os.environ.get("DECISION_MODEL", ""),
         "odds_api": {"key": os.environ.get("ODDS_API_KEY", "")},
         "api_football": {"key": os.environ.get("API_FOOTBALL_KEY", "")},
     }

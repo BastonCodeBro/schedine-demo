@@ -494,16 +494,19 @@ def _walk_forward_oos(samples, include_views=False):
 
 
 def decision_calibration(db):
-    """Benchmark out-of-sample (walk-forward temporale) di gemini-decision-1 su tutte le partite
-    valutate e refertate, con la calibrazione imparata dai risultati."""
+    """Benchmark out-of-sample (walk-forward temporale) del Decision Model attivo su tutte le partite
+    valutate e refertate, con calibrazione separata per ciascuna versione del modello (v1, v2, ...)."""
+    from . import decision_agent
+    active = decision_agent.active_model(db)
     empty = {
+        "model": active,
         "evaluated_total": 0, "samples": 0, "brier_decision": None, "brier_market": None,
         "brier_dixon": None, "brier_blend": None, "brier_calibrated": None,
         "logloss_decision": None, "logloss_market": None, "logloss_calibrated": None,
         "ou25_brier_decision": None, "ou25_brier_market": None,
         "btts_brier_decision": None, "btts_brier_market": None,
         "beats_market_pct": None, "blend_weight": 0.32, "bins": [], "views": {}, "calibration": {},
-        "note": "Nessuna partita valutata da Gemini Decision 1 ancora.",
+        "note": f"Nessuna partita valutata da {active} ancora.",
     }
     has = db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='decisions'")
     if not has:
@@ -514,7 +517,7 @@ def decision_calibration(db):
                   MAX(CASE WHEN score_json IS NOT NULL THEN at END) AS ms
            FROM decisions"""
     )
-    ck = (id(db), getattr(db, "path", ""), sig["s"], sig["ms"])
+    ck = (id(db), getattr(db, "path", ""), sig["s"], sig["ms"], active)
     with _cache_lock:
         if ck in _dec_cache:
             cached = _dec_cache[ck]
@@ -524,9 +527,11 @@ def decision_calibration(db):
             _dec_cache[ck] = updated
             return updated
     total_eval = sig["n"]
-    rows = db.q("SELECT data, score_json FROM decisions WHERE score_json IS NOT NULL ORDER BY at")
+    rows = db.q("SELECT model, data, score_json FROM decisions WHERE score_json IS NOT NULL ORDER BY at")
 
-    samples, view_samples = [], defaultdict(list)
+    by_model_samples = defaultdict(list)
+    by_model_views = defaultdict(lambda: defaultdict(list))
+    last_scored_model = None
     for r in rows:
         try:
             d = json.loads(r["data"] or "{}")
@@ -535,16 +540,26 @@ def decision_calibration(db):
             continue
         if not sc or sc.get("h") is None or sc.get("a") is None:
             continue
+        m_name = str(r["model"] or d.get("model") or "gemini-decision-1")
         o = _dec_outcomes(sc)
-        samples.append((d, o))
+        by_model_samples[m_name].append((d, o))
+        last_scored_model = m_name
         for v, vd in (d.get("views") or {}).items():
             if vd.get("probs"):
-                view_samples[v].append((vd["probs"], o))
+                by_model_views[m_name][v].append((vd["probs"], o))
 
-    # Fit completo SOLO per i parametri di calibrazione esportati
-    params_ens = _fit_decision([(d.get("probs") or {}, o) for d, o in samples])
-    params_views = {v: _fit_decision(s) for v, s in view_samples.items() if len(s) >= 40}
-    params_views = {v: p for v, p in params_views.items() if p}
+    # Calibrazione separata per ogni versione del Decision Model (evita di applicare i parametri di v1 a v2)
+    by_model_cal = {}
+    for m_name, m_samps in by_model_samples.items():
+        p_ens_m = _fit_decision([(d.get("probs") or {}, o) for d, o in m_samps])
+        p_views_m = {v: _fit_decision(s) for v, s in by_model_views[m_name].items() if len(s) >= 40}
+        p_views_m = {v: p for v, p in p_views_m.items() if p}
+        by_model_cal[m_name] = {"ens": p_ens_m, "views": p_views_m}
+
+    bench_model = active if by_model_samples.get(active) else (last_scored_model or active)
+    samples = by_model_samples.get(bench_model) or []
+    params_ens = (by_model_cal.get(active) or {}).get("ens") or {}
+    params_views = (by_model_cal.get(active) or {}).get("views") or {}
 
     oos_ens, oos_views = _walk_forward_oos(samples, include_views=True)
 
@@ -623,11 +638,11 @@ def decision_calibration(db):
             gg_dec += (float(gg_d["GG"]) - y_gg) ** 2
             gg_mkt += (float(gg_m["GG"]) - y_gg) ** 2
 
-    calibration = {"ens": params_ens, "views": params_views}
+    calibration = {"ens": params_ens, "views": params_views, "by_model": by_model_cal}
     if not n:
         out = dict(empty, evaluated_total=total_eval, calibration=calibration,
-                   note=(f"{total_eval} partite valutate finora: in attesa dei risultati finali per calcolare Brier Score e calibrazione."
-                         if total_eval else "In attesa delle prime valutazioni pre-match con gemini-decision-1."))
+                   note=(f"{total_eval} partite valutate finora ({active}): in attesa dei risultati finali per calcolare Brier Score e calibrazione."
+                         if total_eval else f"In attesa delle prime valutazioni pre-match con {active}."))
         with _cache_lock:
             _dec_cache.clear()
             _dec_cache[ck] = out
@@ -636,8 +651,8 @@ def decision_calibration(db):
     avg_b_dec = b_dec / n
     avg_b_mkt = b_mkt / n
     avg_b_cal = b_cal / n
-    # Il peso adattivo si muove solo con n >= 30 e puo' scendere fino a 0.0 se Decision 1 peggiora il mercato
-    blend_w = 0.32 if n < 30 else round(max(0.0, min(0.48, 0.32 + (avg_b_mkt - avg_b_cal) * 3.0)), 3)
+    # Il peso adattivo si muove solo con n >= 30 del modello attivo (nella transizione v1->v2 resta 0.32 prudente)
+    blend_w = 0.32 if (bench_model != active or n < 30) else round(max(0.0, min(0.48, 0.32 + (avg_b_mkt - avg_b_cal) * 3.0)), 3)
     # brier_blend calcolato sul vero blend calibrato con blend_w
     b_bl = sum(
         _brier_1x2({k: blend_w * float(pc[k]) + (1.0 - blend_w) * float(pm[k]) for k in ("1", "X", "2")}, res)
@@ -656,12 +671,15 @@ def decision_calibration(db):
                  for v, a in view_acc.items() if a[0]}
     diff = avg_b_cal - avg_b_mkt
     status_txt = "migliore" if diff < -0.003 else ("in linea con" if abs(diff) <= 0.003 else "più alto del")
-    t1 = (params_ens.get("1X2") or {}).get("a")
-    note = (f"Calibrazione su {n} partite refertate ({total_eval} valutate totali): "
+    t1 = ((by_model_cal.get(bench_model) or {}).get("ens") or {}).get("1X2", {}).get("a")
+    transition = f" (attivo {active}: in raccolta campioni)" if bench_model != active else ""
+    note = (f"Calibrazione {bench_model} su {n} partite refertate ({total_eval} valutate totali){transition}: "
             f"Brier 1X2 grezzo {avg_b_dec:.3f}, calibrato {avg_b_cal:.3f} ({status_txt} mercato {avg_b_mkt:.3f})"
             + (f", temperatura 1X2 {t1:.2f}" if t1 else "")
             + f", peso blend adattivo {round(blend_w * 100)}%.")
     out = {
+        "model": active,
+        "bench_model": bench_model,
         "evaluated_total": total_eval,
         "samples": n,
         "brier_decision": round(avg_b_dec, 4),
@@ -699,7 +717,7 @@ TOURNEY_MARGIN = 0.003  # miglioramento minimo di log-loss rispetto al mercato p
 def _tourney_models():
     """(nome, peso mercato, peso Decision Model, peso Dixon-Coles)."""
     out = [("Mercato senza margine", 1.0, 0.0, 0.0),
-           ("Gemini Decision 1 calibrato", 0.0, 1.0, 0.0),
+           ("Gemini Decision calibrato", 0.0, 1.0, 0.0),
            ("Dixon-Coles", 0.0, 0.0, 1.0)]
     for wd in (0.15, 0.25, 0.35, 0.5):
         out.append((f"Mercato + Decision {round(wd * 100)}%", 1.0 - wd, wd, 0.0))

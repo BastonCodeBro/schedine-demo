@@ -15,6 +15,14 @@ type CatalogEvent = {
   odds: Record<string, Record<string, { o: number; b: string; e?: boolean }>>;
 };
 
+type ChatModelsCfg = {
+  openrouter?: string[];
+  groq?: string[];
+  gemini?: string[];
+  source?: string;
+  updated_at?: number;
+};
+
 type CtxData = {
   dossiers: Record<string, any>;
   intel: any[];
@@ -22,6 +30,7 @@ type CtxData = {
   state: any;
   events: CatalogEvent[];
   labels: Record<string, string>;
+  chat_models?: ChatModelsCfg;
 };
 
 let cacheCtx: CtxData | null = null;
@@ -51,6 +60,7 @@ async function loadContext(): Promise<CtxData> {
       state: c.state && typeof c.state === "object" ? c.state : {},
       events: c.events,
       labels: c.labels && typeof c.labels === "object" ? c.labels : {},
+      chat_models: c.chat_models && typeof c.chat_models === "object" ? c.chat_models : undefined,
     };
     cacheCtx = data;
     cacheAt = Date.now();
@@ -211,14 +221,23 @@ function pauseFor(model: string, status: number, errTxt: string) {
   }
 }
 
-async function askGemini(apiKey: string, prompt: string, deadlineMs = Date.now() + 18_000): Promise<{ text: string; model: string } | null> {
-  // riserva della chat: i Gemini Flash veloci (Hydrogen resta alle schedine di Sofia; i Gemma sono lenti)
-  const models = [
-    "gemini-3.8-flash",
-    "gemini-3.6-flash",
-    "gemini-3.5-flash",
-    "gemini-3.5-flash-lite",
-  ];
+const GEMINI_CHAT_FALLBACK = [
+  "gemini-3.8-flash",
+  "gemini-3.6-flash",
+  "gemini-3.5-flash",
+  "gemini-3.5-flash-lite",
+];
+
+async function askGemini(
+  apiKey: string,
+  prompt: string,
+  deadlineMs = Date.now() + 18_000,
+  dynModels?: string[],
+): Promise<{ text: string; model: string } | null> {
+  // Modelli Gemini veloci ordinati dal piu' intelligente al meno intelligente (aggiornati dinamicamente da chat_context.json)
+  const models = Array.isArray(dynModels) && dynModels.length
+    ? [...new Set([...dynModels.filter((m) => typeof m === "string" && m.trim()), ...GEMINI_CHAT_FALLBACK])]
+    : GEMINI_CHAT_FALLBACK;
   const cool = await loadCooldowns();
   const started = Date.now();
   const BUDGET = Math.min(18_000, Math.max(0, deadlineMs - started));
@@ -899,12 +918,14 @@ function localFallbackReply(
   return { reply: slipText(intro, res.picks), picks: res.picks };
 }
 
-// --- OpenRouter: il miglior modello gratuito del momento, solo per la chat --------------------------
-const OR_PREFERRED = ["ernie-5.5", "nemotron-3.5-super", "deepseek-v4", "deepseek-r2", "deepseek-r1", "deepseek-v3", "kimi-k2", "qwen3.5", "qwen3-235b",
-  "gpt-oss-120b", "glm-5", "glm-4", "llama-4-maverick", "gemma-4-31b", "mistral-medium",
+// --- OpenRouter: selezione dinamica dei migliori modelli gratuiti (:free) del momento ----------------
+// Usa prima la classifica Artificial Analysis pubblicata in chat_context.json (dal piu' intelligente al meno),
+// verificata contro il catalogo live /api/v1/models di OpenRouter; i nuovi modelli :free vengono inclusi da soli.
+const OR_PREFERRED = ["ernie-5.5", "nemotron-3.5-super", "deepseek-v4", "deepseek-r2", "deepseek-r1", "deepseek-v3", "kimi-k3", "kimi-k2", "qwen4", "qwen3.8", "qwen3.5", "qwen3-235b",
+  "gpt-oss-120b", "glm-5", "glm-4", "llama-4-maverick", "gemma-4-31b", "mistral-large", "mistral-medium",
   "llama-3.3-70b", "gemma-4-26b"];
-const OR_SKIP = ["coder", "particle", "flint", "lfm", "nano", "lightning", "tiny", "mini", "1.7b", "3b", "guard", "vl:free-only"];
-const OR_FALLBACK = ["nvidia/nemotron-3-ultra-550b-a55b:free", "baidu/ernie-5.5-flash-preview:free", "google/gemma-4-31b-it:free"];
+const OR_SKIP = ["coder", "particle", "flint", "lfm", "nano", "lightning", "tiny", "mini", "1.7b", "3b", "guard", "vl:free-only", "embed", "whisper", "tts", "audio", "image", "ocr"];
+const OR_FALLBACK = ["baidu/ernie-5.5-flash-preview:free", "nvidia/nemotron-3-ultra-550b-a55b:free", "google/gemma-4-31b-it:free"];
 let orCatalogCache: { at: number; freeIds: string[]; ranked: string[] } | null = null;
 
 async function loadOpenRouterCatalog(): Promise<{ freeIds: string[]; ranked: string[] }> {
@@ -926,19 +947,25 @@ async function loadOpenRouterCatalog(): Promise<{ freeIds: string[]; ranked: str
         if (OR_SKIP.some((k) => low.includes(k))) continue;
         if (!((m?.architecture?.output_modalities || ["text"]) as string[]).includes("text")) continue;
         const pref = OR_PREFERRED.findIndex((k) => low.includes(k));
-        if (pref < 0) continue; // modelli sconosciuti: meglio restare su quelli affidabili
-        rankedPairs.push([pref, -Number(m?.created || 0), id]);
+        // Anche i modelli nuovissimi non ancora in OR_PREFERRED entrano automaticamente (ordinati per data di rilascio)
+        rankedPairs.push([pref >= 0 ? pref : 999, -Number(m?.created || 0), id]);
       }
     }
   } catch (_e) { /* elenco non raggiungibile: si usano i nomi noti */ }
-  const ranked = rankedPairs.sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]).slice(0, 4);
+  const ranked = rankedPairs.sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]).slice(0, 6);
   const catalog: any = { at: Date.now(), ok: fetchedOk, freeIds, ranked: ranked.length ? ranked : OR_FALLBACK };
   orCatalogCache = catalog;
   return catalog;
 }
 
-async function openRouterModels(): Promise<string[]> {
-  return (await loadOpenRouterCatalog()).ranked;
+async function openRouterModels(chatModels?: ChatModelsCfg): Promise<string[]> {
+  const cat = await loadOpenRouterCatalog();
+  const liveSet = new Set(cat.freeIds);
+  const dyn = Array.isArray(chatModels?.openrouter) ? chatModels!.openrouter.filter((m) => typeof m === "string" && m.endsWith(":free")) : [];
+  // Prima i modelli ordinati da Artificial Analysis (confermati live se il catalogo e' raggiungibile), poi il resto live
+  const dynOk = liveSet.size ? dyn.filter((m) => liveSet.has(m)) : dyn;
+  const merged = [...new Set([...dynOk, ...cat.ranked])];
+  return merged.length ? merged.slice(0, 6) : OR_FALLBACK;
 }
 
 let orKeyCache: { at: number; key: string; ok: boolean } | null = null;
@@ -968,13 +995,18 @@ function msToUtcMidnight(): number {
 
 type ChatMsg = { role: "system" | "user" | "assistant"; content: string };
 
-async function askOpenRouter(messages: ChatMsg[], budgetMs: number, deadlineMs = Date.now() + budgetMs): Promise<{ text: string; model: string } | null> {
+async function askOpenRouter(
+  messages: ChatMsg[],
+  budgetMs: number,
+  deadlineMs = Date.now() + budgetMs,
+  chatModels?: ChatModelsCfg,
+): Promise<{ text: string; model: string } | null> {
   const key = await openRouterKey();
   if (!key) return null;
   const cool = await loadCooldowns();
   if ((cool.get("openrouter") || 0) > Date.now()) return null; // quota gratuita del giorno finita
   const started = Date.now();
-  const models = await openRouterModels();
+  const models = await openRouterModels(chatModels);
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
     const tag = `or:${model}`.slice(0, 80);
@@ -988,14 +1020,11 @@ async function askOpenRouter(messages: ChatMsg[], budgetMs: number, deadlineMs =
   return null;
 }
 
-// --- Chat veloce: il modello piu' intelligente tra quelli che rispondono in pochi secondi -----------------------
-// Misurati il 30/11/2026 con una domanda grande come quella vera (~2300 token, scripts/check_chat_speed.py):
-// ERNIE 5.5 Flash su OpenRouter (intelligenza 31, 5 s) e Qwen 3.8 27B su Groq (20, 1,3 s). Partono insieme:
-// se ERNIE risponde entro FAST_SMART_MS vince lui, altrimenti la risposta di Qwen e' gia' pronta.
-// I modelli NVIDIA (30-40 s) e Nemotron 3 Ultra (30 s) sono troppo lenti per una chat.
-const FAST_SMART_RE = /ernie-5\.5-flash/;
-const FAST_SMART_DEFAULT = "baidu/ernie-5.5-flash-preview:free";
-const FAST_QUICK = "qwen/qwen3.8-27b";
+// --- Chat veloce: i modelli gratuiti piu' intelligenti e rapidi, aggiornati automaticamente --------------------
+// L'ordine arriva da chat_context.json (calcolato ogni giorno con Artificial Analysis + latenze reali);
+// questi due restano solo come paracadute se la classifica non e' ancora presente.
+const FAST_SMART_FALLBACK = "baidu/ernie-5.5-flash-preview:free";
+const FAST_QUICK_FALLBACK = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "llama-3.3-70b-versatile"];
 const FAST_SMART_MS = 9_000;
 const FAST_QUICK_MS = 8_000;
 const FAST_HEDGE_MS = 3_500;
@@ -1019,9 +1048,15 @@ async function groqKey(): Promise<string> {
   return key;
 }
 
-async function fastSmartModel(): Promise<string> {
-  const { freeIds } = await loadOpenRouterCatalog();
-  return freeIds.find((id) => FAST_SMART_RE.test(id.toLowerCase())) || FAST_SMART_DEFAULT;
+async function pickFastModels(cool: Map<string, number>, chatModels?: ChatModelsCfg): Promise<{ smart: string; quick: string }> {
+  const free = (tag: string) => (cool.get(tag.slice(0, 80)) || 0) <= Date.now();
+  const orList = await openRouterModels(chatModels);
+  const smart = orList.find((m) => free(`or:${m}`)) || orList[0] || FAST_SMART_FALLBACK;
+  const gqList = Array.isArray(chatModels?.groq) && chatModels!.groq.length
+    ? [...new Set([...chatModels!.groq.filter((m) => typeof m === "string" && m.trim()), ...FAST_QUICK_FALLBACK])]
+    : FAST_QUICK_FALLBACK;
+  const quick = gqList.find((m) => free(`groq:${m}`)) || gqList[0];
+  return { smart, quick };
 }
 
 function compatText(d: any): string {
@@ -1132,19 +1167,24 @@ async function askCompat(
   }
 }
 
-/** Hedging intelligente: parte ERNIE; se risponde entro 3.5s non consuma token Groq, altrimenti parte Groq e vince il primo valido. */
-async function askFast(messages: ChatMsg[], deadlineMs = Date.now() + 14_000): Promise<{ text: string; model: string } | null> {
-  const [orKey, gqKey, cool, smartModel] = await Promise.all([openRouterKey(), groqKey(), loadCooldowns(), fastSmartModel()]);
+/** Hedging intelligente: parte il miglior modello gratuito OpenRouter; se risponde entro 3.5s non consuma Groq, altrimenti parte il miglior Groq e vince il primo valido. */
+async function askFast(
+  messages: ChatMsg[],
+  deadlineMs = Date.now() + 14_000,
+  chatModels?: ChatModelsCfg,
+): Promise<{ text: string; model: string } | null> {
+  const [orKey, gqKey, cool] = await Promise.all([openRouterKey(), groqKey(), loadCooldowns()]);
+  const { smart: smartModel, quick: quickModel } = await pickFastModels(cool, chatModels);
   const leftMs = deadlineMs - Date.now();
   if (leftMs < 3_000) return null;
   const free = (tag: string) => (cool.get(tag.slice(0, 80)) || 0) <= Date.now();
   const canSmart = Boolean(orKey && free("openrouter") && free(`or:${smartModel}`));
-  const canQuick = Boolean(gqKey && free(`groq:${FAST_QUICK}`));
+  const canQuick = Boolean(gqKey && free(`groq:${quickModel}`));
   if (!canSmart && !canQuick) return null;
   const smartMs = Math.min(FAST_SMART_MS, leftMs);
   const quickMs = Math.min(FAST_QUICK_MS, leftMs);
   if (!canSmart) {
-    const res = await askCompat("groq", gqKey, FAST_QUICK, messages, quickMs);
+    const res = await askCompat("groq", gqKey, quickModel, messages, quickMs);
     return res && parseChatJson(res.text).ok ? res : null;
   }
   if (!canQuick) {
@@ -1162,18 +1202,18 @@ async function askFast(messages: ChatMsg[], deadlineMs = Date.now() + 14_000): P
   ]);
   if (hedgeTimer !== undefined) clearTimeout(hedgeTimer);
 
-  // ERNIE ha risposto entro 3.5s: se e' JSON valido risparmiamo del tutto la chiamata Groq
+  // Il modello smart ha risposto entro 3.5s: se e' JSON valido risparmiamo del tutto la chiamata Groq
   if (first !== HEDGE) {
     if (first && parseChatJson(first.text).ok) return first;
     const remMs = Math.min(FAST_QUICK_MS, deadlineMs - Date.now());
     if (remMs < 2_500) return null;
-    const quickRes = await askCompat("groq", gqKey, FAST_QUICK, messages, remMs);
+    const quickRes = await askCompat("groq", gqKey, quickModel, messages, remMs);
     return quickRes && parseChatJson(quickRes.text).ok ? quickRes : null;
   }
 
   // Oltre 3.5s: lanciamo Groq in parallelo e prendiamo la prima risposta JSON valida, annullando l'altra
   const quickCtrl = new AbortController();
-  const quickP = askCompat("groq", gqKey, FAST_QUICK, messages, Math.min(FAST_QUICK_MS, Math.max(2000, deadlineMs - Date.now())), quickCtrl.signal);
+  const quickP = askCompat("groq", gqKey, quickModel, messages, Math.min(FAST_QUICK_MS, Math.max(2000, deadlineMs - Date.now())), quickCtrl.signal);
   const winner = await Promise.race([
     smartP.then((res) => ({ who: "smart" as const, res })),
     quickP.then((res) => ({ who: "quick" as const, res })),
@@ -1753,7 +1793,7 @@ ${message}
     }
     messages.push({ role: "user", content: contextMsg });
 
-    let ai = await askFast(messages, requestDeadline);
+    let ai = await askFast(messages, requestDeadline, ctx.chat_models);
     if (!ai && gemKey && Date.now() < requestDeadline - 4_000) {
       const histFlat = history.map((m) => {
         const ps = formatHistoryPicks(m.picks, evMap);
@@ -1761,9 +1801,9 @@ ${message}
         return `${m.role === "user" ? "Utente" : "Leo"}: ${bodyTxt}${ps.length ? `\n[selezioni proposte: ${ps.join("; ")}]` : ""}`;
       }).join("\n");
       const flat = `${system}\n\nCONVERSAZIONE PRECEDENTE:\n${histFlat || "(nessuna)"}\n\n${contextMsg}`;
-      ai = await askGemini(gemKey, flat, requestDeadline);
+      ai = await askGemini(gemKey, flat, requestDeadline, ctx.chat_models?.gemini);
     }
-    if (!ai && Date.now() < requestDeadline - 5_000) ai = await askOpenRouter(messages, 15_000, requestDeadline);
+    if (!ai && Date.now() < requestDeadline - 5_000) ai = await askOpenRouter(messages, 15_000, requestDeadline, ctx.chat_models);
     if (!ai) {
       const fb = localFallbackReply(message, ctx, cart, wish, mentionedBots, displayName);
       const cleanFb = sanitizeReply(fb.reply);

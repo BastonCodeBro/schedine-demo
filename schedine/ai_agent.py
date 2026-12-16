@@ -1,13 +1,12 @@
-"""Intelligenza artificiale: Google Gemini (piano gratuito) + fallback opzionale Groq/OpenRouter.
+"""Intelligenza artificiale: selezione automatica dei migliori modelli gratuiti (Google Gemini + NVIDIA + Groq + OpenRouter).
 
 Chiave gratuita: https://aistudio.google.com/apikey -> variabile d'ambiente GEMINI_API_KEY
 (su GitHub: Settings > Secrets > Actions > GEMINI_API_KEY).
 
-gemini_json() sceglie da solo il modello: ogni compito (sofia, intel, podcast, posts) parte da
-Gemini 4 Hydrogen, il gratuito piu' capace, e lo usa finche' ha quota; quando la quota del giorno finisce
-scende al secondo modello piu' potente (3.8 Flash, 3.6 Flash, 3.5 Flash, Flash-Lite, Gemma 4) e cosi' via.
-Gestisce 429 RPM con attesa breve; un limite giornaliero mette in pausa il modello fino alla ricarica
-della quota (mezzanotte del Pacifico), poi torna subito il primo della fila.
+gemini_json() scopre da solo i modelli disponibili da Google AI Studio (/v1beta/models) e dai cataloghi
+gratuiti di NVIDIA, Groq e OpenRouter (:free), li ordina dal piu' intelligente al meno intelligente con
+Artificial Analysis (model_rank.py) e scende automaticamente al secondo migliore quando una quota finisce.
+I modelli solo a pagamento (429 limit:0) vengono riconosciuti e messi da parte da soli senza liste fisse.
 """
 import json
 import os
@@ -19,7 +18,9 @@ import urllib.request
 API_V1 = "https://generativelanguage.googleapis.com/v1"
 API_BETA = "https://generativelanguage.googleapis.com/v1beta"
 CALL_EVERY = 2 * 3600
+PAID_TTL = 7 * 86400  # modelli con quota gratuita = 0 (limit:0): ricontrollati ogni 7 giorni
 
+# Seed iniziale di modelli noti come solo-paid (quelli nuovi vengono imparati automaticamente in `ai_paid_models`)
 PAID_ONLY_MODELS = {
     "gemini-4-carbon",
     "gemini-4-argon",
@@ -30,12 +31,7 @@ PAID_ONLY_MODELS = {
     "gemini-omni-1.1-flash",
 }
 
-SOFIA_ONLY_MODELS = {"gemini-4-hydrogen"}
-TOP_GEMINI_MODELS = {"gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"}
-
-# Modelli gratuiti dal piu' capace al meno capace. Ogni compito parte da Hydrogen e lo usa finche' ha
-# quota (non si spreca niente); quando la quota finisce scende al secondo modello piu' potente e cosi' via.
-# Alla ricarica della quota giornaliera (mezzanotte del Pacifico) Hydrogen torna subito il primo.
+# Paracadute solo se GET /v1beta/models non e' raggiungibile: normalmente l'ordine e' calcolato dinamicamente
 FREE_BY_CAPABILITY = [
     "gemini-4-hydrogen",
     "gemini-3.8-flash",
@@ -45,7 +41,14 @@ FREE_BY_CAPABILITY = [
     "gemma-4-31b-it",
     "gemma-4-26b-a4b-it",
 ]
+SOFIA_ONLY_MODELS = {"gemini-4-hydrogen"}
+TOP_GEMINI_MODELS = {"gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"}
 ROLE_PRIORITY = {role: list(FREE_BY_CAPABILITY) for role in ("sofia", "intel", "posts", "podcast")}
+_BAD_TEXT_TOKENS = (
+    "image", "tts", "live", "audio", "embedding", "computer", "robotics",
+    "thinking", "omni", "transcribe", "customtools", "banana", "nano", "decision",
+    "aqa", "bison", "gecko", "veo", "imagen", "lyria",
+)
 
 
 def _until_quota_reset(now=None):
@@ -79,8 +82,63 @@ def _version(name):
     return (int(m.group(1)), int(m.group(2) or 0)) if m else (0, 0)
 
 
-_models_cache = {"t": 0.0, "names": None}
+_models_cache = {"t": 0.0, "names": None, "all": None}
 MODELS_TTL = 12 * 3600  # l'elenco dei modelli cambia di rado: una richiesta ogni 12 ore invece che a ogni testo
+
+
+def _paid_models(db=None):
+    """Insieme dei modelli solo-paid: seed noto + modelli scoperti automaticamente con limit:0 (TTL 7g)."""
+    out = set(PAID_ONLY_MODELS)
+    if db is not None:
+        now = time.time()
+        raw = db.get_meta("ai_paid_models") or {}
+        if isinstance(raw, dict):
+            for m, until in raw.items():
+                try:
+                    if float(until or 0) > now:
+                        out.add(str(m))
+                except (TypeError, ValueError):
+                    pass
+    return out
+
+
+def _mark_paid_model(db, model):
+    if db is None or not model:
+        return
+    now = time.time()
+    raw = db.get_meta("ai_paid_models") or {}
+    paid = {str(k): float(v) for k, v in raw.items() if float(v or 0) > now} if isinstance(raw, dict) else {}
+    paid[str(model)] = now + PAID_TTL
+    db.set_meta("ai_paid_models", paid)
+
+
+def list_all_models(key, db=None):
+    """Elenco completo di tutti i modelli da GET /v1beta/models (testo, TTS, Decision...), cache 12h.
+    Restituisce lista di dict: [{'name': 'gemini-...', 'methods': [...]}]."""
+    now = time.time()
+    if _models_cache["all"] and now - _models_cache["t"] < MODELS_TTL:
+        return _models_cache["all"]
+    cached = db.get_meta("gemini_models_all") if db is not None else None
+    if isinstance(cached, dict) and cached.get("items") and now - float(cached.get("t") or 0) < MODELS_TTL:
+        _models_cache.update(t=float(cached["t"]), all=cached["items"])
+        return cached["items"]
+    req = urllib.request.Request(f"{API_BETA}/models?pageSize=200", headers={"x-goog-api-key": key})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        models = json.loads(r.read().decode("utf-8")).get("models", [])
+    items = [
+        {
+            "name": str(m.get("name") or "").split("/")[-1],
+            "methods": list(m.get("supportedGenerationMethods") or []),
+        }
+        for m in models
+        if m.get("name")
+    ]
+    names = [it["name"] for it in items if "generateContent" in it["methods"]]
+    _models_cache.update(t=now, all=items, names=names)
+    if db is not None:
+        db.set_meta("gemini_models_all", {"t": now, "items": items})
+        db.set_meta("gemini_models", {"t": now, "names": names})
+    return items
 
 
 def _list_models(key, db=None):
@@ -92,65 +150,91 @@ def _list_models(key, db=None):
     if cached and cached.get("names") and now - float(cached.get("t") or 0) < MODELS_TTL:
         _models_cache.update(t=float(cached["t"]), names=cached["names"])
         return cached["names"]
-    req = urllib.request.Request(f"{API_BETA}/models?pageSize=200", headers={"x-goog-api-key": key})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        models = json.loads(r.read().decode("utf-8")).get("models", [])
-    names = [
-        m["name"].split("/")[-1]
-        for m in models
-        if "generateContent" in m.get("supportedGenerationMethods", [])
-    ]
+    items = list_all_models(key, db)
+    names = [it["name"] for it in items if "generateContent" in it.get("methods", ())]
     _models_cache.update(t=now, names=names)
     if db is not None:
         db.set_meta("gemini_models", {"t": now, "names": names})
     return names
 
 
-def _candidate_models(key, wanted, last_ok, hinted=(), role="sofia", db=None):
-    names = _list_models(key, db)
-    bad = (
-        "image", "tts", "live", "audio", "embedding", "computer", "robotics",
-        "thinking", "omni", "transcribe", "customtools", "banana", "nano", "decision",
-    )
-    ok = [
-        n for n in names
-        if not any(b in n for b in bad)
-        and (not n.startswith("gemini-2.") or n == wanted)
-        and (n not in PAID_ONLY_MODELS or n == wanted)
-        and (role == "sofia" or n not in SOFIA_ONLY_MODELS or n == wanted)
-    ]
-    core = sorted(
-        [
-            n for n in ok
-            if re.fullmatch(r"gemini-\d+(?:\.\d+)?-[a-z]+(-preview.*|-\d+|-latest)?", n)
-            and "lite" not in n
-        ],
-        key=lambda n: (_version(n), 1 if "-pro" in n else 0, "preview" not in n),
-        reverse=True,
-    )
-    lite = sorted(
-        [n for n in ok if "flash-lite" in n and n.startswith("gemini-")],
-        key=lambda n: (_version(n), "preview" not in n),
-        reverse=True,
-    )
-    gemma = sorted([n for n in ok if n.startswith("gemma") and "it" in n], reverse=True)
+def _filter_text_gemini(names, wanted="", paid=None):
+    """Filtra i modelli Gemini/Gemma adatti a generare testo/JSON, escludendo legacy 2.x, alias non versionati, multimediali e paid."""
+    paid = paid if paid is not None else PAID_ONLY_MODELS
+    out = []
+    for n in names or ():
+        low = str(n or "").lower()
+        if not low:
+            continue
+        if any(b in low for b in _BAD_TEXT_TOKENS):
+            continue
+        if (low.startswith("gemini-1.") or low.startswith("gemini-2.")) and n != wanted:
+            continue
+        # Scarta alias generici non versionati (es. gemini-flash-lite-latest) che duplicano modelli veri e vanno spesso in 503
+        if low.startswith("gemini-") and not re.match(r"gemini-\d+", low) and n != wanted:
+            continue
+        if n in paid and n != wanted:
+            continue
+        if low.startswith("gemini-") or (low.startswith("gemma") and "it" in low):
+            out.append(n)
+    return out
 
-    prio = ROLE_PRIORITY.get(role, ROLE_PRIORITY["sofia"])
-    # Per intel/podcast non rimettiamo last_ok davanti se era un modello inferiore o legacy, ma rispettiamo il ruolo
-    order = [wanted, *hinted, *prio]
-    if role == "sofia" and last_ok and last_ok not in PAID_ONLY_MODELS:
+
+def _reserved_sofia_model(ok_models, db=None):
+    """Sceglie dinamicamente il modello Gemini #1 da riservare alle schedine di Sofia (nessun nome fisso):
+    se il modello gratuito piu' forte stacca il secondo di >=10 punti o e' di generazione superiore, resta per Sofia."""
+    from . import model_rank
+    gems = [m for m in ok_models if m.lower().startswith("gemini-")]
+    if len(gems) < 2:
+        return None
+    scored = sorted(
+        [(model_rank.gemini_score(m, db)[0], _version(m), "preview" not in m, m) for m in gems],
+        reverse=True,
+    )
+    top_sc, top_ver, _, top_m = scored[0]
+    sec_sc, sec_ver, _, _ = scored[1]
+    if top_sc >= sec_sc + 10.0 or top_ver[0] > sec_ver[0]:
+        return top_m
+    return None
+
+
+def _candidate_models(key, wanted, last_ok, hinted=(), role="sofia", db=None):
+    """Candidati Gemini/Gemma scoperti dinamicamente e ordinati dal piu' intelligente al meno intelligente."""
+    from . import model_rank
+    names = _list_models(key, db)
+    paid = _paid_models(db)
+    ok = _filter_text_gemini(names, wanted=wanted, paid=paid)
+    reserved = _reserved_sofia_model(ok, db=db)
+
+    if role != "sofia" and reserved and reserved != wanted:
+        ok = [m for m in ok if m != reserved]
+
+    # Ordina tutti i modelli scoperti dal piu' capace al meno capace (Artificial Analysis + stima versione)
+    ranked_ok = sorted(
+        ok,
+        key=lambda n: (
+            model_rank.gemini_score(n, db)[0],
+            _version(n),
+            1 if "-pro" in n or "-hydrogen" in n else 0,
+            "preview" not in n,
+        ),
+        reverse=True,
+    )
+    gemma = [n for n in ranked_ok if n.startswith("gemma")]
+    non_gemma = [n for n in ranked_ok if not n.startswith("gemma")]
+
+    order = [wanted, *hinted, *non_gemma]
+    if role == "sofia" and last_ok and last_ok not in paid:
         order.append(last_ok)
-    order.extend(core + lite + gemma[:3])
+    order.extend(gemma[:3])
 
     seen, out = set(), []
     for n in order:
-        if not n or n in seen:
+        if not n or n in seen or n not in names:
             continue
-        if n not in names:
+        if n in paid and n != wanted:
             continue
-        if n in PAID_ONLY_MODELS and n != wanted:
-            continue
-        if role != "sofia" and n in SOFIA_ONLY_MODELS and n != wanted:
+        if role != "sofia" and n == reserved and n != wanted:
             continue
         seen.add(n)
         out.append(n)
@@ -284,6 +368,12 @@ def _parse_json_text(text):
         raise
 
 
+def _is_paid_tier_429(detail):
+    """True se il 429 indica che il modello ha quota gratuita pari a zero (solo a pagamento)."""
+    low = (detail or "").lower()
+    return any(m in low for m in ("limit: 0", 'limit": 0', "limit': 0", "not available on the free", "billing"))
+
+
 def _is_daily_or_unsupported_429(detail):
     low = (detail or "").lower()
     markers = ("perday", "per_day", "per day", "rpd", "limit: 0", "limit\": 0", "limit': 0",
@@ -303,13 +393,14 @@ def _retry_delay_seconds(detail):
 
 def _call_gemini_model(key, model, prompt, use_search=False, use_url_context=False, thinking_level="medium",
                        temperature=0.3, timeout=150):
-    """Chiama v1/interactions per Gemini 4 / 3.8 (fallback a v1beta generateContent)."""
+    """Chiama v1/interactions per Gemini >= 3.8 (fallback automatico a v1beta generateContent)."""
     headers = {"x-goog-api-key": key}
-    use_interactions = model.startswith("gemini-4-") or model.startswith("gemini-3.8-")
+    ver = _version(model)
+    use_interactions = ver >= (3, 8)
     if use_interactions:
         t0_int = time.time()
         gen_cfg = {"thinking_level": thinking_level}
-        if not model.startswith("gemini-4-"):
+        if ver < (4, 0):
             gen_cfg["temperature"] = temperature
         body = {
             "model": model,
@@ -335,7 +426,7 @@ def _call_gemini_model(key, model, prompt, use_search=False, use_url_context=Fal
             # Se interactions non accetta qualcosa (es. schema/tool), prova generateContent sotto
         timeout = max(20, timeout - (time.time() - t0_int))
 
-    gen = {} if model.startswith("gemini-4-") else {"temperature": temperature}
+    gen = {} if ver >= (4, 0) else {"temperature": temperature}
     tools_beta = []
     if use_url_context and not model.startswith("gemma"):
         tools_beta.append({"url_context": {}})
@@ -409,9 +500,20 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
     raw_strikes = db.get_meta("ai_err_strikes")
     strikes = {str(k): int(v) for k, v in raw_strikes.items()} if isinstance(raw_strikes, dict) else {}
     entries = []
+    paid_set = _paid_models(db)
     for i, m in enumerate(models):
         s, tps, _src = model_rank.gemini_score(m, db)
-        prio = 1 if m == wanted else (-2 if role in ("posts", "podcast") and m in TOP_GEMINI_MODELS else 0)
+        # Per post e podcast usiamo prima i modelli esterni gratuiti veloci e poi i Gemini top (prio -1);
+        # i modelli molto deboli (score < 12, es. 3.1-flash-lite o gemma-4) restano sempre l'ultima spiaggia (prio -2).
+        is_top_gem = m.startswith("gemini-") and "lite" not in m and s >= 22.0
+        if m == wanted:
+            prio = 1
+        elif s < 12.0:
+            prio = -2
+        elif role in ("posts", "podcast") and is_top_gem:
+            prio = -1
+        else:
+            prio = 0
         entries.append({"kind": "gemini", "model": m, "tag": m, "score": s, "tps": tps, "idx": i,
                         "lat": lat.get(m) or model_rank.aa_latency(m) or _GEMINI_LAT_DEFAULT,
                         "prio": prio})
@@ -495,8 +597,8 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                 hint = re.search(r"use models/([\w.-]+)", detail)
                 if (hint and hint.group(1) not in tried and hint.group(1) not in blocked
                         and all(q["tag"] != hint.group(1) for q in queue)
-                        and hint.group(1) not in PAID_ONLY_MODELS
-                        and (role == "sofia" or hint.group(1) not in SOFIA_ONLY_MODELS) and not only):
+                        and hint.group(1) not in paid_set
+                        and not only):
                     queue.insert(queue.index(ent) + 1, {**ent, "model": hint.group(1), "tag": hint.group(1)})
                 if use_url and e.code == 400:
                     use_url = False
@@ -507,6 +609,13 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                     db.set_meta("ai_search_blocked", search_blocked)
                     continue
                 if e.code == 429:
+                    if _is_paid_tier_429(detail):
+                        # modello non incluso nel piano gratuito (limit:0): imparato da solo per 7 giorni
+                        strikes.pop(model, None)
+                        _mark_paid_model(db, model)
+                        pause(model, _until_quota_reset(), "non incluso nel piano gratuito")
+                        print(f"[{label}] {model}: solo a pagamento (limit:0), passo al modello gratuito successivo")
+                        break
                     if _is_daily_or_unsupported_429(detail):
                         # quota del giorno finita: torna utilizzabile appena Google la ricarica
                         strikes.pop(model, None)
@@ -521,9 +630,9 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                         continue
                     pause(model, 180, "troppe richieste al minuto")  # cooldown breve 3 minuti, non 24h
                     break
-                # sovraccarico momentaneo: niente retry immediato per gemini-4-*, pausa progressiva (20m -> 60m -> 3h)
+                # sovraccarico momentaneo: niente retry immediato per Gemini >= 4, pausa progressiva (20m -> 60m -> 3h)
                 if e.code in (500, 503):
-                    if attempt < 1 and not model.startswith("gemini-4-") and time.time() - started < budget_s * 0.4:
+                    if attempt < 1 and _version(model) < (4, 0) and time.time() - started < budget_s * 0.4:
                         time.sleep(5)
                         continue
                     n_st = strikes.get(model, 0) + 1
@@ -531,6 +640,8 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                     dur_s = 1200 if n_st == 1 else (3600 if n_st == 2 else 3 * 3600)
                     pause(model, dur_s, f"sovraccarico ({n_st}x)")
                 if e.code in (400, 403, 404):
+                    if e.code == 403 and any(k in detail.lower() for k in ("billing", "paid", "tier")):
+                        _mark_paid_model(db, model)
                     pause(model, 12 * 3600, f"non disponibile (HTTP {e.code})")
                 break
             except Exception as e:
@@ -600,20 +711,24 @@ def _note_latency(db, tag, seconds):
 
 
 def _try_external(ent, prompt, role, label, left, errors, pause, db):
-    """Un modello gratuito NVIDIA/Groq (API compatibile OpenAI). Restituisce i dati JSON o None."""
+    """Un modello gratuito NVIDIA/Groq/OpenRouter (:free) (API compatibile OpenAI). Restituisce i dati JSON o None."""
     key = (os.environ.get(ent["env"]) or "").strip()
     tag = ent["tag"]
     if not key or left < 20:
         return None
     limit = ROLE_MAX_LATENCY.get(role, 60)
     timeout = max(20, min(left - 5, max(limit, _latency(db).get(tag, 0)) * 1.3 if ent.get("slow") else limit * 1.2))
+    headers = {"Authorization": f"Bearer {key}"}
+    if ent.get("provider") == "openrouter":
+        headers["HTTP-Referer"] = "https://bastoncodebro.github.io/schedine-demo/"
+        headers["X-Title"] = "CombiBet"
     body = {"model": ent["model"], "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.95 if role == "posts" else (0.80 if role == "podcast" else 0.3), "max_tokens": 8192,
             "response_format": {"type": "json_object"}}
     for attempt in range(2):
         t0 = time.time()
         try:
-            resp = _post(f"{ent['base']}/chat/completions", {"Authorization": f"Bearer {key}"}, body, timeout=timeout)
+            resp = _post(f"{ent['base']}/chat/completions", headers, body, timeout=timeout)
             _note_latency(db, tag, time.time() - t0)
             msg = (resp.get("choices") or [{}])[0].get("message") or {}
             data = _parse_json_text(msg.get("content") or "")
@@ -627,19 +742,24 @@ def _try_external(ent, prompt, role, label, left, errors, pause, db):
             if e.code in (400, 422) and attempt == 0 and "response_format" in body:
                 body.pop("response_format")  # modello senza modalita' JSON: il JSON si chiede nel testo
                 continue
-            if e.code == 429:
-                daily = _is_daily_or_unsupported_429(detail) or "quota" in detail.lower()
-                pause(tag, _until_quota_reset() if daily else 180, "quota del giorno" if daily else "troppe richieste al minuto")
-            elif e.code >= 500:
-                pause(tag, 600, "sovraccarico")
-            elif e.code == 413:
-                # testo troppo lungo per il limite gratuito (Groq): niente pausa, si salta solo per i testi lunghi
+            low_d = detail.lower()
+            is_too_large = e.code == 413 or (
+                e.code == 429 and any(k in low_d for k in ("request too large", "too large for model", "context_length_exceeded"))
+            )
+            if is_too_large:
+                # testo troppo lungo per il limite gratuito (Groq manda spesso 429 invece di 413):
+                # nessuna pausa globale, si ricorda la soglia e si salta solo per i prompt lunghi
                 try:
                     cap = db.get_meta("llm_max_prompt") or {}
                     cap[tag] = min(int(cap.get(tag) or 10**9), int(len(prompt) * 0.8))
                     db.set_meta("llm_max_prompt", cap)
                 except Exception:
                     pass
+            elif e.code == 429:
+                daily = _is_daily_or_unsupported_429(detail) or "quota" in low_d or "free-models-per-day" in low_d
+                pause(tag, _until_quota_reset() if daily else 180, "quota del giorno" if daily else "troppe richieste al minuto")
+            elif e.code >= 500:
+                pause(tag, 600, "sovraccarico")
             else:
                 pause(tag, 6 * 3600, "non disponibile")
             return None

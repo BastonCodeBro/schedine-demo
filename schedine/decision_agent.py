@@ -1,4 +1,8 @@
-"""Agente Decision Model: Google Gemini Decision 1 (Decisions API, 0 output tokens).
+"""Agente Decision Model: Google Gemini Decision (Decisions API, 0 output tokens, auto-aggiornato).
+
+Sceglie automaticamente il miglior modello Gemini Decision gratuito disponibile (es. gemini-decision-2,
+con fallback automatico alle versioni precedenti se la quota giornaliera finisce e auto-scoperta periodica
+quando Google rilascia versioni nuove come gemini-decision-3).
 
 Valuta TUTTE le partite con un Dossier (non solo i campionati principali) nelle prossime 72 ore, in modo
 CIECO ALLE QUOTE (niente quote dei bookmaker, movimento quote o consigli di mercato), con tre letture
@@ -15,13 +19,13 @@ vantaggio, ritmo, rischi casa/ospite, trappola, chiarezza): le domande in piu' c
 perche' l'input condiviso si conta una volta per richiesta.
 
 Le partite si rivalutano quando i dati cambiano: ogni 4 ore sotto le 14 ore dal fischio d'inizio, ogni 16
-ore piu' lontano, un "ultimo giro" nelle 3 ore prima della partita e subito quando escono le formazioni.
+ore piu' lontano, un "ultimo giro" nelle 3 ore prima della partita, subito quando escono le formazioni
+e quando entra in servizio una versione nuova del Decision Model.
 
-Le probabilita' grezze restano nella tabella `decisions` (servono per la calibrazione); quelle corrette
-con la calibrazione imparata dai risultati (learning.decision_calibration) si applicano in memoria con
-calibrate_all(). Il modulo serve anche al social: classify_comment() legge i commenti delle persone
-(vogliono smettere? chiudono il discorso? fanno una domanda? quale agente e' il piu' adatto a rispondere?)
-al posto dei modelli che scrivono i testi, che hanno una quota molto piu' stretta.
+Le probabilita' grezze restano nella tabella `decisions` (servono per la calibrazione separata per modello);
+quelle corrette con la calibrazione imparata dai risultati (learning.decision_calibration) si applicano in
+memoria con calibrate_all(). Il modulo serve anche al social: classify_comment() legge i commenti delle
+persone al posto dei modelli che scrivono i testi, che hanno una quota molto piu' stretta.
 
 Limiti del piano gratuito (AI Studio): 200 richieste/minuto, 50.000 token/minuto, 10.000 richieste/giorno
 (azzerate a mezzanotte, ora del Pacifico).
@@ -31,6 +35,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -42,7 +47,10 @@ from .http_utils import pt_day as _pt_day, until_pt_midnight as _until_pt_midnig
 from .markets import consensus_probabilities, power_novig
 
 DECISIONS_URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
-DEFAULT_MODEL = "gemini-decision-1"
+DEFAULT_MODEL = "gemini-decision-2"
+FALLBACK_MODELS = ("gemini-decision-2", "gemini-decision-1")
+DISCOVERY_TTL = 24 * 3600  # controlla una volta al giorno se Google ha rilasciato un nuovo decision model
+PAID_TTL = 7 * 86400       # un modello con limit:0 (solo a pagamento) si ricontrolla dopo 7 giorni
 FRESH_NEAR_SECONDS = 4 * 3600
 FRESH_FAR_SECONDS = 16 * 3600
 NEAR_HOURS = 14
@@ -68,12 +76,168 @@ BIN_QUESTIONS = {  # domanda -> mercato
 }
 
 
+_discovery_cache = {"t": 0.0, "models": None}
+
+
 def decision_key(cfg=None):
     return os.environ.get("GEMINI_API_KEY") or ((cfg or {}).get("gemini_api_key") or "")
 
 
-def decision_model(cfg=None):
-    return os.environ.get("DECISION_MODEL") or ((cfg or {}).get("decision_model") or DEFAULT_MODEL)
+def _decision_version(name):
+    """Chiave di ordinamento dal modello piu' recente/stabile al piu' vecchio:
+    'gemini-decision-3' > 'gemini-decision-2.5' > 'gemini-decision-2' > 'gemini-decision-2-preview' > 'gemini-decision-1'."""
+    m = re.match(r"gemini-decision-(\d+)(?:\.(\d+))?(.*)", str(name or "").lower())
+    if not m:
+        return (0, 0, 0, str(name or ""))
+    major = int(m.group(1))
+    minor = int(m.group(2) or 0)
+    suffix = m.group(3) or ""
+    stable = 1 if (not suffix or suffix == "-latest") else (0 if any(k in suffix for k in ("preview", "exp", "alpha", "beta")) else 1)
+    not_lite = 0 if "lite" in suffix else 1
+    return (major, minor, not_lite, stable)
+
+
+def _is_paid_decision_error(code, msg):
+    low = str(msg or "").lower()
+    if code == 403 and any(k in low for k in ("billing", "paid", "tier", "not enabled", "permission")):
+        return True
+    if code == 429 and any(k in low for k in ("limit: 0", 'limit": 0', "limit': 0", "not available on the free", "free tier", "free_tier")):
+        return True
+    return False
+
+
+def _paid_models(db):
+    if db is None:
+        return {}
+    now = time.time()
+    raw = db.get_meta("decision_paid_models") or {}
+    return {m: float(t) for m, t in raw.items() if float(t or 0) > now} if isinstance(raw, dict) else {}
+
+
+def _mark_paid_model(db, model):
+    if db is None or not model:
+        return
+    paid = _paid_models(db)
+    paid[str(model)] = time.time() + PAID_TTL
+    db.set_meta("decision_paid_models", paid)
+
+
+def _model_blocked(db):
+    if db is None:
+        return {}
+    now = time.time()
+    raw = db.get_meta("decision_model_blocked") or {}
+    return {m: float(t) for m, t in raw.items() if float(t or 0) > now} if isinstance(raw, dict) else {}
+
+
+def _block_model(db, model, until):
+    if db is None or not model:
+        return
+    blk = _model_blocked(db)
+    blk[str(model)] = max(blk.get(str(model), 0.0), float(until))
+    db.set_meta("decision_model_blocked", blk)
+
+
+def _probe_decision_model(key, model, timeout=12):
+    """Micro-verifica (1 volta/giorno) per scoprire nuove versioni della Decisions API non ancora in /v1beta/models.
+    Restituisce 'ok', 'missing' (404), 'paid' (403/429 limit:0) o 'skip'."""
+    body = {
+        "model": model,
+        "input": "ok",
+        "questions": {"q": {"type": "noul", "instructions": "Is the input ok?"}},
+    }
+    try:
+        resp = _post_decision(key, body, timeout=timeout)
+        return "ok" if isinstance(resp, dict) and resp.get("answers") is not None else "skip"
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", "replace")
+        if e.code == 404:
+            return "missing"
+        if _is_paid_decision_error(e.code, raw):
+            return "paid"
+        return "skip"
+    except Exception:
+        return "skip"
+
+
+def discover_models(key="", db=None, probe_next=True):
+    """Elenco ordinato dal migliore al peggiore dei modelli Gemini Decision gratuiti disponibili.
+    Usa cache 24h (RAM + SQLite): legge GET /v1beta/models e, se serve, verifica la versione successiva (N+1)."""
+    now = time.time()
+    paid = _paid_models(db)
+    if _discovery_cache["models"] and now - _discovery_cache["t"] < DISCOVERY_TTL:
+        out = [m for m in _discovery_cache["models"] if m not in paid]
+        return out or list(FALLBACK_MODELS)
+    cached = db.get_meta("decision_models") if db is not None else None
+    if isinstance(cached, dict) and cached.get("models") and now - float(cached.get("t") or 0) < DISCOVERY_TTL:
+        _discovery_cache.update(t=float(cached["t"]), models=list(cached["models"]))
+        out = [m for m in cached["models"] if m not in paid]
+        return out or list(FALLBACK_MODELS)
+
+    found = set(FALLBACK_MODELS)
+    if key:
+        try:
+            from . import ai_agent
+            for item in ai_agent.list_all_models(key, db):
+                name = item.get("name", "") if isinstance(item, dict) else str(item or "")
+                if re.fullmatch(r"gemini-decision-\d+(?:\.\d+)?(?:-[a-z0-9.-]+)?", name):
+                    found.add(name)
+        except Exception:
+            pass
+        if probe_next and not (db is not None and time.time() < float(db.get_meta("decision_blocked_until", 0) or 0)):
+            top_major = max((_decision_version(m)[0] for m in found), default=2)
+            nxt = f"gemini-decision-{top_major + 1}"
+            if nxt not in found and nxt not in paid:
+                res = _probe_decision_model(key, nxt)
+                if res == "ok":
+                    found.add(nxt)
+                    print(f"[decision] scoperto nuovo modello gratuito: {nxt}")
+                elif res == "paid":
+                    _mark_paid_model(db, nxt)
+                    paid[nxt] = now + PAID_TTL
+                    print(f"[decision] {nxt} rilevato ma non gratuito (limit:0), resto su versioni gratuite")
+
+    from . import model_rank
+    ordered = sorted(found, key=lambda m: (model_rank.decision_score(m, db)[0], _decision_version(m)), reverse=True)
+    _discovery_cache.update(t=now, models=ordered)
+    if db is not None:
+        db.set_meta("decision_models", {"t": now, "models": ordered})
+    out = [m for m in ordered if m not in paid]
+    return out or list(FALLBACK_MODELS)
+
+
+def decision_candidates(cfg=None, db=None, probe_next=False):
+    """Lista ordinata dal migliore al peggiore dei modelli da provare.
+    Un override esplicito (DECISION_MODEL env o cfg['decision_model'] diverso da 'auto') va in testa."""
+    explicit = (os.environ.get("DECISION_MODEL") or ((cfg or {}).get("decision_model") or "")).strip()
+    if explicit.lower() == "auto":
+        explicit = ""
+    key = decision_key(cfg)
+    discovered = discover_models(key, db=db, probe_next=probe_next)
+    paid = _paid_models(db)
+    out, seen = [], set()
+    if explicit:
+        out.append(explicit)
+        seen.add(explicit)
+    for m in discovered:
+        if m not in seen and m not in paid:
+            out.append(m)
+            seen.add(m)
+    return out or [DEFAULT_MODEL]
+
+
+def decision_model(cfg=None, db=None):
+    """Miglior modello Decision attualmente selezionato (senza sonde di rete extra)."""
+    return decision_candidates(cfg=cfg, db=db, probe_next=False)[0]
+
+
+def active_model(db=None, cfg=None):
+    """Ultimo modello Decision che ha risposto con successo (oppure il miglior candidato attivo)."""
+    if db is not None:
+        m = db.get_meta("decision_active_model")
+        if m:
+            return str(m)
+    return decision_model(cfg=cfg, db=db)
 
 
 # --- quota: richieste al giorno (ora del Pacifico) e token al minuto --------------------------------
@@ -127,75 +291,103 @@ def _post_decision(key, body, timeout=45):
 
 
 def gemini_decide(input_text, questions, db, cfg=None, label="decision", timeout=45, cap=SOCIAL_CAP):
-    """Chiama POST /v1beta/decisions. Restituisce (resp_dict, None) oppure (None, error_msg)."""
+    """Chiama POST /v1beta/decisions provando i modelli gratuiti dal migliore al peggiore.
+    Restituisce (resp_dict, None) oppure (None, error_msg). resp_dict['_model'] indica il modello usato."""
     from . import usage
     if usage.flag("ai_paused"):
         return None, "IA in pausa dalla dashboard admin"
     key = decision_key(cfg)
     if not key:
         return None, "chiave GEMINI_API_KEY mancante"
+    now = time.time()
     blocked_until = float(db.get_meta("decision_blocked_until", 0) or 0)
-    if time.time() < blocked_until:
+    if now < blocked_until:
         return None, "quota decision model temporaneamente in pausa"
     if calls_today(db) >= cap:
         return None, "quota giornaliera del decision model quasi esaurita"
 
-    model = decision_model(cfg)
-    body = {"model": model, "input": input_text, "questions": questions}
+    candidates = decision_candidates(cfg=cfg, db=db, probe_next=True)
+    m_blocked = _model_blocked(db)
+    avail = [m for m in candidates if m_blocked.get(m, 0.0) <= now]
+    if not avail:
+        soonest = min((m_blocked[m] for m in candidates if m in m_blocked), default=now + 1800)
+        db.set_meta("decision_blocked_until", soonest)
+        return None, "quota decision model temporaneamente in pausa"
+
     est = _est_tokens(input_text, questions)
     last_err = None
-    retried_429 = False
-    for attempt in range(3):
-        slot = _throttle(est)
-        try:
-            resp = _post_decision(key, body, timeout=timeout)
-            _count_call(db)
-            used = int(((resp or {}).get("usage") or {}).get("total_input_tokens") or est)
-            with _window_lock:
-                slot[0] = time.time()
-                slot[1] = used
-            return resp, None
-        except urllib.error.HTTPError as e:
-            with _window_lock:
-                slot[0] = time.time()
-            raw = e.read().decode("utf-8", "replace")
-            code_str = ""
-            msg = raw
+    for model in avail:
+        body = {"model": model, "input": input_text, "questions": questions}
+        retried_429 = False
+        for attempt in range(3):
+            slot = _throttle(est)
             try:
-                err_obj = json.loads(raw).get("error") or {}
-                code_str = str(err_obj.get("code") or "")
-                msg = str(err_obj.get("message") or raw)
-            except Exception:
-                pass
-            last_err = f"HTTP {e.code}{(' ' + code_str) if code_str else ''}: {msg[:180]}"
-            print(f"[{label}] {last_err}")
-            if e.code == 400:
-                return None, last_err
-            if e.code in (401, 403, 404):
-                db.set_meta("decision_blocked_until", time.time() + 6 * 3600)
-                return None, last_err
-            if e.code == 429:
-                low_m = msg.lower()
-                if any(k in low_m for k in ("per day", "perday", "per_day", "rpd", "limit: 0")):
-                    db.set_meta("decision_blocked_until", _until_pt_midnight())
+                resp = _post_decision(key, body, timeout=timeout)
+                _count_call(db)
+                used = int(((resp or {}).get("usage") or {}).get("total_input_tokens") or est)
+                with _window_lock:
+                    slot[0] = time.time()
+                    slot[1] = used
+                if isinstance(resp, dict):
+                    resp["_model"] = model
+                if db is not None and db.get_meta("decision_active_model") != model:
+                    db.set_meta("decision_active_model", model)
+                return resp, None
+            except urllib.error.HTTPError as e:
+                with _window_lock:
+                    slot[0] = time.time()
+                raw = e.read().decode("utf-8", "replace")
+                code_str = ""
+                msg = raw
+                try:
+                    err_obj = json.loads(raw).get("error") or {}
+                    code_str = str(err_obj.get("code") or "")
+                    msg = str(err_obj.get("message") or raw)
+                except Exception:
+                    pass
+                last_err = f"{model}: HTTP {e.code}{(' ' + code_str) if code_str else ''}: {msg[:180]}"
+                print(f"[{label}] {last_err}")
+                if e.code == 400:
                     return None, last_err
-                if not retried_429:
-                    retried_429 = True
-                    time.sleep(8)
+                if e.code == 401:
+                    db.set_meta("decision_blocked_until", time.time() + 6 * 3600)
+                    return None, last_err
+                if _is_paid_decision_error(e.code, msg):
+                    _mark_paid_model(db, model)
+                    _block_model(db, model, time.time() + PAID_TTL)
+                    break  # prova il modello gratuito successivo
+                if e.code in (403, 404):
+                    _block_model(db, model, time.time() + 24 * 3600)
+                    break  # prova il modello successivo (es. fallback da v3/v2 a v1)
+                if e.code == 429:
+                    low_m = msg.lower()
+                    if any(k in low_m for k in ("per day", "perday", "per_day", "rpd")):
+                        _block_model(db, model, _until_pt_midnight())
+                        break  # quota giornaliera finita per questo modello: scendi al prossimo!
+                    if not retried_429:
+                        retried_429 = True
+                        time.sleep(8)
+                        continue
+                    _block_model(db, model, time.time() + 1800)
+                    break
+                if e.code in (500, 503) and attempt < 2:
+                    time.sleep(5 * (attempt + 1))
                     continue
-                db.set_meta("decision_blocked_until", time.time() + 1800)
-                return None, last_err
-            if e.code in (500, 503) and attempt < 2:
-                time.sleep(5 * (attempt + 1))
-                continue
-            return None, last_err
-        except Exception as e:
-            last_err = f"{type(e).__name__}: {e}"
-            print(f"[{label}] {last_err}")
-            if attempt < 1:
-                time.sleep(3)
-                continue
-            return None, last_err
+                if e.code in (500, 503):
+                    _block_model(db, model, time.time() + 900)
+                break
+            except Exception as e:
+                last_err = f"{model}: {type(e).__name__}: {e}"
+                print(f"[{label}] {last_err}")
+                if attempt < 1:
+                    time.sleep(3)
+                    continue
+                break
+    # Se nessun candidato e' piu' disponibile, imposta decision_blocked_until per la dashboard
+    m_blocked_after = _model_blocked(db)
+    if all(m_blocked_after.get(m, 0.0) > time.time() for m in candidates):
+        soonest = min(m_blocked_after[m] for m in candidates if m in m_blocked_after)
+        db.set_meta("decision_blocked_until", soonest)
     return None, last_err or "errore sconosciuto"
 
 
@@ -466,9 +658,9 @@ def _build_questions(home, away, rubric=True):
     return qs
 
 
-def _view_hash(input_text, questions):
-    raw = "|".join((QUESTIONS_VERSION, input_text, json.dumps(questions, sort_keys=True, ensure_ascii=False)))
-    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+def _view_hash(input_text, questions, model=None):
+    bits = (QUESTIONS_VERSION, str(model or ""), input_text, json.dumps(questions, sort_keys=True, ensure_ascii=False))
+    return hashlib.sha1("|".join(bits).encode("utf-8")).hexdigest()[:16]
 
 
 # --- probabilita': lettura singola, ensemble, calibrazione ----------------------------------------
@@ -588,8 +780,16 @@ def calibrate_probs(probs, params):
 
 def apply_calibration(rec, cal):
     params = ((cal or {}).get("calibration") or {})
-    ens = params.get("ens") or {}
-    vparams = params.get("views") or {}
+    by_model = params.get("by_model")
+    rec_model = (rec or {}).get("model")
+    if isinstance(by_model, dict) and rec_model:
+        # Ogni generazione Decision (es. v1 vs v2) ha calibrazione propria: non applichiamo i parametri di v1 a v2
+        mp = by_model.get(rec_model) or {}
+        ens = mp.get("ens") or {}
+        vparams = mp.get("views") or {}
+    else:
+        ens = params.get("ens") or {}
+        vparams = params.get("views") or {}
     if not ens and not vparams:
         return rec
     out = dict(rec)
@@ -683,20 +883,21 @@ def load(db):
 
 # --- quali partite valutare in questo giro ---------------------------------------------------------
 
-REASON_RANK = {"formazioni": 5, "ultimo giro": 4, "nuova": 3, "tre letture": 2, "aggiornamento": 1}
+REASON_RANK = {"formazioni": 5, "ultimo giro": 4, "nuova": 3, "nuovo modello": 3, "tre letture": 2, "aggiornamento": 1}
 
 
-def _pool(db, events, dossiers, intel_map, prio):
+def _pool(db, events, dossiers, intel_map, prio, target_model=None):
     have = {}
-    for r in db.q("""SELECT d.event_id, d.at, d.data FROM decisions d
+    for r in db.q("""SELECT d.event_id, d.at, d.model, d.data FROM decisions d
                      JOIN events e ON e.id=d.event_id WHERE e.status='open'"""):
         try:
             d = json.loads(r["data"] or "{}")
         except Exception:
             d = {}
-        have[r["event_id"]] = (float(r["at"] or 0), bool(d.get("has_lineups")), bool(d.get("views")))
+        have[r["event_id"]] = (float(r["at"] or 0), bool(d.get("has_lineups")), bool(d.get("views")), str(r["model"] or d.get("model") or ""))
     now = time.time()
     pool = []
+    target_ver = _decision_version(target_model) if target_model else None
     for ev in events:
         eid = ev["id"]
         dos = dossiers.get(eid)
@@ -710,12 +911,14 @@ def _pool(db, events, dossiers, intel_map, prio):
         if not prev:
             reason = "nuova"
         else:
-            at, lineups_done, has_views = prev
+            at, lineups_done, has_views, prev_model = prev
             age = now - at
             if has_lineups(dos) and not lineups_done:
                 reason = "formazioni"
             elif hrs <= LAST_CALL_HOURS and (ko - at) / 3600 > LAST_CALL_HOURS + 0.25:
                 reason = "ultimo giro"
+            elif target_ver and prev_model and _decision_version(prev_model) < target_ver and hrs < 48:
+                reason = "nuovo modello"
             elif age > (FRESH_NEAR_SECONDS if hrs < NEAR_HOURS else FRESH_FAR_SECONDS):
                 reason = "aggiornamento"
             elif not has_views and hrs < 48:
@@ -739,7 +942,7 @@ def _prev_views(db, eid):
 
 
 def update(db, events, cfg=None, priority_ids=None, dossiers=None, intel_map=None, deadline=None):
-    """Valuta con gemini-decision-1 tutte le partite con un Dossier fino a 72h (cieco alle quote, tre letture)."""
+    """Valuta con il miglior Gemini Decision gratuito disponibile tutte le partite con Dossier fino a 72h."""
     if not decision_key(cfg):
         db.set_meta("decision_status", "Chiave GEMINI_API_KEY mancante: Davide è in pausa.")
         return load(db)
@@ -748,13 +951,16 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, intel_map=Non
 
     dossiers = dossiers or {}
     intel_map = intel_map or {}
-    pool = _pool(db, events, dossiers, intel_map, set(priority_ids or ()))
+    candidates = decision_candidates(cfg=cfg, db=db, probe_next=True)
+    m_blk = _model_blocked(db)
+    target_model = next((m for m in candidates if m_blk.get(m, 0.0) <= time.time()), candidates[0])
+    pool = _pool(db, events, dossiers, intel_map, set(priority_ids or ()), target_model=target_model)
     if not pool:
         return load(db)
 
-    model = decision_model(cfg)
     t0 = time.time()
     saved, n_calls, n_reused, tot_tokens, errors, reasons = 0, 0, 0, 0, [], {}
+    used_models = set()
     stop = False
     for ev, reason in pool[:MAX_MATCHES]:
         if stop or time.time() - t0 > RUN_BUDGET_S or (deadline and time.time() >= deadline - 20) or calls_today(db) + 3 > DAILY_CAP:
@@ -764,15 +970,16 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, intel_map=Non
         it = intel_map.get(eid)
         prev_views = _prev_views(db, eid)
         views = {}
+        match_model = target_model
         for view in VIEWS:
             input_text = _build_view(view, ev, dos, it)
             if not input_text:
                 continue
             questions = _build_questions(ev["home"], ev["away"], rubric=(view == "full"))
-            h = _view_hash(input_text, questions)
+            h = _view_hash(input_text, questions, model=target_model)
             pv = prev_views.get(view) or {}
             if pv.get("h") == h and pv.get("probs"):
-                # stessi dati di prima: la risposta sarebbe la stessa, si riusa senza spendere una richiesta
+                # stessi dati e stesso modello di prima: si riusa senza spendere una richiesta
                 views[view] = {"probs": pv["probs"], "conf": pv.get("conf") or {}, "checks": pv.get("checks"),
                                "tokens": 0, "h": h, "reused": True}
                 n_reused += 1
@@ -786,14 +993,17 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, intel_map=Non
                     stop = True
                     break
                 continue
+            actual_model = (resp or {}).get("_model") or target_model
+            match_model = actual_model
+            used_models.add(actual_model)
             parsed = _parse_answers(resp)
             if parsed:
-                parsed["h"] = h
+                parsed["h"] = _view_hash(input_text, questions, model=actual_model)
                 views[view] = parsed
                 tot_tokens += parsed["tokens"]
         if not ("full" in views or "stats" in views):
             continue
-        rec = _record(ev, dos, views, model)
+        rec = _record(ev, dos, views, match_model)
         db.x(
             """INSERT INTO decisions(event_id, at, model, input_tokens, data, score_json, home, away, league, kickoff)
                VALUES(?,?,?,?,?,?,?,?,?,?)
@@ -801,25 +1011,26 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, intel_map=Non
                  at=excluded.at, model=excluded.model, input_tokens=excluded.input_tokens,
                  data=excluded.data, home=excluded.home, away=excluded.away,
                  league=excluded.league, kickoff=excluded.kickoff""",
-            (eid, time.time(), model, rec["tokens"], json.dumps(rec, ensure_ascii=False, separators=(",", ":")),
+            (eid, time.time(), match_model, rec["tokens"], json.dumps(rec, ensure_ascii=False, separators=(",", ":")),
              None, ev.get("home", ""), ev.get("away", ""), ev.get("league", ""), ev.get("kickoff", "")),
         )
         saved += 1
         reasons[reason] = reasons.get(reason, 0) + 1
 
     today = calls_today(db)
+    model_lbl = ", ".join(sorted(used_models, key=_decision_version, reverse=True)) if used_models else target_model
     if saved:
         why = ", ".join(f"{n} {r}" for r, n in sorted(reasons.items(), key=lambda kv: -kv[1]))
         db.set_meta(
             "decision_status",
-            f"Davide ha valutato {saved} partite ({why}) con {model}, fino a tre letture ciascuna: "
+            f"Davide ha valutato {saved} partite ({why}) con {model_lbl}, fino a tre letture ciascuna: "
             f"{n_calls} richieste ({n_reused} letture riusate perché i dati non erano cambiati), "
             f"{tot_tokens:,} token input, 0 output. Oggi {today:,}/{DAILY_LIMIT:,} richieste "
             f"— {time.strftime('%d/%m %H:%M', time.gmtime())} UTC.",
         )
     elif errors:
-        db.set_meta("decision_status", f"Decision 1 temporaneamente non riuscito: {errors[0][:220]}")
-    print(f"[decision] partite valutate: {saved} ({reasons}), richieste: {n_calls}, riusate: {n_reused}, token input: {tot_tokens}, "
+        db.set_meta("decision_status", f"{model_lbl} temporaneamente non riuscito: {errors[0][:220]}")
+    print(f"[decision] modello: {model_lbl}, partite valutate: {saved} ({reasons}), richieste: {n_calls}, riusate: {n_reused}, token input: {tot_tokens}, "
           f"oggi: {today}, in coda: {max(0, len(pool) - saved)}")
     return load(db)
 

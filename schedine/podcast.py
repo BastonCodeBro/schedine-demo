@@ -22,7 +22,31 @@ from .markets import EST_BOOK, market_label
 from .posts import PERSONAS, pick_text, safe_public_text, short_team
 
 TTS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
-TTS_MODELS = ("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts")
+TTS_MODELS = ("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts")  # paracadute se /v1beta/models non risponde
+
+
+def discover_tts_models(key, db=None):
+    """Scopre dinamicamente i modelli Gemini TTS disponibili, ordinati dal piu' recente/capace al piu' leggero."""
+    from . import ai_agent
+    found = set(TTS_MODELS)
+    if key:
+        try:
+            for item in ai_agent.list_all_models(key, db):
+                name = item.get("name", "") if isinstance(item, dict) else str(item or "")
+                low = name.lower()
+                if low.startswith("gemini-") and "tts" in low and "pro" not in low:
+                    found.add(name)
+        except Exception:
+            pass
+    paid = ai_agent._paid_models(db)
+    ok = [m for m in found if m not in paid]
+    if not ok:
+        ok = list(TTS_MODELS)
+    return sorted(
+        ok,
+        key=lambda m: (ai_agent._version(m), 0 if "lite" in m.lower() else 1, "preview" not in m.lower()),
+        reverse=True,
+    )
 
 # Voce Gemini 3.8 TTS distinta e coerente con il carattere di ciascun personaggio
 BOT_VOICES = {
@@ -128,7 +152,7 @@ def _mark_rpd_exhausted(db, model):
 
 
 def synthesize_audio(key, items, voice="Kore", db=None):
-    """Sintetizza audio via Gemini 3.8 TTS. Restituisce (bytes, ext, mime) o (None, None, None)."""
+    """Sintetizza audio via Gemini TTS (auto-aggiornato al modello gratuito piu' recente). Restituisce (bytes, ext, mime) o (None, None, None)."""
     speech_cfg = [{"voice": voice}]
     content = []
     for it in items:
@@ -137,7 +161,8 @@ def synthesize_audio(key, items, voice="Kore", db=None):
 
     raw_bytes = None
     exhausted = _get_rpd_exhausted(db)
-    avail = [m for m in TTS_MODELS if m not in exhausted]
+    candidates = discover_tts_models(key, db=db)
+    avail = [m for m in candidates if m not in exhausted]
     if not avail:
         print("[podcast] quota giornaliera TTS esaurita per oggi, salto sintesi")
         return None, None, None
@@ -156,9 +181,12 @@ def synthesize_audio(key, items, voice="Kore", db=None):
             except urllib.error.HTTPError as e:
                 detail = e.read().decode("utf-8", "replace")[:200]
                 print(f"[podcast] {model} HTTP {e.code}: {detail}")
+                if e.code in (403, 404):
+                    _mark_rpd_exhausted(db, model)
+                    break
                 if e.code == 429:
                     low = detail.lower()
-                    if any(k in low for k in ("per day", "perday", "per_day", "rpd", "limit: 0")):
+                    if any(k in low for k in ("per day", "perday", "per_day", "rpd", "limit: 0", "not available on the free")):
                         _mark_rpd_exhausted(db, model)
                         break
                     if attempt == 0 and ("per minute" in low or model == avail[-1]):

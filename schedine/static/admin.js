@@ -7,8 +7,28 @@ const SB_KEY = "sb_publishable_YZoHJXZPvRPcKqwObOBENA_2LJ0ON5S";
 const WORKER = "https://combibet-sveglia.andreaviola1111.workers.dev";
 const FREE_DB_BYTES = 500 * 1024 * 1024;       // piano gratuito Supabase
 const FREE_STORAGE_BYTES = 1024 * 1024 * 1024;
-const GEMINI_ORDER = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite",
-  "gemma-4-31b-it", "gemma-4-26b-a4b-it", "gemini-decision-1", "gemini-embedding-2", "gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"];
+function geminiSortRank(name) {
+  const s = String(name || "").toLowerCase();
+  const ver = (re) => {
+    const m = s.match(re);
+    return m ? (Number(m[1]) * 100 + Number(m[2] || 0)) : 0;
+  };
+  // Gruppo 0: Gemini testuali dal piu' recente/capace al meno; 1: Gemma; 2: Decision; 3: Embedding; 4: TTS; 5: altro
+  if (s.includes("decision")) return [2, -ver(/decision-(\d+)(?:\.(\d+))?/), s.includes("lite") ? 1 : 0, s];
+  if (s.includes("embed")) return [3, -ver(/embedding-(\d+)(?:\.(\d+))?/), 0, s];
+  if (s.includes("tts")) return [4, -ver(/gemini-(\d+)(?:\.(\d+))?/), s.includes("lite") ? 1 : 0, s];
+  if (s.startsWith("gemma")) return [1, -ver(/gemma-(\d+)(?:\.(\d+))?/), -ver(/(\d+)b/), s];
+  if (s.startsWith("gemini-")) {
+    const tier = /pro|ultra|hydrogen|neon|carbon|argon/.test(s) ? 0 : (s.includes("lite") ? 2 : 1);
+    return [0, -ver(/gemini-(\d+)(?:\.(\d+))?/), tier, s];
+  }
+  return [5, 0, 0, s];
+}
+function cmpGeminiName(a, b) {
+  const ka = geminiSortRank(a), kb = geminiSortRank(b);
+  for (let i = 0; i < 3; i++) if (ka[i] !== kb[i]) return ka[i] - kb[i];
+  return String(ka[3]).localeCompare(String(kb[3]));
+}
 const SERVICE_NAMES = { espn: "ESPN (partite, quote, risultati)", gemini: "Google Gemini (IA)", oddsapi: "The Odds API (quote)",
   apifootball: "API-Football", openmeteo: "Open-Meteo (meteo)", googlenews: "Google News", bluesky: "Bluesky", telegram: "Telegram",
   groq: "Groq (IA gratuita)", openrouter: "OpenRouter (IA gratuita)", nvidia: "NVIDIA (IA gratuita)", artificialanalysis: "Artificial Analysis (classifica IA)", rss: "Feed RSS testate", supabase: "Supabase",
@@ -1337,7 +1357,7 @@ function renderApi() {
   }
   const blocked = last?.data?.state_quotas?.ai_blocked || {};
   for (const m of Object.keys(blocked)) gm[m] = gm[m] || { calls: 0, ok: 0, err: 0, r429: 0, ms: 0, src: new Set() };
-  const gmRows = Object.entries(gm).sort((a, b) => (GEMINI_ORDER.indexOf(a[0]) + 1 || 99) - (GEMINI_ORDER.indexOf(b[0]) + 1 || 99));
+  const gmRows = Object.entries(gm).sort((a, b) => cmpGeminiName(a[0], b[0]));
   const days = [...new Set(daily.map(r => r.day))].sort();
   const allDays = [];
   if (days.length) { for (let t = ts(days[0] + "T12:00:00"); t <= ts(today + "T12:00:00"); t += 86400000) allDays.push(romeDay(new Date(t))); }
@@ -1416,7 +1436,7 @@ function renderApi() {
         <td>${blocked[m] ? `<span class="pill warn">⏸ in pausa fino alle ${esc(new Date(blocked[m] * 1000).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" }))}</span>` : `<span class="pill good">✓ disponibile</span>`}</td>
         <td class="dim">${esc([...s.src].join(", "))}</td></tr>`).join("") || `<tr><td colspan="8" class="empty">Nessuna chiamata Gemini oggi</td></tr>`}
     </tbody></table></div>
-    ${last?.data?.state_quotas ? `<p class="sub">Davide (Decision): ${last.data.state_quotas.decision_blocked_until && last.data.state_quotas.decision_blocked_until * 1000 > Date.now() ? "in pausa fino alle " + esc(new Date(last.data.state_quotas.decision_blocked_until * 1000).toLocaleTimeString("it-IT")) : "disponibile"} ·
+    ${last?.data?.state_quotas ? `<p class="sub">Davide (${esc(last?.data?.model_rank?.decision_model || "Decision")}): ${last.data.state_quotas.decision_blocked_until && last.data.state_quotas.decision_blocked_until * 1000 > Date.now() ? "in pausa fino alle " + esc(new Date(last.data.state_quotas.decision_blocked_until * 1000).toLocaleTimeString("it-IT")) : "disponibile"} ·
       Embedding: ${last.data.state_quotas.embed_blocked_until && last.data.state_quotas.embed_blocked_until * 1000 > Date.now() ? "in pausa" : "disponibile"}</p>` : ""}
     ${(() => {
       // classifica dei modelli usata dal giro: punteggi Artificial Analysis + secondi di risposta misurati
@@ -1424,7 +1444,7 @@ function renderApi() {
       if (!rk) return "";
       const lat = rk.latency || {}, lim = rk.role_max_latency || {};
       const coolNow = new Map((D.extra?.cooldowns || []).filter(c => ts(c.until) > Date.now()).map(c => [c.model, c]));
-      const PROV = { gemini: "Google Gemini", nvidia: "NVIDIA", groq: "Groq" };
+      const PROV = { gemini: "Google Gemini", nvidia: "NVIDIA", groq: "Groq", openrouter: "OpenRouter (:free)" };
       const rows = [...(rk.gemini || []), ...(rk.external || [])].filter(r => r.score != null)
         .sort((a, b) => b.score - a.score || (b.tps || 0) - (a.tps || 0));
       const roles = sec => Object.entries(lim).filter(([, max]) => sec == null || sec <= max).map(([r]) => ({ sofia: "schedine", intel: "notizie", podcast: "podcast", posts: "post" }[r] || r));

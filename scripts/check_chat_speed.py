@@ -50,9 +50,8 @@ if os.environ.get("GROQ_API_KEY"):
         if not any(k in m.lower() for k in ("whisper", "guard", "tts", "safeguard", "orpheus", "prompt")):
             CANDIDATES.append(("groq", "GROQ_API_KEY", "https://api.groq.com/openai/v1", m))
 if os.environ.get("NVIDIA_API_KEY"):
-    for m in ("stepfun-ai/step-5-preview", "minimaxai/minimax-m3.1-flash", "mistralai/mistral-large-4-1t-a52b",
-              "nvidia/nemotron-3-ultra-550b-a55b", "nvidia/nemotron-3.5-super-vl-120b-a12b"):
-        CANDIDATES.append(("nvidia", "NVIDIA_API_KEY", "https://integrate.api.nvidia.com/v1", m))
+    for e in [x for x in mr.external_models() if x["provider"] == "nvidia"][:6]:
+        CANDIDATES.append(("nvidia", "NVIDIA_API_KEY", "https://integrate.api.nvidia.com/v1", e["model"]))
 if os.environ.get("OPENROUTER_API_KEY"):
     try:
         for m in or_models(os.environ["OPENROUTER_API_KEY"]):
