@@ -57,7 +57,7 @@ PROVIDERS = (
 )
 MIN_EXTERNAL = 15      # sotto questo punteggio meglio i Gemini (piu' affidabili sul JSON lungo)
 PER_PROVIDER = 6       # piu' riserve ordinate dal piu' intelligente al meno intelligente
-_OPENROUTER_SKIP = ("coder", "embed", "guard", "reward", "rerank", "whisper", "tts", "audio", "image", "ocr", "parse", "router")
+_OPENROUTER_SKIP = ("coder", "embed", "guard", "reward", "rerank", "whisper", "tts", "audio", "image", "ocr", "parse", "router", "1.7b", "3b", "lfm", "nano", "tiny")
 
 
 def _tokens(name, ours=False):
@@ -323,13 +323,13 @@ def chat_models_config(db=None):
     data = _aa_rows(db)
     lat = _latency(db) if db is not None else {}
 
-    # 1. Gemini Flash veloci per la chat (esclude il modello top riservato a Sofia e i Gemma lenti)
+    # 1. Gemini Flash veloci per la chat (esclude il modello top riservato a Sofia, i Pro lenti/paid e i Gemma)
     gem_names = _discovered_gemini_models(db)
     reserved = _reserved_sofia_model(gem_names, db=db)
     gem_scored = []
     for m in gem_names:
         low = m.lower()
-        if m == reserved or low.startswith("gemma"):
+        if m == reserved or low.startswith("gemma") or "-pro" in low:
             continue
         s, tps, _src = gemini_score(m, db)
         gem_scored.append((s, tps or 0.0, m))
