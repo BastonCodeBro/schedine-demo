@@ -30,7 +30,7 @@ function cmpGeminiName(a, b) {
   return String(ka[3]).localeCompare(String(kb[3]));
 }
 const SERVICE_NAMES = { espn: "ESPN (partite, quote, risultati)", gemini: "Google Gemini (IA)", oddsapi: "The Odds API (quote)",
-  apifootball: "API-Football", openmeteo: "Open-Meteo (meteo)", googlenews: "Google News", bluesky: "Bluesky", telegram: "Telegram",
+  footballdata: "Football-Data (xG, tiri, arbitri)", clubelo: "ClubElo (rating Elo)", openmeteo: "Open-Meteo (meteo)", googlenews: "Google News", bluesky: "Bluesky", telegram: "Telegram",
   groq: "Groq (IA gratuita)", openrouter: "OpenRouter (IA gratuita)", nvidia: "NVIDIA (IA gratuita)", artificialanalysis: "Artificial Analysis (classifica IA)", rss: "Feed RSS testate", supabase: "Supabase",
   "github-pages": "Dati pubblicati (Pages)", hibp: "HaveIBeenPwned (password)", altro: "Altro" };
 const TAB_NAMES = { dash: "Per te", live: "Live", play: "Gioca", rank: "Classifica", chat: "Chat IA", intel: "Notizie" };

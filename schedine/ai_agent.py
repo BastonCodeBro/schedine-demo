@@ -800,16 +800,29 @@ def _track_record(db, bot_id="ia"):
     return base
 
 
-def _fmt_side_dossier(lbl, st, rank, inj):
+def _fmt_side_dossier(lbl, st, rank, inj, missing_scorers=None, missing_share=0.0, stakes=None):
     bits = []
     if rank and rank.get("rank"):
-        bits.append(f"{rank['rank']}°/{rank.get('total', '?')} ({rank.get('pts', '?')}pt, DR {rank.get('gd', '?')})")
+        st_tag = f" [{stakes}]" if stakes and stakes != "mid_table" else ""
+        bits.append(f"{rank['rank']}°/{rank.get('total', '?')} ({rank.get('pts', '?')}pt, DR {rank.get('gd', '?')}){st_tag}")
     if st and st.get("n"):
-        bits.append(f"ultime5 {st.get('form5', '?')} ({st.get('ppg5', 0):.1f}pt/g, gf {st.get('gf5', 0):.1f}/gs {st.get('ga5', 0):.1f})")
+        sos = f", avv.{st['opp_ppg5']:.2f}" if st.get("opp_ppg5") is not None else ""
+        bits.append(f"ultime5 {st.get('form5', '?')} ({st.get('ppg5', 0):.1f}pt/g{sos}, gf {st.get('gf5', 0):.1f}/gs {st.get('ga5', 0):.1f})")
+        if st.get("xgf5") is not None and st.get("xga5") is not None:
+            xp = f", pts-xPTS {st['xpts_diff']:+.1f}" if st.get("xpts_diff") is not None else ""
+            sot = f", sot {st['sot5']:.1f}" if st.get("sot5") is not None else ""
+            bits.append(f"xG5 {st['xgf5']:.2f}/{st['xga5']:.2f}{xp}{sot}")
         if st.get("split_n"):
             bits.append(f"sede {st.get('split_form5', '?')} ({st.get('split_ppg', 0):.1f}pt/g)")
         if st.get("rest_days") is not None:
             bits.append(f"riposo {st['rest_days']}gg")
+    if missing_scorers:
+        ms = ", ".join(
+            f"{m['name']}{'(panchina)' if m.get('reason') == 'not_in_xi' else ''}"
+            for m in missing_scorers[:3] if isinstance(m, dict) and m.get("name")
+        )
+        if ms:
+            bits.append(f"bomber out ({round(float(missing_share or 0) * 100)}% gol): {ms}")
     if inj:
         bits.append("assenze: " + ", ".join(inj[:3]))
     return f"  {lbl}: " + (" | ".join(bits) if bits else "n/d")
@@ -840,8 +853,25 @@ def _menu(cands, used, ctx, max_events=28):
         dos = dossiers.get(ev["id"]) or {}
         it = intel.get(ev["id"]) or {}
         lines.append(f"\nP{n} | {ev['league']} | {ev['home']} - {ev['away']} | {ev['kickoff'][:16].replace('T', ' ')} UTC")
-        lines.append(_fmt_side_dossier(f"CASA {ev['home']}", dos.get("home_stats"), dos.get("rank_home"), it.get("assenze_casa") or dos.get("injuries_home")))
-        lines.append(_fmt_side_dossier(f"OSPITE {ev['away']}", dos.get("away_stats"), dos.get("rank_away"), it.get("assenze_ospite") or dos.get("injuries_away")))
+        lines.append(_fmt_side_dossier(
+            f"CASA {ev['home']}", dos.get("home_stats"), dos.get("rank_home"),
+            it.get("assenze_casa") or dos.get("injuries_home"),
+            missing_scorers=dos.get("missing_scorers_home"), missing_share=dos.get("missing_goal_share_home", 0.0),
+            stakes=dos.get("stakes_home"),
+        ))
+        lines.append(_fmt_side_dossier(
+            f"OSPITE {ev['away']}", dos.get("away_stats"), dos.get("rank_away"),
+            it.get("assenze_ospite") or dos.get("injuries_away"),
+            missing_scorers=dos.get("missing_scorers_away"), missing_share=dos.get("missing_goal_share_away", 0.0),
+            stakes=dos.get("stakes_away"),
+        ))
+        if isinstance(dos.get("clubelo"), dict) and dos["clubelo"].get("elo_home") is not None:
+            ce = dos["clubelo"]
+            tr = f" (trend 30gg {ce.get('elo_trend_home', 0):+.0f}/{ce.get('elo_trend_away', 0):+.0f})" if ce.get("elo_trend_home") is not None else ""
+            lines.append(f"  ClubElo: {ce['elo_home']:.0f} vs {ce['elo_away']:.0f} (diff {ce['elo_diff']:+.0f}){tr}")
+        if dos.get("referee_stats"):
+            rs = dos["referee_stats"]
+            lines.append(f"  arbitro {dos.get('referee') or rs.get('name', '?')}: media {rs.get('avg_goals')} gol, {rs.get('avg_yellows')} gialli ({rs.get('n')} gare)")
         if dos.get("h2h"):
             h2 = dos["h2h"]
             lines.append(f"  H2H: {', '.join(h2.get('recent') or [])} (media gol {h2.get('avg_goals', '?')})")

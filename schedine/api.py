@@ -559,12 +559,16 @@ def chat_context(engine, st=None, sl=None, intl=None, cat=None, dos_map=None):
             "missing_goal_share_home": d.get("missing_goal_share_home") or 0.0,
             "missing_goal_share_away": d.get("missing_goal_share_away") or 0.0,
         }
-        hs_f = (d.get("home_stats") or {}).get("form5")
-        as_f = (d.get("away_stats") or {}).get("form5")
-        if hs_f:
-            slim_dos["home_stats"] = {"form5": hs_f}
-        if as_f:
-            slim_dos["away_stats"] = {"form5": as_f}
+        hs = d.get("home_stats") or {}
+        aws = d.get("away_stats") or {}
+        hs_slim = {k: hs[k] for k in ("form5", "xgf5", "xga5", "xpts_diff") if hs.get(k) is not None}
+        as_slim = {k: aws[k] for k in ("form5", "xgf5", "xga5", "xpts_diff") if aws.get(k) is not None}
+        if hs_slim:
+            slim_dos["home_stats"] = hs_slim
+        if as_slim:
+            slim_dos["away_stats"] = as_slim
+        if isinstance(d.get("clubelo"), dict):
+            slim_dos["clubelo"] = d["clubelo"]
         if dec:
             slim_dos["decision"] = {
                 "probs": {"1X2": (dec.get("probs") or {}).get("1X2")},

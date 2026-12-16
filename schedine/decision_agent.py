@@ -401,20 +401,40 @@ def _header(ev):
     ]
 
 
-def _fmt_team(side_label, team_name, st, rank, espn_form, injuries, stats=True):
+def _fmt_team(side_label, team_name, st, rank, espn_form, injuries, stats=True, stakes=None, missing_scorers=None, missing_share=0.0):
     lines = [f"{side_label}: {team_name}"]
     if rank and rank.get("rank"):
+        st_lbl = f", stakes={stakes}" if stakes else ""
         lines.append(
             f"  Standing: rank {rank.get('rank')}/{rank.get('total', '?')}, "
-            f"pts {rank.get('pts', '?')}, GD {rank.get('gd', '?')}"
+            f"pts {rank.get('pts', '?')}, GD {rank.get('gd', '?')}{st_lbl}"
         )
     if stats and st and st.get("n"):
+        sos = ""
+        if st.get("opp_ppg5") is not None:
+            sos = f", opp_avg_ppg {st['opp_ppg5']:.2f} (adj_ppg {st.get('adj_ppg5', st.get('ppg5', 0)):.2f})"
         lines.append(
             f"  Recent 5: form {st.get('form5', '?')}, ppg {st.get('ppg5', 0):.2f} "
-            f"(last10 ppg {st.get('ppg10', 0):.2f}), goals_for/g {st.get('gf5', 0):.2f}, "
+            f"(last10 ppg {st.get('ppg10', 0):.2f}{sos}), goals_for/g {st.get('gf5', 0):.2f}, "
             f"goals_against/g {st.get('ga5', 0):.2f}, clean_sheets_5 {st.get('cs5', 0)}, "
             f"failed_to_score_5 {st.get('fts5', 0)}"
         )
+        # Metriche avanzate (xG, regressione fortuna/sfortuna, xPTS, tiri, corner) da ESPN + Football-Data
+        adv = []
+        if st.get("xgf5") is not None and st.get("xga5") is not None:
+            ovp = st.get("xg_overperf5")
+            ovp_s = f" (gf-xg {ovp:+.2f})" if ovp is not None else ""
+            adv.append(f"xG5 {st['xgf5']:.2f}-{st['xga5']:.2f}{ovp_s}")
+        if st.get("xpts_diff") is not None:
+            adv.append(f"season_pts_minus_xpts {st['xpts_diff']:+.1f}")
+        if st.get("shots5") is not None:
+            adv.append(f"shots5 {st['shots5']:.1f}/{st.get('shots_a5', '?')}")
+        if st.get("sot5") is not None:
+            adv.append(f"sot5 {st['sot5']:.1f}")
+        if st.get("corners5") is not None:
+            adv.append(f"corners5 {st['corners5']:.1f}")
+        if adv:
+            lines.append("  Underlying metrics: " + ", ".join(adv))
         if st.get("split_n"):
             venue = "Home" if side_label == "HOME" else "Away"
             lines.append(
@@ -443,6 +463,14 @@ def _fmt_team(side_label, team_name, st, rank, espn_form, injuries, stats=True):
         lines.append(f"  Schedule: rest_days={st['rest_days']}, games_last_14d={st.get('games_14d', 0)}")
     if injuries:
         lines.append("  Absences/Injuries: " + ", ".join(str(x) for x in injuries[:5]))
+    if missing_scorers:
+        ms_txt = ", ".join(
+            f"{m['name']} ({round(float(m.get('share', 0)) * 100)}% team goals"
+            + (", benched/not in XI" if m.get("reason") == "not_in_xi" else "") + ")"
+            for m in missing_scorers[:4] if isinstance(m, dict) and m.get("name")
+        )
+        if ms_txt:
+            lines.append(f"  Key scorers unavailable ({round(float(missing_share or 0) * 100)}% goal share): {ms_txt}")
     return "\n".join(lines)
 
 
@@ -465,6 +493,8 @@ def _signals(dos, stats=True):
             pass
     if stats and hs.get("n") and aws.get("n"):
         diffs.append(f"ppg5_diff_home_minus_away={hs.get('ppg5', 0) - aws.get('ppg5', 0):+.2f}")
+        if hs.get("adj_ppg5") is not None and aws.get("adj_ppg5") is not None:
+            diffs.append(f"sos_adj_ppg5_diff={hs['adj_ppg5'] - aws['adj_ppg5']:+.2f}")
         avg_g5 = 0.5 * (hs.get("gf5", 0) + hs.get("ga5", 0) + aws.get("gf5", 0) + aws.get("ga5", 0))
         diffs.append(f"combined_recent_goals_per_match={avg_g5:.2f}")
         diffs.append(
@@ -473,6 +503,14 @@ def _signals(dos, stats=True):
         diffs.append(
             f"combined_btts_rate_10g={round(50 * (hs.get('btts_10', 0.5) + aws.get('btts_10', 0.5)))}%"
         )
+    if stats and hs.get("xgf5") is not None and aws.get("xgf5") is not None:
+        diffs.append(f"xgf5_diff_home_minus_away={hs['xgf5'] - aws['xgf5']:+.2f}")
+        if hs.get("xga5") is not None and aws.get("xga5") is not None:
+            comb_xg = 0.5 * (hs["xgf5"] + hs["xga5"] + aws["xgf5"] + aws["xga5"])
+            diffs.append(f"combined_xg5_per_match={comb_xg:.2f}")
+    if stats and isinstance(dos.get("clubelo"), dict) and dos["clubelo"].get("elo_diff") is not None:
+        ce = dos["clubelo"]
+        diffs.append(f"clubelo_diff_home_minus_away={ce['elo_diff']:+.0f}")
     hr, ar = hs.get("rest_days"), aws.get("rest_days")
     if hr is not None and ar is not None:
         if hr <= 3 and ar - hr >= 2:
@@ -482,6 +520,38 @@ def _signals(dos, stats=True):
         else:
             diffs.append(f"rest_balance=home_{hr}d_vs_away_{ar}d")
     return ("PRECOMPUTED_SIGNALS: " + " | ".join(diffs)) if diffs else None
+
+
+def _clubelo(dos):
+    ce = dos.get("clubelo")
+    if not isinstance(ce, dict) or ce.get("elo_home") is None or ce.get("elo_away") is None:
+        return None
+    tr = ""
+    if ce.get("elo_trend_home") is not None or ce.get("elo_trend_away") is not None:
+        tr = f", 30d_trend=({ce.get('elo_trend_home', 0):+.0f}/{ce.get('elo_trend_away', 0):+.0f})"
+    p1 = ce.get("elo_1x2") or {}
+    pr = f", elo_1X2=({round(p1.get('1', 0)*100)}%/{round(p1.get('X', 0)*100)}%/{round(p1.get('2', 0)*100)}%)" if p1 else ""
+    return f"CLUBELO_RATING: home={ce['elo_home']:.0f}, away={ce['elo_away']:.0f}, diff={ce['elo_diff']:+.0f}{tr}{pr}"
+
+
+def _similar(dos):
+    sm = dos.get("similar_matches")
+    if not isinstance(sm, dict) or not sm.get("n"):
+        return None
+    return (f"HISTORICAL_SIMILAR_MATCHES (kNN n={sm['n']}): "
+            f"home_w={sm.get('home_w', 0)}, draws={sm.get('draws', 0)}, away_w={sm.get('away_w', 0)}, "
+            f"over2.5={sm.get('over25_pct', '?')}%, btts={sm.get('btts_pct', '?')}%")
+
+
+def _referee(dos):
+    ref = dos.get("referee")
+    rs = dos.get("referee_stats")
+    if not ref and not rs:
+        return None
+    if isinstance(rs, dict) and rs.get("n"):
+        return (f"REFEREE: {ref or rs.get('name', '?')} ({rs['n']}g season: "
+                f"avg_goals={rs.get('avg_goals')}, avg_yellows={rs.get('avg_yellows')}, avg_reds={rs.get('avg_reds')})")
+    return f"REFEREE: {ref}"
 
 
 def _h2h(dos):
@@ -552,14 +622,18 @@ def _injuries(dos, it):
 
 
 def _build_blind_input(ev, dos, intel_item):
-    """Lettura completa: tutto il Dossier, ESCLUDENDO tassativamente quote, mercato e consigli bookmaker."""
+    """Lettura completa: tutto il Dossier (inclusi xG, ClubElo, SoS, bomber out, k-NN), ESCLUDENDO quote/bookmaker."""
     dos = dos or {}
     inj_h, inj_a = _injuries(dos, intel_item)
     parts = _header(ev) + [
         _signals(dos),
-        _fmt_team("HOME", ev["home"], dos.get("home_stats") or {}, dos.get("rank_home") or {}, dos.get("espn_form_home"), inj_h),
-        _fmt_team("AWAY", ev["away"], dos.get("away_stats") or {}, dos.get("rank_away") or {}, dos.get("espn_form_away"), inj_a),
-        _h2h(dos), _dixon(dos),
+        _fmt_team("HOME", ev["home"], dos.get("home_stats") or {}, dos.get("rank_home") or {}, dos.get("espn_form_home"),
+                  inj_h, stakes=dos.get("stakes_home"), missing_scorers=dos.get("missing_scorers_home"),
+                  missing_share=dos.get("missing_goal_share_home", 0.0)),
+        _fmt_team("AWAY", ev["away"], dos.get("away_stats") or {}, dos.get("rank_away") or {}, dos.get("espn_form_away"),
+                  inj_a, stakes=dos.get("stakes_away"), missing_scorers=dos.get("missing_scorers_away"),
+                  missing_share=dos.get("missing_goal_share_away", 0.0)),
+        _clubelo(dos), _h2h(dos), _dixon(dos), _similar(dos), _referee(dos),
         ("AUTOMATIC_FLAGS: " + ", ".join(dos["flags"])) if dos.get("flags") else None,
         _weather(dos), *_lineups(dos),
         _news(intel_item),
@@ -568,29 +642,37 @@ def _build_blind_input(ev, dos, intel_item):
 
 
 def _build_stats_input(ev, dos):
-    """Solo numeri: forma, gol, classifica, H2H, Dixon-Coles, riposo, meteo. Niente notizie ne' assenze."""
+    """Solo numeri: forma, xG, tiri, SoS, ClubElo, classifica, H2H, Dixon-Coles, k-NN, riposo, meteo. Niente notizie."""
     dos = dos or {}
     parts = _header(ev) + [
         _signals(dos),
-        _fmt_team("HOME", ev["home"], dos.get("home_stats") or {}, dos.get("rank_home") or {}, dos.get("espn_form_home"), None),
-        _fmt_team("AWAY", ev["away"], dos.get("away_stats") or {}, dos.get("rank_away") or {}, dos.get("espn_form_away"), None),
-        _h2h(dos), _dixon(dos), _weather(dos),
+        _fmt_team("HOME", ev["home"], dos.get("home_stats") or {}, dos.get("rank_home") or {}, dos.get("espn_form_home"),
+                  None, stakes=dos.get("stakes_home")),
+        _fmt_team("AWAY", ev["away"], dos.get("away_stats") or {}, dos.get("rank_away") or {}, dos.get("espn_form_away"),
+                  None, stakes=dos.get("stakes_away")),
+        _clubelo(dos), _h2h(dos), _dixon(dos), _similar(dos), _referee(dos), _weather(dos),
     ]
     return "\n".join(p for p in parts if p)
 
 
 def _build_news_input(ev, dos, intel_item):
-    """Solo notizie: classifica essenziale + assenze, formazioni, notizie. None se non c'e' nessuna notizia."""
+    """Solo notizie: classifica essenziale + assenze, bomber out/panchina, formazioni, notizie. None se vuoto."""
     dos = dos or {}
     inj_h, inj_a = _injuries(dos, intel_item)
+    ms_h = dos.get("missing_scorers_home") or []
+    ms_a = dos.get("missing_scorers_away") or []
     news = _news(intel_item)
     lineups = _lineups(dos)
-    if not (news or lineups or len(inj_h) + len(inj_a) >= 2):
+    if not (news or lineups or ms_h or ms_a or len(inj_h) + len(inj_a) >= 2):
         return None  # una sola assenza non basta a giustificare una lettura (e i suoi token)
     parts = _header(ev) + [
         _signals(dos, stats=False),
-        _fmt_team("HOME", ev["home"], dos.get("home_stats") or {}, dos.get("rank_home") or {}, None, inj_h, stats=False),
-        _fmt_team("AWAY", ev["away"], dos.get("away_stats") or {}, dos.get("rank_away") or {}, None, inj_a, stats=False),
+        _fmt_team("HOME", ev["home"], dos.get("home_stats") or {}, dos.get("rank_home") or {}, None, inj_h,
+                  stats=False, stakes=dos.get("stakes_home"), missing_scorers=ms_h,
+                  missing_share=dos.get("missing_goal_share_home", 0.0)),
+        _fmt_team("AWAY", ev["away"], dos.get("away_stats") or {}, dos.get("rank_away") or {}, None, inj_a,
+                  stats=False, stakes=dos.get("stakes_away"), missing_scorers=ms_a,
+                  missing_share=dos.get("missing_goal_share_away", 0.0)),
         ("AUTOMATIC_FLAGS: " + ", ".join(dos["flags"])) if dos.get("flags") else None,
         *lineups, news,
     ]

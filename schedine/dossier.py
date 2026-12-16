@@ -47,6 +47,7 @@ class TeamHistoryIndex:
     def __init__(self, db):
         self.by_team = defaultdict(list)
         self.by_pair = defaultdict(list)
+        self.team_ppg = {}
         try:
             rows = db.q("SELECT day, league_key, home_id, away_id, home, away, hg, ag, xg_h, xg_a, sot_h, sot_a FROM results ORDER BY day DESC")
         except Exception:
@@ -65,6 +66,11 @@ class TeamHistoryIndex:
             self.by_team[aid].append((day, False, hid, r["home"], ag, hg, xg_a, xg_h, sot_a, sot_h))
             pair = (hid, aid) if hid < aid else (aid, hid)
             self.by_pair[pair].append((day, hid, aid, hg, ag))
+        # Forza media di ciascuna squadra (PPG sulle ultime 15 gare) per calcolare Strength of Schedule (0 API)
+        for tid, games in self.by_team.items():
+            sample = games[:15]
+            if len(sample) >= 3:
+                self.team_ppg[tid] = round(sum(_pts(_match_outcome(g[4], g[5])) for g in sample) / len(sample), 2)
 
     def team_stats(self, team_id, match_day, side):
         """side: 'home' o 'away'. Calcola forma 5/10, split sede, strisce, gol, Over/GG e riposo."""
@@ -166,9 +172,17 @@ class TeamHistoryIndex:
         if len(xg_valid) >= 2:
             out_stats["xgf5"] = round(sum(float(g[6]) for g in xg_valid) / len(xg_valid), 2)
             out_stats["xga5"] = round(sum(float(g[7]) for g in xg_valid) / len(xg_valid), 2)
+            out_stats["xg_overperf5"] = round(gf5 - out_stats["xgf5"], 2)
         sot_valid = [g for g in last5 if len(g) >= 10 and g[8] is not None and g[8] >= 0]
         if len(sot_valid) >= 2:
             out_stats["sot5"] = round(sum(float(g[8]) for g in sot_valid) / len(sot_valid), 1)
+        # Strength of Schedule: forza media degli avversari affrontati nelle ultime 5 partite (PPG medio avversari)
+        opp_ppgs = [self.team_ppg[g[2]] for g in last5 if g[2] in self.team_ppg]
+        if len(opp_ppgs) >= 3:
+            avg_opp = round(sum(opp_ppgs) / len(opp_ppgs), 2)
+            out_stats["opp_ppg5"] = avg_opp
+            # PPG aggiustato: bonus/malus in base a quanto gli avversari erano sopra/sotto la media 1.35
+            out_stats["adj_ppg5"] = round(max(0.0, min(3.0, ppg5 + (avg_opp - 1.35) * 0.65)), 2)
         return out_stats
 
     def h2h(self, home_id, away_id, match_day):
@@ -246,6 +260,77 @@ def _match_missing_scorers(injuries, scorers_meta, side):
     return top, total_share
 
 
+def _match_benched_scorers(lineups, scorers_meta, side):
+    """Confronta le formazioni ufficiali ESPN (~60 min prima) con i top scorer della squadra:
+    se un bomber chiave (share >= 14%) NON e' tra gli 11 titolari, lo segnala subito."""
+    if not isinstance(lineups, dict) or not isinstance(scorers_meta, dict):
+        return [], 0.0
+    xi_raw = ((lineups.get(side) or {}).get("xi")) or []
+    if len(xi_raw) < 9:
+        return [], 0.0
+    xi_norms = [_norm_player_name(x) for x in xi_raw if str(x or "").strip()]
+    xi_lasts = {xn.split()[-1] for xn in xi_norms if xn.split() and len(xn.split()[-1]) >= 4}
+    benched = []
+    for pname, info in scorers_meta.items():
+        if not isinstance(info, dict) or info.get("side") != side:
+            continue
+        share = float(info.get("share") or 0.0)
+        if share < 0.14:
+            continue
+        pn = _norm_player_name(pname)
+        if not pn:
+            continue
+        toks = pn.split()
+        last = toks[-1] if toks else ""
+        in_xi = any(pn in xn or xn in pn for xn in xi_norms) or (len(last) >= 4 and last in xi_lasts)
+        if not in_xi:
+            benched.append({"name": str(pname), "share": round(share, 3), "reason": "not_in_xi"})
+    benched.sort(key=lambda x: x["share"], reverse=True)
+    top = benched[:3]
+    return top, round(sum(x["share"] for x in top), 3)
+
+
+def _compute_stakes(rank_info):
+    """Posta in palio stimata dalla classifica (0 chiamate API): titolo, Europa, salvezza o meta' classifica."""
+    if not isinstance(rank_info, dict) or not rank_info.get("rank") or not rank_info.get("total"):
+        return None
+    try:
+        rk = int(rank_info["rank"])
+        tot = int(rank_info["total"])
+        gp = int(rank_info.get("gp") or 0)
+    except (TypeError, ValueError):
+        return None
+    if tot < 8:
+        return None
+    late = gp >= 18
+    if rk <= 2:
+        return "title_race_high" if late else "title_race"
+    if rk <= max(4, round(tot * 0.28)):
+        return "europe_race_high" if late else "europe_race"
+    if rk >= tot - max(2, round(tot * 0.18)):
+        return "relegation_fight_high" if late else "relegation_fight"
+    return "mid_table_low_stakes" if gp >= 24 else "mid_table"
+
+
+def _merge_fd_stats(ts, fd_side):
+    """Integra le statistiche Football-Data (xG, xPTS, tiri, corner, cartellini) dentro home_stats/away_stats."""
+    if not isinstance(fd_side, dict) or not fd_side:
+        return ts
+    out = dict(ts or {})
+    if out.get("xgf5") is None and fd_side.get("xgf5") is not None:
+        out["xgf5"] = fd_side["xgf5"]
+    if out.get("xga5") is None and fd_side.get("xga5") is not None:
+        out["xga5"] = fd_side["xga5"]
+    if out.get("xgf5") is not None and out.get("gf5") is not None and out.get("xg_overperf5") is None:
+        out["xg_overperf5"] = round(float(out["gf5"]) - float(out["xgf5"]), 2)
+    if out.get("sot5") is None and fd_side.get("sot5") is not None:
+        out["sot5"] = fd_side["sot5"]
+    for k in ("xgf_season", "xga_season", "xpts", "xpts_diff", "shots5", "shots_a5", "sot_a5", "corners5", "corners_a5", "cards5"):
+        if fd_side.get(k) is not None:
+            out[k] = fd_side[k]
+    return out
+
+
 def _find_standing(standings_map, team_name):
     if not standings_map or not team_name:
         return None
@@ -284,7 +369,7 @@ def _market_move(ev):
     return {s: round(((1 / now_best[s]) / tn - (1 / op[s]) / to) * 100, 1) for s in ("1", "X", "2")}
 
 
-def _compute_flags(hs, aws, model_lh, model_la):
+def _compute_flags(hs, aws, model_lh, model_la, clubelo=None):
     flags = []
     if hs:
         if hs.get("loss_streak", 0) >= 3 or (hs.get("n", 0) >= 5 and hs.get("ppg5", 3) <= 0.6 and hs.get("winless_streak", 0) >= 4):
@@ -293,6 +378,10 @@ def _compute_flags(hs, aws, model_lh, model_la):
             flags.append("home_hot")
         if hs.get("n", 0) >= 5 and hs.get("fts5", 0) >= 3:
             flags.append("home_scoring_drought")
+        if (hs.get("xg_overperf5") is not None and hs["xg_overperf5"] >= 0.55) or (hs.get("xpts_diff") is not None and hs["xpts_diff"] >= 4.5):
+            flags.append("home_overperforming_xg")
+        elif (hs.get("xg_overperf5") is not None and hs["xg_overperf5"] <= -0.55) or (hs.get("xpts_diff") is not None and hs["xpts_diff"] <= -4.5):
+            flags.append("home_underperforming_xg")
     if aws:
         if aws.get("loss_streak", 0) >= 3 or (aws.get("n", 0) >= 5 and aws.get("ppg5", 3) <= 0.6 and aws.get("winless_streak", 0) >= 4):
             flags.append("away_crisis")
@@ -300,12 +389,22 @@ def _compute_flags(hs, aws, model_lh, model_la):
             flags.append("away_hot")
         if aws.get("n", 0) >= 5 and aws.get("fts5", 0) >= 3:
             flags.append("away_scoring_drought")
+        if (aws.get("xg_overperf5") is not None and aws["xg_overperf5"] >= 0.55) or (aws.get("xpts_diff") is not None and aws["xpts_diff"] >= 4.5):
+            flags.append("away_overperforming_xg")
+        elif (aws.get("xg_overperf5") is not None and aws["xg_overperf5"] <= -0.55) or (aws.get("xpts_diff") is not None and aws["xpts_diff"] <= -4.5):
+            flags.append("away_underperforming_xg")
     hr, ar = (hs or {}).get("rest_days"), (aws or {}).get("rest_days")
     hg14, ag14 = (hs or {}).get("games_14d", 0), (aws or {}).get("games_14d", 0)
     if hr is not None and hr <= 3 and hg14 >= 4 and (ar is None or ar - hr >= 2):
         flags.append("home_fatigue")
     if ar is not None and ar <= 3 and ag14 >= 4 and (hr is None or hr - ar >= 2):
         flags.append("away_fatigue")
+
+    if isinstance(clubelo, dict) and clubelo.get("elo_diff") is not None:
+        if clubelo["elo_diff"] >= 120:
+            flags.append("elo_edge_home")
+        elif clubelo["elo_diff"] <= -120:
+            flags.append("elo_edge_away")
 
     if hs and aws and hs.get("n", 0) >= 6 and aws.get("n", 0) >= 6:
         avg_ov = 0.5 * (hs.get("over25_10", 0.5) + aws.get("over25_10", 0.5))
@@ -331,7 +430,7 @@ def load_dossiers(db, event_ids=None):
 
 
 def build_dossiers(db, events, ratings=None, cfg=None, summaries=None, af_data=None, horizon_h=72,
-                   weather_map=None, similar_map=None, history_index=None):
+                   weather_map=None, similar_map=None, history_index=None, fd_data=None, clubelo_data=None):
     """Costruisce e aggiorna i Dossier Partita per le gare imminenti e salva in SQLite."""
     idx = history_index if history_index is not None else TeamHistoryIndex(db)
     existing = load_dossiers(db, [e["id"] for e in events])
@@ -341,6 +440,8 @@ def build_dossiers(db, events, ratings=None, cfg=None, summaries=None, af_data=N
     af_data = af_data or {}
     weather_map = weather_map or {}
     similar_map = similar_map or {}
+    fd_data = fd_data or {}
+    clubelo_data = clubelo_data or {}
 
     out = {}
     to_save = []
@@ -356,6 +457,10 @@ def build_dossiers(db, events, ratings=None, cfg=None, summaries=None, af_data=N
 
         hs = idx.team_stats(ex.get("home_id"), day, "home")
         aws = idx.team_stats(ex.get("away_id"), day, "away")
+        fd_ev = fd_data.get(eid) or {}
+        if fd_ev:
+            hs = _merge_fd_stats(hs, fd_ev.get("home"))
+            aws = _merge_fd_stats(aws, fd_ev.get("away"))
         h2h = idx.h2h(ex.get("home_id"), ex.get("away_id"), day)
 
         summ = summaries.get(eid) or {}
@@ -376,10 +481,18 @@ def build_dossiers(db, events, ratings=None, cfg=None, summaries=None, af_data=N
             except Exception:
                 ev_lineups = None
         lineups = summ.get("formazioni") or ev_lineups or prev.get("lineups")
+        summ_inj = summ.get("injuries") if isinstance(summ.get("injuries"), dict) else {}
         af = af_data.get(eid) or {}
-        inj_h = af.get("injuries_home") or prev.get("injuries_home") or []
-        inj_a = af.get("injuries_away") or prev.get("injuries_away") or []
+        inj_h = summ_inj.get("home") or af.get("injuries_home") or prev.get("injuries_home") or []
+        inj_a = summ_inj.get("away") or af.get("injuries_away") or prev.get("injuries_away") or []
         af_advice = af.get("af_advice") or prev.get("af_advice") or ""
+
+        referee = summ.get("referee") or prev.get("referee") or ""
+        ref_stats = prev.get("referee_stats")
+        if referee and fd_ev.get("refs"):
+            from .providers import footballdata
+            ref_stats = footballdata.match_referee(referee, fd_ev["refs"]) or ref_stats
+        clubelo = clubelo_data.get(eid) or prev.get("clubelo")
 
         lam = ratings.predict(ev) if ratings else None
         model_probs = None
@@ -399,7 +512,21 @@ def build_dossiers(db, events, ratings=None, cfg=None, summaries=None, af_data=N
         scorers_meta = ex.get("scorers") or prev.get("scorers_meta") or {}
         ms_h, mshare_h = _match_missing_scorers(inj_h, scorers_meta, "home")
         ms_a, mshare_a = _match_missing_scorers(inj_a, scorers_meta, "away")
-        flags = _compute_flags(hs, aws, model_lh, model_la)
+        bench_h, bshare_h = _match_benched_scorers(lineups, scorers_meta, "home")
+        bench_a, bshare_a = _match_benched_scorers(lineups, scorers_meta, "away")
+        # Unisci i bomber assenti per infortunio e quelli lasciati fuori dagli 11 titolari ufficiali (senza doppioni)
+        seen_h = {_norm_player_name(x["name"]) for x in ms_h}
+        for b in bench_h:
+            if _norm_player_name(b["name"]) not in seen_h:
+                ms_h.append(b)
+                mshare_h = round(mshare_h + b["share"], 3)
+        seen_a = {_norm_player_name(x["name"]) for x in ms_a}
+        for b in bench_a:
+            if _norm_player_name(b["name"]) not in seen_a:
+                ms_a.append(b)
+                mshare_a = round(mshare_a + b["share"], 3)
+
+        flags = _compute_flags(hs, aws, model_lh, model_la, clubelo=clubelo)
         if mshare_h >= 0.20 and "home_key_scorer_out" not in flags:
             flags.append("home_key_scorer_out")
         if mshare_a >= 0.20 and "away_key_scorer_out" not in flags:
@@ -416,15 +543,22 @@ def build_dossiers(db, events, ratings=None, cfg=None, summaries=None, af_data=N
             "away_stats": aws,
             "rank_home": rank_h,
             "rank_away": rank_a,
+            "stakes_home": _compute_stakes(rank_h),
+            "stakes_away": _compute_stakes(rank_a),
             "h2h": h2h,
             "lineups": lineups,
             "injuries_home": inj_h,
             "injuries_away": inj_a,
             "missing_scorers_home": ms_h,
             "missing_scorers_away": ms_a,
+            "benched_scorers_home": bench_h,
+            "benched_scorers_away": bench_a,
             "missing_goal_share_home": mshare_h,
             "missing_goal_share_away": mshare_a,
             "af_advice": af_advice,
+            "referee": referee,
+            "referee_stats": ref_stats,
+            "clubelo": clubelo,
             "model_lh": model_lh,
             "model_la": model_la,
             "model_probs": model_probs,

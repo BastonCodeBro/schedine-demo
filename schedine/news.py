@@ -286,13 +286,51 @@ def espn_summary(espn_id, home="", away=""):
         side = r.get("homeAway")
         players = r.get("roster") or []
         starters = [
-            ((p.get("athlete") or {}).get("shortName") or (p.get("athlete") or {}).get("displayName", ""))
+            ((p.get("athlete") or {}).get("displayName") or (p.get("athlete") or {}).get("shortName", ""))
             for p in players if p.get("starter")
         ]
         if side in ("home", "away") and starters:
             lineup[side] = {"formation": r.get("formation") or "", "xi": starters[:11]}
     if lineup:
         out["formazioni"] = lineup
+
+    # Arbitro da gameInfo.officials (gratuito, gia' nel summary ESPN)
+    officials = ((d.get("gameInfo") or {}).get("officials")) or []
+    for off in officials:
+        if not isinstance(off, dict):
+            continue
+        pos = str((off.get("position") or {}).get("name") or off.get("displayName") or "").lower()
+        name = str(off.get("fullName") or off.get("displayName") or "").strip()
+        if name and (not pos or "referee" in pos or "main" in pos or len(officials) == 1):
+            out["referee"] = name
+            break
+
+    # Infortuni/squalificati dal blocco injuries ESPN (quando presente nel summary)
+    inj_out = {"home": [], "away": []}
+    comp = ((d.get("header") or {}).get("competitions") or [{}])[0]
+    side_by_tid = {}
+    for c in comp.get("competitors") or []:
+        tid = str((c.get("team") or {}).get("id") or c.get("id") or "")
+        ha = str(c.get("homeAway") or "").lower()
+        if tid and ha in ("home", "away"):
+            side_by_tid[tid] = ha
+    for grp in d.get("injuries") or []:
+        if not isinstance(grp, dict):
+            continue
+        tid = str((grp.get("team") or {}).get("id") or "")
+        side = side_by_tid.get(tid)
+        if side not in ("home", "away"):
+            continue
+        for item in grp.get("injuries") or []:
+            ath = item.get("athlete") or {}
+            pname = str(ath.get("displayName") or ath.get("shortName") or "").strip()
+            status = str(item.get("status") or (item.get("type") or {}).get("description") or "").strip()
+            if pname:
+                lbl = f"{pname} ({status})" if status else pname
+                if lbl not in inj_out[side] and len(inj_out[side]) < 8:
+                    inj_out[side].append(lbl)
+    if inj_out["home"] or inj_out["away"]:
+        out["injuries"] = inj_out
 
     return out
 

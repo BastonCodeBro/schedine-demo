@@ -300,6 +300,19 @@ class Engine:
             print(f"[modello] non disponibile: {type(e).__name__}: {e}")
         open_evs = open_evs if open_evs is not None else self.db.open_events()
         af_data = {}
+        fd_data = {}
+        clubelo_data = {}
+        if self.provider.name != "sim":
+            try:
+                from .providers import footballdata
+                fd_data = footballdata.fetch_daily(self.db, open_evs)
+            except Exception as e:
+                print(f"[football-data] non disponibile: {type(e).__name__}: {e}")
+            try:
+                from .providers import clubelo
+                clubelo_data = clubelo.fetch_daily(self.db, open_evs)
+            except Exception as e:
+                print(f"[clubelo] non disponibile: {type(e).__name__}: {e}")
         weather_map = {}
         try:
             from . import weather
@@ -313,6 +326,7 @@ class Engine:
             ctx["dossiers"] = dossier.build_dossiers(
                 self.db, open_evs, ratings=ctx["ratings"], cfg=self.cfg,
                 af_data=af_data, weather_map=weather_map, history_index=hist_idx,
+                fd_data=fd_data, clubelo_data=clubelo_data,
             )
             print(f"[dossier] partite profilate: {len(ctx['dossiers'])}")
         except Exception as e:
@@ -354,6 +368,7 @@ class Engine:
                         self.db, dirty_evs, ratings=ctx["ratings"], cfg=self.cfg,
                         summaries=summaries, af_data=af_data_upd or af_data,
                         weather_map=weather_map, similar_map=similar_map, history_index=hist_idx,
+                        fd_data=fd_data, clubelo_data=clubelo_data,
                     )
                     ctx["dossiers"].update(upd_dos)
         except Exception as e:
