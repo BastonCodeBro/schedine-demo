@@ -90,7 +90,6 @@ def state(engine):
         b["equity"] = round(b["bankroll"] + b["at_risk"], 2)
         b["profit"] = round(b["returned"] - b["staked"], 2)
         b["roi"] = round(100 * b["profit"] / b["staked"], 2) if b["staked"] else 0.0
-    af_cache = db.get_meta("af_cache") or {}
     return {
         "mode": engine.provider.name, "mode_label": engine.provider.label,
         "clock": engine.provider.clock_label(), "running": engine.running,
@@ -103,7 +102,6 @@ def state(engine):
         "decision_count": db.one("SELECT COUNT(*) AS n FROM decisions")["n"] if _has(db, "decisions") else 0,
         "dossier_count": db.one("SELECT COUNT(*) AS n FROM dossiers")["n"] if _has(db, "dossiers") else 0,
         "core_leagues_count": len(CORE_LEAGUES),
-        "api_football_active": bool(isinstance(af_cache, dict) and af_cache.get("data") and not af_cache.get("suspended")),
         "intel_cal": learning.intel_calibration(db) if _has(db, "intel") else {"samples": 0, "hits": 0, "hit_rate": None, "scale": 1.0},
         "decision_cal": learning.decision_calibration(db),
         "open_events": db.one("SELECT COUNT(*) AS n FROM events WHERE status='open'")["n"],

@@ -510,7 +510,6 @@ function alerts() {
     if (last.ok === false) out.push(["bad", `L'ultimo giro automatico ha avuto errori: ${String(last.error || "").slice(0, 180)}`, "api"]);
     const q = last.data?.quotas || {};
     if (q.oddsapi_remaining != null && Number(q.oddsapi_remaining) < 50) out.push(["warn", `The Odds API: restano solo ${q.oddsapi_remaining} richieste questo mese.`, "api"]);
-    if (q.apifootball_remaining != null && Number(q.apifootball_remaining) < 10) out.push(["warn", `API-Football: restano ${q.apifootball_remaining} richieste oggi.`, "api"]);
     const blocked = Object.entries(last.data?.state_quotas?.ai_blocked || {});
     if (blocked.some(([m]) => m === "gemini-4-hydrogen")) out.push(["warn", "Gemini 4 Hydrogen ha finito la quota di oggi: l'IA usa i modelli successivi.", "api"]);
     if (blocked.length >= 5) out.push(["bad", `${blocked.length} modelli Gemini sono senza quota: l'IA potrebbe fermarsi.`, "api"]);
@@ -1381,7 +1380,6 @@ function renderApi() {
       ${kpi("Giri nelle ultime 24 h", num(runs24.length), `${num(runs24.filter(r => !r.ok).length)} con errori`)}
       ${kpi("Chiamate API oggi", num(Object.values(svc).reduce((a, s) => a + s.today, 0)), `ieri ${num(Object.values(svc).reduce((a, s) => a + s.yest, 0))}`)}
       ${kpi("The Odds API", q.oddsapi_remaining != null ? num(q.oddsapi_remaining) : "—", q.oddsapi_used != null ? `richieste rimaste · usate ${num(q.oddsapi_used)} questo mese` : "nessun dato (chiave assente o cache)")}
-      ${kpi("API-Football", q.apifootball_remaining != null ? num(q.apifootball_remaining) : "—", q.apifootball_limit != null ? `rimaste oggi su ${num(q.apifootball_limit)}` : "nessun dato (chiave assente)")}
     </div>
     ${last?.error ? `<div class="card" style="margin-top:12px"><h3>Errori dell'ultimo giro</h3><div class="mono">${esc(last.error)}</div></div>` : ""}
     ${(() => {
@@ -1398,7 +1396,6 @@ function renderApi() {
         </div>
         <p class="sub" style="margin:8px 0 4px">
           Ultima analisi intel: <b>${m.intel_age_h != null ? esc(m.intel_age_h + "h fa") : "n/d"}</b> ·
-          API-Football: <b>${m.af_suspended ? "⛔ sospeso" : (m.af_remaining != null ? num(m.af_remaining) + " req rimaste" : "n/d")}</b> ·
           Modelli in pausa: <b>${num(m.blocked_models || 0)}</b> ·
           Scarti filtro: <b>${num(m.filter_rejects || 0)}</b>
         </p>

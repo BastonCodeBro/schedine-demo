@@ -300,13 +300,6 @@ class Engine:
             print(f"[modello] non disponibile: {type(e).__name__}: {e}")
         open_evs = open_evs if open_evs is not None else self.db.open_events()
         af_data = {}
-        af_key = os.environ.get("API_FOOTBALL_KEY") or ((self.cfg or {}).get("api_football") or {}).get("key", "")
-        if af_key:
-            try:
-                from .providers import apifootball
-                af_data = apifootball.fetch_daily(self.db, af_key, open_evs)
-            except Exception as e:
-                print(f"[api-football] non disponibile: {type(e).__name__}: {e}")
         weather_map = {}
         try:
             from . import weather

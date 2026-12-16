@@ -20,7 +20,6 @@ from .ai_agent import gemini_json
 from .dossier import CORE_LEAGUES
 from .markets import market_probabilities
 from .posts import safe_public_text
-from .providers import apifootball
 from .social import _q
 
 TRUSTED_URL_DOMAINS = (
@@ -277,13 +276,7 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, af_data=None,
     db.set_meta("news_cache", news.prune_news_cache(news_cache))
 
     if af_data is None:
-        af_key = os.environ.get("API_FOOTBALL_KEY") or ((cfg or {}).get("api_football") or {}).get("key", "")
         af_data = {}
-        if af_key:
-            try:
-                af_data = apifootball.fetch_daily(db, af_key, chosen, priority_ids=prio)
-            except Exception as e:
-                print(f"[api-football] non disponibile: {type(e).__name__}: {e}")
 
     # il Decision Model (quota larga, 0 token di output) legge i titoli raccolti e dice dove le notizie
     # contano davvero: quelle partite vanno per prime all'analisi testuale, che ha una quota molto piu' stretta

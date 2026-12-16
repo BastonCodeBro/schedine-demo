@@ -17,7 +17,6 @@ sys.path.insert(0, ROOT)
 from schedine import ai_agent, intel, news, podcast, posts, social  # noqa: E402
 from schedine.db import DB  # noqa: E402
 from schedine.engine import Engine  # noqa: E402
-from schedine.providers import apifootball  # noqa: E402
 
 
 class TestIntelAndPostsFixes(unittest.TestCase):
@@ -182,33 +181,6 @@ class TestSocialAndProvidersFixes(unittest.TestCase):
             for r in bad:
                 self.assertFalse(social._has_self_tag(r["text"], r["bot_id"]), r)
             eng.db.conn.close()
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
-    def test_apifootball_suspended_backoff_and_key_reset(self):
-        tmp = tempfile.mkdtemp()
-        try:
-            db = DB(os.path.join(tmp, "af.db"))
-            ko = (datetime.now(timezone.utc) + timedelta(hours=4)).strftime("%Y-%m-%dT%H:%M:%SZ")
-            evs = [{"id": "e1", "league_key": "730", "home": "Inter", "away": "Milan", "kickoff": ko}]
-            calls = []
-
-            def fake_get(path, key, **params):
-                calls.append((path, key))
-                if key == "bad-key":
-                    return {"errors": {"access": "Your account is suspended"}}, 99
-                return {"response": []}, 100
-
-            with mock.patch("schedine.providers.apifootball._get", side_effect=fake_get):
-                apifootball.fetch_daily(db, "bad-key", evs, log=lambda *_: None)
-                self.assertEqual(len(calls), 1)
-                # Secondo giro con la stessa chiave: nessuna chiamata
-                apifootball.fetch_daily(db, "bad-key", evs, log=lambda *_: None)
-                self.assertEqual(len(calls), 1)
-                # Cambio chiave: azzera il backoff e chiama subito
-                apifootball.fetch_daily(db, "new-good-key", evs, log=lambda *_: None)
-                self.assertGreater(len(calls), 1)
-            db.conn.close()
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

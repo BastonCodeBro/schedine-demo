@@ -3,7 +3,7 @@ scarica partite e quote reali, i 27 agenti giocano, referta i risultati,
 esporta i dati per la dashboard pubblicata su GitHub Pages.
 
     python cloud_run.py --db state/schedine.db --site site
-Chiavi facoltative (variabili d'ambiente): GEMINI_API_KEY, ODDS_API_KEY, API_FOOTBALL_KEY, GROQ_API_KEY,
+Chiavi facoltative (variabili d'ambiente): GEMINI_API_KEY, ODDS_API_KEY, GROQ_API_KEY,
 OPENROUTER_API_KEY, TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID; CLOUD_SECRET per dashboard admin e stato condiviso.
 """
 import argparse
@@ -38,7 +38,6 @@ def main():
         "gemini_model": os.environ.get("GEMINI_MODEL", ""),
         "decision_model": os.environ.get("DECISION_MODEL", ""),
         "odds_api": {"key": os.environ.get("ODDS_API_KEY", "")},
-        "api_football": {"key": os.environ.get("API_FOOTBALL_KEY", "")},
     }
     t_start = time.time()
     deadline = t_start + 960  # lascia margine sicuro entro i 20 min di GitHub Actions per export e salvataggio stato

@@ -46,33 +46,7 @@ def compute_health(
                 "detail": f"Ultima analisi {intel_age_h:.1f}h fa",
             })
 
-    # 2. Stato API-Football
-    af_cache = db.get_meta("af_cache")
-    af_cache = af_cache if isinstance(af_cache, dict) else {}
-    af_suspended = bool(af_cache.get("suspended"))
-    af_rem_raw = db.get_meta("af_remaining")
-    af_remaining = af_rem_raw.get("remaining") if isinstance(af_rem_raw, dict) else af_rem_raw
-    if af_suspended:
-        alerts.append({
-            "level": "crit",
-            "code": "apifootball_suspended",
-            "title": "API-Football sospeso",
-            "detail": str(af_cache.get("suspend_reason") or "Errore chiave o account sospeso"),
-        })
-    elif af_remaining is not None:
-        try:
-            rem_f = float(af_remaining)
-            if rem_f <= 10:
-                alerts.append({
-                    "level": "warn",
-                    "code": "apifootball_low",
-                    "title": "Quota API-Football quasi esaurita",
-                    "detail": f"Rimaste {int(rem_f)} richieste oggi",
-                })
-        except (TypeError, ValueError):
-            pass
-
-    # 3. Modelli LLM in pausa / errori ripetuti
+    # 2. Modelli LLM in pausa / errori ripetuti
     raw_blocked = db.get_meta("ai_blocked")
     ai_blocked = {str(m): float(t) for m, t in raw_blocked.items() if float(t or 0) > now} if isinstance(raw_blocked, dict) else {}
     raw_strikes = db.get_meta("ai_err_strikes")
@@ -187,8 +161,6 @@ def compute_health(
         "alerts": alerts,
         "metrics": {
             "intel_age_h": intel_age_h,
-            "af_remaining": af_remaining,
-            "af_suspended": af_suspended,
             "blocked_models": len(ai_blocked),
             "err_strikes": err_strikes,
             "filter_rejects": frej,

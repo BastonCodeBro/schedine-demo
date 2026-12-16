@@ -302,26 +302,23 @@ class TestStrategiesAndHealth(unittest.TestCase):
             db = DB(os.path.join(tmp, "h.db"))
             now = time.time()
             db.x("INSERT OR REPLACE INTO intel(event_id, at, data) VALUES(?,?,?)", ("e1", now - 1800, "{}"))
-            db.set_meta("af_remaining", {"remaining": 80, "date": "2026-12-06"})
             ok_res = health.compute_health(db, duration_s=120.0, filter_rejects=0, has_gemini=True, open_events=10)
             self.assertEqual(ok_res["status"], "ok")
             self.assertEqual(ok_res["alerts"], [])
 
-            # Warning: intel > 6h, af_remaining <= 10, filter_rejects >= 3, strikes >= 3
+            # Warning: intel > 6h, filter_rejects >= 3, strikes >= 3
             db.x("UPDATE intel SET at=? WHERE event_id='e1'", (now - 7 * 3600,))
-            db.set_meta("af_remaining", {"remaining": 5})
             db.set_meta("ai_err_strikes", {"gemini-4-hydrogen": 3})
             warn_res = health.compute_health(db, duration_s=100.0, filter_rejects=3, has_gemini=True, open_events=10)
             self.assertEqual(warn_res["status"], "warn")
             codes_w = {a["code"] for a in warn_res["alerts"]}
-            self.assertEqual(codes_w, {"intel_lag", "apifootball_low", "llm_err_strikes", "content_filter"})
+            self.assertEqual(codes_w, {"intel_lag", "llm_err_strikes", "content_filter"})
 
-            # Crit: apifootball suspended + intel > 12h + run errors
+            # Crit: intel > 12h + run errors
             db.x("UPDATE intel SET at=? WHERE event_id='e1'", (now - 14 * 3600,))
-            db.set_meta("af_cache", {"suspended": True, "suspend_reason": "Account suspended"})
             crit_res = health.compute_health(db, errors=["gioco: RuntimeError"], has_gemini=True, open_events=10)
             self.assertEqual(crit_res["status"], "crit")
             codes_c = {a["code"] for a in crit_res["alerts"]}
-            self.assertTrue({"intel_stale", "apifootball_suspended", "run_errors"}.issubset(codes_c))
+            self.assertTrue({"intel_stale", "run_errors"}.issubset(codes_c))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)

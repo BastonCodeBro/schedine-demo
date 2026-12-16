@@ -21,7 +21,7 @@ from schedine import (
     webassets,
 )
 from schedine.db import DB
-from schedine.providers import apifootball, espn, oddsapi
+from schedine.providers import espn, oddsapi
 
 
 class TestProvidersAuditV2(unittest.TestCase):
@@ -52,30 +52,6 @@ class TestProvidersAuditV2(unittest.TestCase):
              patch.object(oddsapi, "_get", return_value=([], 490)):
             oddsapi.fetch_daily(self.db, "dummy-key", [ev])
         self.assertEqual(self.db.get_meta("api_remaining"), 490)
-
-    def test_apifootball_daily_rollover(self):
-        self.db.set_meta("af_remaining", {"remaining": 0, "day": "2020-01-01"})
-        ev = {
-            "id": "e1",
-            "league_key": "730",
-            "home": "Inter",
-            "away": "Milan",
-            "kickoff": (datetime.now(timezone.utc) + timedelta(hours=3)).isoformat(),
-        }
-        with patch.object(apifootball, "_get", return_value=({"response": []}, 95)):
-            out = apifootball.fetch_daily(self.db, "dummy-key", [ev])
-        self.assertIsInstance(out, dict)
-        meta = self.db.get_meta("af_remaining")
-        self.assertIsInstance(meta, dict)
-        self.assertEqual(meta.get("remaining"), 95)
-
-    def test_apifootball_match_fixture_no_false_positive(self):
-        fx = {
-            "league": {"id": 135},
-            "teams": {"home": {"name": "AC Milan"}, "away": {"name": "Real Madrid"}},
-        }
-        cand = [{"id": "e1", "home": "AC Monza", "away": "Real Betis"}]
-        self.assertIsNone(apifootball._match_fixture(fx, {"ita.1": cand}))
 
     def test_espn_prepare_clears_sb_cache_and_network_error_not_cached(self):
         src = espn.EspnProvider(self.db, {})
