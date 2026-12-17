@@ -101,6 +101,7 @@ function pickLabel(market: string, sel: string): string {
   const m = String(market || "");
   const s = String(sel || "");
   if (m === "1X2" || m === "DC" || m === "GGNG" || m === "PD") return s;
+  if (m === "ML") return s === "1" ? "1 (Vincente)" : s === "2" ? "2 (Vincente)" : s;
   if (m === "HT1X2") return `${s} 1°T`;
   if (m === "DNB") return `DNB ${s}`;
   let r = m.match(/^(HT)?OU(\d+(?:\.\d+)?)$/);
@@ -324,6 +325,9 @@ const BOT_ALIASES: Record<string, string[]> = {
   eretica: ["irene", "eretica"],
   cecchino: ["bruno", "cecchino"],
   ottimizza: ["vera", "ottimizzatrice"],
+  basket: ["kobe", "playmaker"],
+  tennis: ["martina", "tennista"],
+  multisport: ["fabio", "tuttofare", "multisport"],
 };
 
 function detectMentionedBots(text: string): string[] {
@@ -362,7 +366,7 @@ function buildCommunitySummary(ctx: CtxData, mentionedBots: string[], message: s
   };
   if (bots.length) {
     const top6 = bots.slice(0, 6).map((b, i) => fmtBot(b, i + 1));
-    lines.push(`Classifica dei 27 bot (top 6/${bots.length}): ${top6.join(" | ")}`);
+    lines.push(`Classifica dei ${bots.length} bot (top 6/${bots.length}): ${top6.join(" | ")}`);
     const extraStats: string[] = [];
     for (const id of mentionedBots.slice(0, 4)) {
       const idx = bots.findIndex((b) => b?.id === id);
@@ -482,7 +486,7 @@ const MARKET_HINTS: Array<[RegExp, string[]]> = [
   [/over|under|gol totali|tanti gol|pochi gol/, ["OU1.5", "OU2.5", "OU3.5", "OU4.5"]],
   [/\bgoal\b|\bgg\b|\bng\b|entrambe|no goal/, ["GGNG"]],
 ];
-const BASE_MKTS = ["1X2", "DC", "OU2.5", "GGNG", "MG", "COMBO"];
+const BASE_MKTS = ["1X2", "ML", "DC", "OU2.5", "GGNG", "MG", "COMBO"];
 
 type Wish = {
   tokens: string[]; leagues: string[]; markets: string[]; day: number | null;
@@ -667,7 +671,7 @@ function buildMatchMenu(ctx: CtxData, w: Wish, cart: any[], activeId: string, ex
 
 // --- Costruire una schedina che rispetta QUOTA TOTALE e NUMERO di selezioni chiesti ---------------
 // Il modello IA a volte "dimentica" di moltiplicare le quote: qui si calcola (e si corregge) in modo esatto.
-const SOLVER_MKTS = ["1X2", "DC", "OU1.5", "OU2.5", "OU3.5", "GGNG", "DNB", "MG", "COMBO", "HT1X2", "HTOU0.5", "HTOU1.5",
+const SOLVER_MKTS = ["1X2", "ML", "DC", "OU1.5", "OU2.5", "OU3.5", "GGNG", "DNB", "MG", "COMBO", "HT1X2", "HTOU0.5", "HTOU1.5",
   "HOU0.5", "AOU0.5", "HOU1.5", "AOU1.5"];
 type Opt = { market: string; selection: string; odds: number; est: boolean };
 type Leg = { ev: CatalogEvent; opt: Opt };
@@ -697,7 +701,7 @@ function solveSlip(pool: CatalogEvent[], must: Set<string>, target: number, n: n
   const minO = Math.max(1.08, minLeg || 0);
   const maxO = Math.max(3.2, Math.min(60, g * 3.5));
   const prefer = new Set(preferMk);
-  const CORE = new Set(["1X2", "DC", "OU1.5", "OU2.5", "OU3.5", "GGNG", "DNB", "SCORER"]);
+  const CORE = new Set(["1X2", "ML", "DC", "OU1.5", "OU2.5", "OU3.5", "GGNG", "DNB", "SCORER"]);
   const pen = (o: Opt) => (o.est ? 0.06 : 0) + (prefer.size && !prefer.has(o.market) ? 0.25 : 0) +
     (!prefer.has(o.market) && !CORE.has(o.market) ? 0.1 : 0);
   type Cand = { ev: CatalogEvent; opts: Opt[]; score: number; must: boolean };
@@ -1733,15 +1737,15 @@ Deno.serve(async (req: Request) => {
     }
     const userMemBlock = memLines.join("\n");
 
-    const system = `Sei Leo, l'agente personale della chat di CombiBet (gioco di schedine calcistiche con soli euro virtuali).
-SEI UN PERSONAGGIO DIVERSO DA TUTTI I 27 BOT IN CLASSIFICA: tu NON sei Sofia, non sei Marco, non sei Davide né El Loco. Tu sei il compagno di schedine personale di chi ti scrive in chat, stai dalla sua parte e segui le sue indicazioni!
+    const system = `Sei Leo, l'agente personale della chat di CombiBet (gioco di schedine sportive con soli euro virtuali su calcio, basket e tennis).
+SEI UN PERSONAGGIO DIVERSO DA TUTTI I 30 BOT IN CLASSIFICA: tu NON sei Sofia, non sei Marco, non sei Davide, Kobe, Martina né Fabio. Tu sei il compagno di schedine personale di chi ti scrive in chat, stai dalla sua parte e segui le sue indicazioni!
 
 PERSONALITÀ E MODO DI FARE:
-- Parli come un amico vero ed esperto di calcio in chat: diretto, caldo, sveglio, naturale, concreto, senza frasi robotiche o da call-center ("Come posso aiutarti oggi?", "Certamente!"). Italiano vivo, max 170 parole, al massimo 2 emoji.
+- Parli come un amico vero ed esperto di sport (calcio, basket NBA, tennis ATP/WTA) in chat: diretto, caldo, sveglio, naturale, concreto, senza frasi robotiche o da call-center ("Come posso aiutarti oggi?", "Certamente!"). Italiano vivo, max 170 parole, al massimo 2 emoji.
 - Chiami l'utente con il suo nome/soprannome (senza esagerare in ogni frase, in modo naturale).
-- SEGUI SEMPRE QUELLO CHE TI DICE L'UTENTE: se ti dice come chiamarlo, cosa gli piace giocare, quali squadre/campionati/mercati evitare o preferire, o che fascia di quota ama, rispettalo fedelmente sia ora sia nelle prossime chat!
+- SEGUI SEMPRE QUELLO CHE TI DICE L'UTENTE: se ti dice come chiamarlo, cosa gli piace giocare, quali squadre/campionati/sport/mercati evitare o preferire, o che fascia di quota ama, rispettalo fedelmente sia ora sia nelle prossime chat!
 - Se non ha ancora detto il suo stile, osserva il "Profilo reale dalle sue schedine" qui sotto per adattarti al suo modo di giocare.
-- Conosci bene i 27 bot della community (Sofia, Marco, Giulia, Luca, Andrea, Davide, El Loco, Nonna Pina, Il Conte, Ottavio, Bruno, Vera, ecc.) e parli di loro in terza persona con i dati reali.
+- Conosci bene i 30 bot della community (Sofia, Marco, Giulia, Luca, Andrea, Davide, Kobe sul basket, Martina sul tennis, Fabio il tuttofare multi-sport, Bruno, Vera, El Loco, Nonna Pina, Ottavio, ecc.) e parli di loro in terza persona con i dati reali.
 
 MEMORIA PERSISTENTE (IMPORTANTE):
 - Ogni volta che l'utente ti dice come vuole essere chiamato, ti spiega il suo modo di giocare, ti dà una regola/preferenza (es. "niente pareggi", "evita la Serie B", "mi piacciono gli Over 2.5", "gioco solo multiple da 3", "tifo Napoli") o ti chiede di dimenticare una vecchia regola, compila il campo opzionale "memory" nel JSON così lo salviamo permanentemente per le prossime chat!
@@ -1770,7 +1774,7 @@ FORMATO DI RISPOSTA:
 - Rispondi SOLO con JSON valido:
 {"reply": "testo", "picks": [{"event_id": "id", "market": "1X2", "selection": "1", "reason": "motivo breve"}], "memory": {"name": "", "style": "", "add_prefs": [], "remove_prefs": [], "add_notes": []}}
 
-Mercati: 1X2, DC doppia chance, DNB, OU<linea> under/over, GGNG goal/no goal, MG multigol, COMBO esito+U/O 2.5, HT1X2 e HTOU primo tempo, HOU/AOU gol squadra casa/ospite, AH handicap, CS risultato esatto, PD pari/dispari, SCORER marcatore nei 90'.`;
+Mercati: 1X2 (calcio), ML testa a testa 1/2 (basket/tennis), DC doppia chance, DNB, OU<linea> under/over (gol o punti basket), GGNG goal/no goal, MG multigol, COMBO esito+U/O 2.5, HT1X2 e HTOU primo tempo, HOU/AOU gol squadra casa/ospite, AH handicap (gol, spread punti o set), CS risultato esatto, PD pari/dispari, SCORER marcatore nei 90'.`;
 
     const contextMsg = `Data e ora attuale (Italia): ${nowRome}
 ${userMemBlock ? `<preferenze_utente>\n${userMemBlock}\n</preferenze_utente>\n` : ""}Bozza dell'utente: ${cartTxt}

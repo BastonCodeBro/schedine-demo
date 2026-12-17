@@ -245,8 +245,9 @@ class Sandro(Bot):
 
 class Matteo(Bot):
     id, name, nick = "primino", "Matteo", "il Primino"
+    sports = ("soccer", "basketball", "tennis")
     description = ("Studente di 19 anni alle prime armi: non ha ancora un metodo, quindi copia le giocate di chi "
-                   "e' primo in classifica tra gli agenti. Impara, sbaglia e chiede consigli a tutti.")
+                   "e' primo in classifica tra gli agenti (su calcio, basket e tennis). Impara, sbaglia e chiede consigli a tutti.")
     daily_max = 2
 
     def make_slips(self, cands, bankroll, rng, used, ctx):

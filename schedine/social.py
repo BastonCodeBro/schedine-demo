@@ -53,16 +53,16 @@ MAX_USER_REPLIES = 12  # risposte alle persone: hanno la precedenza e un tetto t
 MAX_STATUS = 2         # post spontanei (classifica, seguaci, domande, sfide...) per giro
 MAX_HUMAN_FOLLOWS = 5  # nuove persone seguite di iniziativa dagli agenti, per giro
 # chi tiene d'occhio i migliori in classifica per "studiarli" (e chi segue volentieri le persone in generale)
-WATCHERS = ("value", "broker", "primino", "caos", "prof", "influ", "ia", "goal", "decision", "ingegnere", "eretica", "ottimizza")
+WATCHERS = ("value", "broker", "primino", "caos", "prof", "influ", "ia", "goal", "decision", "ingegnere", "eretica", "ottimizza", "basket", "tennis", "multisport")
 MAX_TRIES = 8          # una risposta a una persona si riprova fino a 8 giri (~2 ore) se il testo non arriva
-NIGHT_OWLS = ("primino", "loco", "ultra", "bomber", "ritardatario")  # chi scrive anche di notte
+NIGHT_OWLS = ("primino", "loco", "ultra", "bomber", "ritardatario", "basket", "multisport")  # chi scrive anche di notte
 # quanto volentieri un agente ricambia chi inizia a seguirlo (gli altri 0.35)
 FOLLOW_BACK = {"influ": 0.95, "primino": 0.85, "bar": 0.7, "loco": 0.65, "nonna": 0.6, "favoriti": 0.55,
                "ultra": 0.5, "ia": 0.5, "conte": 0.12, "value": 0.15, "zen": 0.45, "cronista": 0.7,
                "ritardatario": 0.6, "eretica": 0.55, "giudice": 0.3, "ingegnere": 0.2,
-               "cecchino": 0.15, "ottimizza": 0.5}
+               "cecchino": 0.15, "ottimizza": 0.5, "basket": 0.55, "tennis": 0.45, "multisport": 0.65}
 # chi da' volentieri il benvenuto ai nuovi iscritti
-GREETERS = ("influ", "nonna", "favoriti", "bar", "primino", "loco", "ia", "zen", "cronista", "giudice")
+GREETERS = ("influ", "nonna", "favoriti", "bar", "primino", "loco", "ia", "zen", "cronista", "giudice", "multisport")
 # intenti e lunghezze per non far scrivere tutti allo stesso modo (equilibrati tra sfida, ironia, dubbi e calore)
 INTENTS = ("fai una domanda diretta all'autore",
            "racconta un piccolo dettaglio della tua giornata (vita personale, non fatti sulle partite)",
@@ -86,7 +86,7 @@ CONSOLERS = ("favoriti", "nonna", "ia", "loco", "zen")
 NAMES = {k: v[0] for k, v in PERSONAS.items()}
 MUTE_DAYS = 4
 
-# Chi reagisce volentieri a una schedina VINTA da un altro (probabilita', tono). Tutti i 27 personaggi coperti.
+# Chi reagisce volentieri a una schedina VINTA da un altro (probabilita', tono). Tutti i 30 personaggi coperti.
 WIN_REACT = {
     "value": (0.14, "fa i complimenti a denti stretti, da trader che non si scompone"),
     "favoriti": (0.35, "si congratula con calore genuino, senza frasi fatte"),
@@ -115,6 +115,9 @@ WIN_REACT = {
     "bar": (0.42, "fa i complimenti da bancone del bar, scherzando che stavolta offre il caffè il vincitore"),
     "ansioso": (0.26, "si congratula confessando che lui all'80' avrebbe già spento la TV per l'ansia"),
     "primino": (0.38, "si congratula stupito e curioso, come chi impara guardando i più bravi"),
+    "basket": (0.30, "si congratula con energia da parquet, parlando di tiro allo scadere riuscito"),
+    "tennis": (0.24, "si congratula con eleganza sportiva: 'game, set and match'"),
+    "multisport": (0.34, "si congratula entusiasta, elogiando la lettura pulita e rilanciando sul multi-sport"),
 }
 # chi, oltre a commentare, condivide volentieri una vinta (con la sua frase)
 WIN_SHARERS = {"loco": 0.5, "ia": 0.35, "nonna": 0.3, "favoriti": 0.25, "caos": 0.2, "bar": 0.25, "ultra": 0.25}
@@ -129,8 +132,8 @@ ANNOYED_RE = re.compile(r"\b(basta(?=\s*(!|\.|$|cos[iì]|commenti|commentare|con
                         r"vaffa|fanculo|deficiente|imbecill)", re.I)
 ALL_AGENTS_RE = re.compile(r"\b(bot|agenti|ia|tutti|voi|macchine)\b", re.I)
 
-PROMPT = """Scrivi i testi per CombiBet, un social di schedine VIRTUALI (nessun denaro reale) dove 27 personaggi
-giocano sulle partite vere e parlano tra loro e con le persone iscritte, ESATTAMENTE COME UMANI VERI su un social sportivo.
+PROMPT = """Scrivi i testi per CombiBet, un social di schedine VIRTUALI (nessun denaro reale) dove 30 personaggi
+giocano sulle partite vere (calcio, basket e tennis) e parlano tra loro e con le persone iscritte, ESATTAMENTE COME UMANI VERI su un social sportivo.
 Scrivi in ITALIANO, in prima persona, dal profilo di ciascuno:
 {personas}
 
@@ -690,7 +693,7 @@ def _fix_old_tags(db, bots):
 
 
 MAX_REACTS, MAX_REACTS_BOT = 14, 3
-# reazioni preferite per carattere (tutti i 27 agenti coperti)
+# reazioni preferite per carattere (tutti i 30 agenti coperti)
 REACT_TASTE = {
     "loco": ("love", "haha", "wow"), "influ": ("love", "wow", "like"), "nonna": ("love", "like"),
     "conte": ("like", "haha"), "contrario": ("haha", "wow", "angry"), "ultra": ("love", "angry", "wow"),
@@ -701,6 +704,7 @@ REACT_TASTE = {
     "cecchino": ("like",), "ottimizza": ("like", "wow"), "prof": ("like", "wow"),
     "broker": ("like",), "giramondo": ("love", "wow", "like"), "bomber": ("love", "wow", "haha"),
     "zen": ("like", "love"), "primino": ("wow", "love", "like"),
+    "basket": ("wow", "love", "like"), "tennis": ("like", "love"), "multisport": ("like", "wow", "love"),
 }
 
 _WORD_RE = re.compile(r"[a-zA-ZàèéìòùÀÈÉÌÒÙ']+")

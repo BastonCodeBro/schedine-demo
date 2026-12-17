@@ -121,8 +121,15 @@ class Engine:
             if left <= 0:
                 continue
             ctx = dict(shared, left=left)
+            bot_sports = set(getattr(bot, "sports", ("soccer",)))
+            bot_cands = [
+                c for c in cands
+                if (c.event.get("sport") or (c.event.get("extra") or {}).get("sport") or "soccer") in bot_sports
+            ]
+            if not bot_cands:
+                continue
             try:
-                slips = bot.make_slips(cands, bankroll, self.rng, used, ctx)[:left]
+                slips = bot.make_slips(bot_cands, bankroll, self.rng, used, ctx)[:left]
             except Exception as e:  # un portafoglio con problemi non blocca gli altri
                 print(f"[{bot.id}] errore: {type(e).__name__}: {e}")
                 continue

@@ -123,10 +123,35 @@ def _avg_sm(items, get_sm):
 class Bot:
     id = name = nick = description = ""
     daily_max = 3
+    sports = ("soccer",)
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
         """Restituisce una lista di (puntata, [Candidate, ...], nota, system_spec_or_None)."""
         raise NotImplementedError
+
+
+def _gatekeep(items, get_cand, ctx, max_new_calls=8):
+    """Filtra i migliori candidati passando dal Gatekeeper rapido di Gemini Decision 2 (cache 3h condivisa).
+    In modalita' sim o senza chiave API restituisce la lista invariata (fail-open)."""
+    if not items or not ctx:
+        return items
+    db = ctx.get("db")
+    if db is None or not ctx.get("has_gemini"):
+        return items
+    first = get_cand(items[0])
+    if first.event.get("provider") == "sim":
+        return items
+    try:
+        from .. import decision_agent
+        cands = [get_cand(x) for x in items]
+        kept_cands, _rej = decision_agent.verify_slip_legs(
+            db, cands, dossiers=ctx.get("dossiers"), intel_map=ctx.get("intel"),
+            cfg=ctx.get("cfg"), max_new_calls=max_new_calls,
+        )
+        kept_ids = {(c.event["id"], c.market, c.sel) for c in kept_cands}
+        return [x for x in items if (get_cand(x).event["id"], get_cand(x).market, get_cand(x).sel) in kept_ids]
+    except Exception:
+        return items
 
 
 def news_adj(c, ctx):
@@ -149,28 +174,42 @@ def _learn(ctx, bot_id, c):
 
 
 def _has_real_odds(ev, ctx):
-    """True se almeno un bookmaker vero quota l'1X2 o un Under/Over della partita (non solo la stima del modello)."""
+    """True se almeno un bookmaker vero quota il mercato principale (1X2/ML/OU/AH) della partita."""
     cache = ctx.setdefault("_real_odds", {})
     eid = ev["id"]
     if eid not in cache:
         odds = ev.get("odds") or {}
-        cache[eid] = any(
-            set(books) - {EST_BOOK}
-            for mkt in ("1X2", "OU2.5", "OU1.5", "OU3.5")
-            for books in (odds.get(mkt) or {}).values()
-            if isinstance(books, dict)
-        )
+        sp = ev.get("sport") or (ev.get("extra") or {}).get("sport") or "soccer"
+        if sp in ("basketball", "tennis"):
+            cache[eid] = any(
+                set(books) - {EST_BOOK}
+                for mkt, sels in odds.items()
+                if mkt == "ML" or mkt.startswith(("AH", "OU"))
+                for books in (sels or {}).values()
+                if isinstance(books, dict)
+            )
+        else:
+            cache[eid] = any(
+                set(books) - {EST_BOOK}
+                for mkt in ("1X2", "OU2.5", "OU1.5", "OU3.5")
+                for books in (odds.get(mkt) or {}).values()
+                if isinstance(books, dict)
+            )
     return cache[eid]
 
 
 def _eligible_event(ev, ctx):
-    """True se la partita ha un Dossier e: nelle Core League anche Intel (se Gemini e' attivo); negli altri
-    campionati (copertura ampia) servono quote vere di bookmaker, perche' li' le notizie non si analizzano."""
+    """True se la partita ha un Dossier e: nelle Core League calcio anche Intel (se Gemini e' attivo);
+    per basket/tennis serve il Dossier (e quote vere su NBA/NCAAB/ATP/WTA quando disponibili); negli altri
+    campionati calcio servono quote vere di bookmaker."""
     if ev.get("provider") == "sim":
         return True
     eid = ev["id"]
     if eid not in (ctx.get("dossiers") or {}):
         return False
+    sp = ev.get("sport") or (ev.get("extra") or {}).get("sport") or "soccer"
+    if sp in ("basketball", "tennis"):
+        return True
     if ev.get("league_key") not in CORE_LEAGUES:
         return _has_real_odds(ev, ctx)
     if ctx.get("has_gemini") and eid not in (ctx.get("intel") or {}):

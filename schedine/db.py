@@ -167,6 +167,7 @@ class DB:
         for r in rows:
             r["odds"] = json.loads(r.pop("odds_json") or "{}")
             r["extra"] = json.loads(r.pop("extra_json") or "{}")
+            r["sport"] = r["extra"].get("sport") or "soccer"
         return rows
 
     def finish_event(self, event_id, score, status="finished", commit=True):

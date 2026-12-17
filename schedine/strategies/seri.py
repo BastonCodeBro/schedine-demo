@@ -8,6 +8,7 @@ from .base import (
     _build_combo_slip,
     _eligible_event,
     _express,
+    _gatekeep,
     _learn,
     _model_prob,
     _multi_label,
@@ -16,11 +17,23 @@ from .base import (
 )
 
 
+def _is_multi_sport_mkt(c, soccer_mkts):
+    sp = c.event.get("sport") or (c.event.get("extra") or {}).get("sport") or "soccer"
+    if sp == "soccer":
+        return c.market in soccer_mkts
+    if sp == "basketball":
+        return c.market == "ML" or c.market.startswith(("AH", "OU"))
+    if sp == "tennis":
+        return c.market in ("ML", "AH-1.5", "AH+1.5")
+    return False
+
+
 class Marco(Bot):
     id, name, nick = "value", "Marco", "lo Sharp"
-    description = ("Cerca valore reale rispetto ai bookmaker sharp (Pinnacle/exchange) su orizzonte 72h, "
-                   "incrociando Dossier forma, Dixon-Coles e notizie. Compone sistemi sharp (Trixie, 3/4, Yankee) "
-                   "e multiple value 1.35-3.60, niente singole.")
+    sports = ("soccer", "basketball", "tennis")
+    description = ("Cerca valore reale rispetto ai bookmaker sharp (Pinnacle/exchange) su Calcio, Basket e Tennis "
+                   "(orizzonte 72h), incrociando Dossier, Dixon-Coles e notizie. Compone sistemi sharp "
+                   "(Trixie, 3/4, Yankee) e multiple value 1.35-3.60, niente singole.")
     daily_max = 3
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
@@ -31,7 +44,7 @@ class Marco(Bot):
         dossiers = ctx.get("dossiers") or {}
         pool = []
         for c in cands:
-            if not c.sharp or c.market not in ("1X2", "DNB", "OU1.5", "OU2.5", "OU3.5"):
+            if not c.sharp or not _is_multi_sport_mkt(c, ("1X2", "DNB", "OU1.5", "OU2.5", "OU3.5")):
                 continue
             if c.event["id"] in used or not _eligible_event(c.event, ctx):
                 continue
@@ -115,7 +128,8 @@ class Marco(Bot):
 
 class Giulia(Bot):
     id, name, nick = "favoriti", "Giulia", "la Prudente"
-    description = ("Multiple solide e sistemi a correzione d'errore (anche con fisse) su orizzonte 72h: "
+    sports = ("soccer", "basketball", "tennis")
+    description = ("Multiple solide e sistemi a correzione d'errore (anche con fisse) su Calcio, Basket e Tennis: "
                    "seleziona favorite affidabili (56-85%, quote 1.25-2.10) con forma e sede positive, zero crisi "
                    "o assenze pesanti. Niente singole.")
     daily_max = 3
@@ -153,7 +167,7 @@ class Giulia(Bot):
         mcache = {}
         pool = []
         for c in cands:
-            if not c.real or c.market not in ("1X2", "DNB", "DC", "OU1.5", "OU2.5"):
+            if not c.real or not _is_multi_sport_mkt(c, ("1X2", "DNB", "DC", "OU1.5", "OU2.5")):
                 continue
             if c.event["id"] in used or not _eligible_event(c.event, ctx):
                 continue
@@ -305,57 +319,48 @@ class Luca(Bot):
             if ev >= 0.032 + ev_pen + g_pen and p >= 0.38:
                 pool.append((ev, gap, p, sm, c))
         pool.sort(key=lambda x: x[0], reverse=True)
-        picks = _unique_by_event(pool, lambda x: x[4])
+        picks = _unique_by_event(pool, lambda x: x[4])[:6]
+        picks = _gatekeep(picks, lambda x: x[4], ctx, max_new_calls=6)
         if len(picks) < 2 or ctx["left"] <= 0:
             return []
 
         out = []
         n = len(picks)
-        if n >= 4:
-            grp = picks[:4]
+        if n >= 3:
+            grp = picks[:3]
             c_list = [x[4] for x in grp]
-            avg_o = sum(c.odds for c in c_list) / 4
-            avg_gap = sum(x[1] for x in grp) / 4 * 100
-            sys_code = "yankee" if avg_o >= 2.15 else "3/4+4/4"
-            out.append(_build_combo_slip(
-                bankroll, 0.024, c_list,
-                f"Vantaggio medio Dixon-Coles +{avg_gap:.1f} punti sul mercato",
-                sys_code=sys_code, sm=_avg_sm(grp, lambda x: x[3]),
-            ))
-            rest = picks[4:6]
+            avg_o = sum(c.odds for c in c_list) / 3
+            avg_gap = sum(x[1] for x in grp) / 3 * 100
+            if avg_o >= 1.85:
+                out.append(_build_combo_slip(
+                    bankroll, 0.020, c_list,
+                    f"Modello Dixon-Coles regolarizzato xG +{avg_gap:.1f} punti sopra il mercato",
+                    sys_code="2/3", sm=_avg_sm(grp, lambda x: x[3]), cap=0.026,
+                ))
+            else:
+                out.append(_build_combo_slip(
+                    bankroll, 0.017, c_list,
+                    f"Tre quote coerenti col modello Dixon-Coles xG (+{avg_gap:.1f} punti)",
+                    sm=_avg_sm(grp, lambda x: x[3]), cap=0.024,
+                    kind_label="Tripla Matematica",
+                ))
+            rest = picks[3:5]
             if len(rest) >= 2 and len(out) < ctx["left"]:
                 rc = [x[4] for x in rest]
                 rgap = sum(x[1] for x in rest) / len(rest) * 100
                 out.append(_build_combo_slip(
                     bankroll, 0.014, rc,
-                    f"Seconda doppia Dixon-Coles (+{rgap:.1f} punti)",
-                    sm=_avg_sm(rest, lambda x: x[3]),
+                    f"Seconda doppia Dixon-Coles xG (+{rgap:.1f} punti)",
+                    sm=_avg_sm(rest, lambda x: x[3]), cap=0.020,
                     kind_label="Doppia Dixon-Coles",
-                ))
-        elif n == 3:
-            c_list = [x[4] for x in picks]
-            avg_o = sum(c.odds for c in c_list) / 3
-            avg_gap = sum(x[1] for x in picks) / 3 * 100
-            if avg_o >= 1.85:
-                out.append(_build_combo_slip(
-                    bankroll, 0.022, c_list,
-                    f"Modello Dixon-Coles +{avg_gap:.1f} punti sopra il mercato",
-                    sys_code="trixie", sm=_avg_sm(picks, lambda x: x[3]),
-                ))
-            else:
-                out.append(_build_combo_slip(
-                    bankroll, 0.017, c_list,
-                    f"Tre quote coerenti col modello Dixon-Coles (+{avg_gap:.1f} punti)",
-                    sm=_avg_sm(picks, lambda x: x[3]),
-                    kind_label="Tripla Matematica",
                 ))
         else:
             c_list = [x[4] for x in picks]
             avg_gap = sum(x[1] for x in picks) / 2 * 100
             out.append(_build_combo_slip(
                 bankroll, 0.015, c_list,
-                f"Doppia su discrepanza Dixon-Coles (+{avg_gap:.1f} punti)",
-                sm=_avg_sm(picks, lambda x: x[3]),
+                f"Doppia su discrepanza Dixon-Coles xG (+{avg_gap:.1f} punti)",
+                sm=_avg_sm(picks, lambda x: x[3]), cap=0.022,
                 kind_label="Doppia Matematica",
             ))
         return out
@@ -363,9 +368,10 @@ class Luca(Bot):
 
 class Sofia(Bot):
     id, name, nick = "ia", "Sofia", "l'Analista IA"
-    description = ("Intelligenza artificiale (Google Gemini) con visione a 72 ore: legge tutto il Dossier "
-                   "Partita (forma 5/10, casa/trasferta, classifica, H2H, riposo, infortuni, Dixon-Coles e news) "
-                   "e compone multiple ragionate e sistemi (2/3, 3/4, 4/5, Trixie, Yankee, fisse). Niente singole.")
+    sports = ("soccer", "basketball", "tennis")
+    description = ("Intelligenza artificiale multi-sport (Calcio, Basket, Tennis) con visione a 72 ore: legge tutto "
+                   "il Dossier Partita (xG, forma, assenze, Dixon-Coles, B2B NBA, superficie tennis e news) e "
+                   "verifica le giocate col Gatekeeper Gemini Decision 2. Multiple e sistemi, niente singole.")
     daily_max = 3
 
     def make_slips(self, cands, bankroll, rng, used, ctx):

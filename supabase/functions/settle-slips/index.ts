@@ -7,10 +7,14 @@ installApiLog("settle-slips");
 
 const json = jsonFor("x-cron-secret");
 
-const FINAL = new Set(["STATUS_FULL_TIME", "STATUS_FINAL"]);
+const FINAL = new Set(["STATUS_FULL_TIME", "STATUS_FINAL", "STATUS_FINAL_OT"]);
 const EXTRA = new Set(["STATUS_FINAL_AET", "STATUS_FINAL_PEN", "STATUS_END_OF_EXTRATIME"]);
-const DEAD = new Set(["STATUS_POSTPONED", "STATUS_CANCELED", "STATUS_ABANDONED", "STATUS_FORFEIT", "STATUS_SUSPENDED"]);
+const DEAD = new Set(["STATUS_POSTPONED", "STATUS_CANCELED", "STATUS_CANCELLED", "STATUS_ABANDONED", "STATUS_FORFEIT", "STATUS_SUSPENDED", "STATUS_WALKOVER", "STATUS_RETIRED"]);
 const ESPN = "https://site.api.espn.com/apis/site/v2/sports/soccer/all";
+const ESPN_NBA = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba";
+const ESPN_NCAAB = "https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball";
+const ESPN_ATP = "https://site.api.espn.com/apis/site/v2/sports/tennis/atp/scoreboard";
+const ESPN_WTA = "https://site.api.espn.com/apis/site/v2/sports/tennis/wta/scoreboard";
 const ESPN_HEADERS = { "User-Agent": "Mozilla/5.0 CombiBet/2.0", "Accept": "application/json" };
 
 type Score = { h: number; a: number; hth: number | null; hta: number | null; scorers?: string[] };
@@ -117,6 +121,52 @@ function parseEspnSummary(d: any): { dead?: boolean; score?: Score | null } | nu
   return { score: { h: ft.home, a: ft.away, hth: ht.home, hta: ht.away, scorers: scorersUpto(90) } };
 }
 
+function parseBasketSummary(d: any): { dead?: boolean; score?: Score | null } | null {
+  const comp = d?.header?.competitions?.[0];
+  const st = comp?.status?.type;
+  if (!st) return null;
+  const stName = String(st.name || "");
+  if (DEAD.has(stName)) return { dead: true };
+  if (!st.completed || (!FINAL.has(stName) && !stName.includes("FINAL"))) return null;
+  const comps = comp.competitors || [];
+  const hc = comps.find((c: any) => c.homeAway === "home");
+  const ac = comps.find((c: any) => c.homeAway === "away");
+  if (!hc || !ac || hc.score == null || ac.score == null) return null;
+  const hNum = Number(hc.score), aNum = Number(ac.score);
+  if (!Number.isInteger(hNum) || !Number.isInteger(aNum) || hNum < 0 || aNum < 0) return null;
+  return { score: { h: hNum, a: aNum, hth: null, hta: null } };
+}
+
+function parseTennisComp(comp: any): { dead?: boolean; score?: Score | null } | null {
+  const st = comp?.status?.type;
+  if (!st) return null;
+  const stName = String(st.name || "");
+  const detail = String(st.shortDetail || "").toLowerCase();
+  if (DEAD.has(stName) || detail.includes("ret") || detail.includes("w/o") || detail.includes("walkover")) {
+    return { dead: true };
+  }
+  if (!st.completed) return null;
+  const comps = [...(comp.competitors || [])].sort((a: any, b: any) => Number(a?.order ?? 9) - Number(b?.order ?? 9));
+  if (comps.length !== 2) return null;
+  const ls1 = comps[0]?.linescores || [];
+  const ls2 = comps[1]?.linescores || [];
+  if (!ls1.length || !ls2.length) {
+    if (comps[0]?.winner === true) return { score: { h: 2, a: 0, hth: null, hta: null } };
+    if (comps[1]?.winner === true) return { score: { h: 0, a: 2, hth: null, hta: null } };
+    return { dead: true };
+  }
+  let s1 = 0, s2 = 0;
+  for (let i = 0; i < Math.min(ls1.length, ls2.length); i++) {
+    const v1 = Number(ls1[i]?.value ?? 0), v2 = Number(ls2[i]?.value ?? 0);
+    if (v1 > v2) s1++;
+    else if (v2 > v1) s2++;
+  }
+  if ((s1 === 0 && s2 === 0) || (comps[0]?.winner === true && s1 <= s2) || (comps[1]?.winner === true && s2 <= s1)) {
+    return { dead: true };
+  }
+  return { score: { h: s1, a: s2, hth: null, hta: null } };
+}
+
 function settleOutcome(market: string, sel: string, sc: Score | null): "won" | "lost" | "void" {
   if (!sc) return "void";
   if (market === "SCORER") {
@@ -144,6 +194,9 @@ function settleOutcome(market: string, sel: string, sc: Score | null): "won" | "
   let res: boolean | null = null;
   if (market === "1X2" || market === "HT1X2") {
     res = sel === "1" ? h > a : sel === "X" ? h === a : sel === "2" ? h < a : null;
+  } else if (market === "ML") {
+    if (h === a) return "void";
+    res = sel === "1" ? h > a : sel === "2" ? a > h : null;
   } else if (market === "DC") {
     res = sel === "1X" ? h >= a : sel === "12" ? h !== a : sel === "X2" ? h <= a : null;
   } else if (market === "DNB") {
@@ -316,20 +369,51 @@ Deno.serve(async (req: Request) => {
         else legsSettled += ids.length;
         return;
       }
-      const espnId = eventId.replace(/^espn-/, "");
       let parsed: { dead?: boolean; score?: Score | null } | null = null;
       try {
-        const r = await fetch(`${ESPN}/summary?event=${encodeURIComponent(espnId)}`, {
-          headers: ESPN_HEADERS,
-          signal: AbortSignal.timeout(8000),
-        });
-        if (r.ok) {
-          const d = await r.json();
-          parsed = parseEspnSummary(d);
-          if (!parsed && diag.length < 5) diag.push(`${espnId}:${d?.header?.competitions?.[0]?.status?.type?.name || "?"}`);
-        } else if (diag.length < 5) diag.push(`${espnId}:http${r.status}`);
+        if (eventId.startsWith("espn-nba-") || eventId.startsWith("espn-ncaab-")) {
+          const isNba = eventId.startsWith("espn-nba-");
+          const rawId = eventId.replace(/^espn-(nba|ncaab)-/, "");
+          const r = await fetch(`${isNba ? ESPN_NBA : ESPN_NCAAB}/summary?event=${encodeURIComponent(rawId)}`, {
+            headers: ESPN_HEADERS,
+            signal: AbortSignal.timeout(8000),
+          });
+          if (r.ok) parsed = parseBasketSummary(await r.json());
+          else if (diag.length < 5) diag.push(`${eventId}:http${r.status}`);
+        } else if (eventId.startsWith("espn-atp-") || eventId.startsWith("espn-wta-")) {
+          const isAtp = eventId.startsWith("espn-atp-");
+          const compId = eventId.replace(/^espn-(atp|wta)-/, "");
+          const r = await fetch(isAtp ? ESPN_ATP : ESPN_WTA, {
+            headers: ESPN_HEADERS,
+            signal: AbortSignal.timeout(8000),
+          });
+          if (r.ok) {
+            const d = await r.json();
+            outer: for (const evT of d?.events || []) {
+              for (const grp of evT?.groupings || []) {
+                for (const comp of grp?.competitions || []) {
+                  if (String(comp?.id || "") === compId) {
+                    parsed = parseTennisComp(comp);
+                    break outer;
+                  }
+                }
+              }
+            }
+          } else if (diag.length < 5) diag.push(`${eventId}:http${r.status}`);
+        } else {
+          const espnId = eventId.replace(/^espn-/, "");
+          const r = await fetch(`${ESPN}/summary?event=${encodeURIComponent(espnId)}`, {
+            headers: ESPN_HEADERS,
+            signal: AbortSignal.timeout(8000),
+          });
+          if (r.ok) {
+            const d = await r.json();
+            parsed = parseEspnSummary(d);
+            if (!parsed && diag.length < 5) diag.push(`${espnId}:${d?.header?.competitions?.[0]?.status?.type?.name || "?"}`);
+          } else if (diag.length < 5) diag.push(`${espnId}:http${r.status}`);
+        }
       } catch (e) {
-        if (diag.length < 5) diag.push(`${espnId}:err ${String(e).slice(0, 60)}`);
+        if (diag.length < 5) diag.push(`${eventId}:err ${String(e).slice(0, 60)}`);
         return;
       }
       if (!parsed) return;

@@ -499,6 +499,12 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
     lat = _latency(db)
     raw_strikes = db.get_meta("ai_err_strikes")
     strikes = {str(k): int(v) for k, v in raw_strikes.items()} if isinstance(raw_strikes, dict) else {}
+    today_utc = time.strftime("%Y-%m-%d", time.gmtime())
+    if db.get_meta("ai_strikes_day") != today_utc:
+        # Decadimento giornaliero: un modello tornato sano recupera gradualmente senza dimenticare subito i cronici
+        strikes = {k: v // 2 for k, v in strikes.items() if v // 2 > 0}
+        db.set_meta("ai_strikes_day", today_utc)
+        db.set_meta("ai_err_strikes", strikes)
     entries = []
     paid_set = _paid_models(db)
     for i, m in enumerate(models):
@@ -554,15 +560,22 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
             break
         tried.append(ent["tag"])
         if ent["kind"] == "ext":
+            cap_before = (db.get_meta("llm_max_prompt") or {}).get(ent["tag"])
             data = _try_external(ent, prompt, role, label, budget_s - (time.time() - started), errors, pause, db)
             if data is not None:
                 strikes.pop(ent["tag"], None)
                 model = ent["tag"]
                 break
+            cap_after = (db.get_meta("llm_max_prompt") or {}).get(ent["tag"])
+            if cap_after != cap_before:
+                # Prompt troppo grande per quel modello (non e' un guasto del modello): niente strike
+                continue
             n_st = strikes.get(ent["tag"], 0) + 1
             strikes[ent["tag"]] = n_st
-            if n_st >= 3 and ent["tag"] not in blocked:
-                pause(ent["tag"], 1800, f"errori ripetuti ({n_st}x)")
+            if n_st >= 3:
+                # Backoff esponenziale: evita che modelli cronici (es. timeout NVIDIA) brucino 60-110s ogni 30m
+                dur_s = 7200 if n_st < 6 else (43200 if n_st < 10 else 86400)
+                pause(ent["tag"], dur_s, f"errori ripetuti ({n_st}x)")
             continue
         model = ent["model"]
         use_search = bool(search and paid_search and not model.startswith("gemma") and time.time() >= search_blocked.get(model, 0))
@@ -774,7 +787,7 @@ def _try_external(ent, prompt, role, label, left, errors, pause, db):
 
 
 # --- Sofia ------------------------------------------------------------------------------
-MENU = [("1X2", None), ("DC", None), ("DNB", None), ("OU1.5", None), ("OU2.5", None), ("OU3.5", None),
+MENU = [("1X2", None), ("ML", None), ("DC", None), ("DNB", None), ("OU1.5", None), ("OU2.5", None), ("OU3.5", None),
         ("GGNG", None)]
 # Mercati secondari (quote stimate dal modello se i bookmaker non li quotano): Sofia gioca tutti i mercati
 EXTRA_MENU = ("SCORER", "MG", "COMBO", "AH-1.5", "AH+1.5", "AH-2.5", "AH+2.5", "HOU0.5", "HOU1.5", "AOU0.5", "AOU1.5",
@@ -835,24 +848,73 @@ def _menu(cands, used, ctx, max_events=28):
         ev = c.event
         if ev["id"] in used:
             continue
-        if ev.get("provider") != "sim" and ev.get("league_key") not in CORE_LEAGUES and not c.real:
-            continue  # fuori dalle Core League solo le quote vere di bookmaker
+        sp = ev.get("sport") or (ev.get("extra") or {}).get("sport") or "soccer"
+        if ev.get("provider") != "sim" and sp == "soccer" and ev.get("league_key") not in CORE_LEAGUES and not c.real:
+            continue  # fuori dalle Core League calcio solo le quote vere di bookmaker
         by_event.setdefault(ev["id"], []).append(c)
     intel = ctx.get("intel") or {}
     dossiers = ctx.get("dossiers") or {}
     ratings = ctx.get("ratings")
-    # prima le partite con notizie analizzate e dossier completi
-    events = sorted(by_event.values(),
-                    key=lambda cs: (cs[0].event["id"] in intel, cs[0].event["id"] in dossiers,
-                                    cs[0].event.get("league_key") in CORE_LEAGUES, sum(1 for c in cs if c.real)),
-                    reverse=True)[:max_events]
+    # prima le partite con notizie analizzate e dossier completi (includendo fino a 6 top Basket/Tennis)
+    def _ev_key(cs):
+        ev0 = cs[0].event
+        sp0 = ev0.get("sport") or (ev0.get("extra") or {}).get("sport") or "soccer"
+        return (ev0["id"] in intel, sp0 in ("basketball", "tennis") and any(c.real for c in cs),
+                ev0["id"] in dossiers, ev0.get("league_key") in CORE_LEAGUES, sum(1 for c in cs if c.real))
+
+    soccer_evs = [cs for cs in by_event.values() if (cs[0].event.get("sport") or (cs[0].event.get("extra") or {}).get("sport") or "soccer") == "soccer"]
+    ms_evs = [cs for cs in by_event.values() if (cs[0].event.get("sport") or (cs[0].event.get("extra") or {}).get("sport") or "soccer") != "soccer"]
+    ms_evs.sort(key=_ev_key, reverse=True)
+    soccer_evs.sort(key=_ev_key, reverse=True)
+    take_ms = ms_evs[:6]
+    events = soccer_evs[: max(0, max_events - len(take_ms))] + take_ms
     lines, index = [], {}
     for n, cs in enumerate(events, 1):
         ev = cs[0].event
         ex = ev.get("extra") or {}
+        sp = ev.get("sport") or ex.get("sport") or "soccer"
         dos = dossiers.get(ev["id"]) or {}
         it = intel.get(ev["id"]) or {}
-        lines.append(f"\nP{n} | {ev['league']} | {ev['home']} - {ev['away']} | {ev['kickoff'][:16].replace('T', ' ')} UTC")
+        sp_tag = f"[{sp.upper()}] " if sp != "soccer" else ""
+        lines.append(f"\nP{n} | {sp_tag}{ev['league']} | {ev['home']} - {ev['away']} | {ev['kickoff'][:16].replace('T', ' ')} UTC")
+        if sp == "basketball":
+            b_bits = []
+            if ex.get("home_rec") or ex.get("away_rec"):
+                b_bits.append(f"record {ex.get('home_rec', '?')} vs {ex.get('away_rec', '?')}")
+            if dos.get("predictor_home_pct") is not None:
+                b_bits.append(f"BPI casa {dos['predictor_home_pct']:.0f}%")
+            if dos.get("home_b2b"):
+                b_bits.append("CASA B2B (stanchezza)")
+            if dos.get("away_b2b"):
+                b_bits.append("OSPITE B2B (stanchezza)")
+            if b_bits:
+                lines.append("  Basket: " + " | ".join(b_bits))
+            if dos.get("injuries_home"):
+                lines.append("  Out casa: " + ", ".join(dos["injuries_home"][:4]))
+            if dos.get("injuries_away"):
+                lines.append("  Out ospite: " + ", ".join(dos["injuries_away"][:4]))
+            for c in cs:
+                if c.market == "ML" or c.market.startswith(("AH", "OU")):
+                    sharp = f", sharp {c.sharp * 100:.0f}%" if c.sharp else ""
+                    est = "" if c.real else "~"
+                    lines.append(f"  {c.market}:{c.sel} @{c.odds:.2f}{est} prob {c.prob * 100:.0f}%{sharp}")
+                    index[(f"P{n}", c.market, c.sel)] = c
+            continue
+        if sp == "tennis":
+            t_bits = [x for x in (
+                f"superficie {dos.get('surface') or ex.get('surface') or 'Hard'}",
+                f"turno {dos.get('round') or ex.get('round')}" if (dos.get("round") or ex.get("round")) else "",
+                f"rank #{ex['home_rank']} vs #{ex['away_rank']}" if ex.get("home_rank") and ex.get("away_rank") else "",
+            ) if x]
+            if t_bits:
+                lines.append("  Tennis: " + " | ".join(t_bits))
+            for c in cs:
+                if c.market in ("ML", "AH-1.5", "AH+1.5"):
+                    sharp = f", sharp {c.sharp * 100:.0f}%" if c.sharp else ""
+                    est = "" if c.real else "~"
+                    lines.append(f"  {c.market}:{c.sel} @{c.odds:.2f}{est} prob {c.prob * 100:.0f}%{sharp}")
+                    index[(f"P{n}", c.market, c.sel)] = c
+            continue
         lines.append(_fmt_side_dossier(
             f"CASA {ev['home']}", dos.get("home_stats"), dos.get("rank_home"),
             it.get("assenze_casa") or dos.get("injuries_home"),
@@ -930,7 +992,7 @@ Il tuo storico recente (impara dai tuoi errori):
 
 Partite dei campionati principali nei prossimi 3 giorni (72 ore) con DOSSIER COMPLETO
 (classifica, forma 5/10 gare, rendimento casa/trasferta, riposo, assenze/infortuni, H2H, modello Dixon-Coles, notizie e quote reali):
-Codici: 1X2, DC doppia chance, DNB draw no bet, OUx Under/Over x gol, GGNG goal/no goal,
+Codici: 1X2 (calcio), ML testa a testa 1/2 (basket/tennis), DC doppia chance, DNB draw no bet, OUx Under/Over x (gol o punti basket), GGNG goal/no goal,
 MG multigol (es. MG:2-4 = da 2 a 4 gol totali), COMBO esito+U/O 2.5 (es. COMBO:1+Over),
 AH handicap sulla casa (AH-1.5:1 = casa vince con 2+ gol di scarto; AH+1.5:2 = l'ospite non perde con 2+ gol di scarto),
 HOUx/AOUx gol della squadra di casa/ospite Under/Over x, HT1X2 esito del primo tempo, HTOUx Under/Over x nel primo tempo,
@@ -1043,6 +1105,17 @@ def ask_gemini(cands, bankroll, used, ctx):
             continue
         if len(legs) < 2:
             continue
+        # Gatekeeper rapido Gemini Decision 2: rimuove eventuali gambe con red flag severo
+        if legs and legs[0].event.get("provider") != "sim" and ctx.get("has_gemini"):
+            try:
+                from . import decision_agent
+                legs, _rej = decision_agent.verify_slip_legs(db, legs, dossiers=dossiers, intel_map=intel, cfg=cfg, max_new_calls=6)
+                if len(legs) < 2:
+                    if len(legs) == 1 and legs[0].event["id"] not in used_in_call:
+                        orphan_legs.append((legs[0], str(s.get("motivazione", ""))))
+                    continue
+            except Exception:
+                pass
         for c in legs:
             used_in_call.add(c.event["id"])
         try:

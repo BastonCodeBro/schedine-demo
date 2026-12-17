@@ -152,7 +152,7 @@ function renderCalibration() {
       </div>
     </div>
     <div class="card" style="margin-top:14px">
-      <h3>🎯 Track Record &amp; Closing Line Value (CLV) dei 27 Agenti</h3>
+      <h3>🎯 Track Record &amp; Closing Line Value (CLV) dei 30 Agenti</h3>
       <p class="help">Il CLV misura se l'agente ha preso una quota migliore rispetto alla quota di chiusura del mercato prima del calcio d'inizio (un CLV positivo nel lungo periodo è il miglior indicatore di abilità reale).</p>
       <div class="scroll">${botsRows}</div>
     </div>`;

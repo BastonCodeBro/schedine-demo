@@ -4,9 +4,20 @@ import math
 from .. import learning
 from ..dossier import dossier_guardrail
 from ..markets import EST_BOOK
-from .base import Bot, DK, SHARP_BOOKS, _eligible_event, _learn, _model_prob, _round_stake, _unique_by_event, news_adj
+from .base import Bot, DK, SHARP_BOOKS, _eligible_event, _gatekeep, _learn, _model_prob, _round_stake, _unique_by_event, news_adj
 
-SINGLE_MARKETS = ("1X2", "DNB", "DC", "OU1.5", "OU2.5", "OU3.5", "GGNG")
+SINGLE_MARKETS = ("1X2", "ML", "DNB", "DC", "OU1.5", "OU2.5", "OU3.5", "GGNG")
+
+
+def _opt_market_ok(c, base_mkts):
+    sp = c.event.get("sport") or (c.event.get("extra") or {}).get("sport") or "soccer"
+    if sp == "soccer":
+        return c.market in base_mkts
+    if sp == "basketball":
+        return c.market == "ML" or c.market.startswith(("AH", "OU"))
+    if sp == "tennis":
+        return c.market in ("ML", "AH-1.5", "AH+1.5")
+    return False
 
 
 class Bruno(Bot):
@@ -16,9 +27,10 @@ class Bruno(Bot):
     senza margine di almeno tre bookmaker. Niente multiple: il margine del bookmaker non si moltiplica e una
     lettura sbagliata costa una sola puntata. Puntata a un quarto di Kelly, al massimo il 2% del saldo."""
     id, name, nick = "cecchino", "Bruno", "il Cecchino"
-    description = ("Solo singole: una partita, una giocata. Gioca dove la quota migliore tra i bookmaker paga piu' "
-                   "del prezzo giusto (Pinnacle/exchange senza margine o media di almeno tre bookmaker), con Dossier "
-                   "e notizie come filtro. Quote 1.40-3.50, puntata a un quarto di Kelly (max 2% del saldo).")
+    sports = ("soccer", "basketball", "tennis")
+    description = ("Solo singole su Calcio, Basket e Tennis: una partita, una giocata. Gioca dove la quota migliore "
+                   "paga piu' del prezzo giusto (Pinnacle/exchange senza margine o media di almeno tre bookmaker), "
+                   "con Dossier, notizie e Gatekeeper Decision 2. Quote 1.40-3.50, un quarto di Kelly (max 2%).")
     daily_max = 5
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
@@ -27,7 +39,7 @@ class Bruno(Bot):
         mcache = {}
         pool = []
         for c in cands:
-            if not c.real or c.market not in SINGLE_MARKETS:
+            if not c.real or not _opt_market_ok(c, SINGLE_MARKETS):
                 continue
             if c.event["id"] in used or not _eligible_event(c.event, ctx):
                 continue
@@ -62,8 +74,10 @@ class Bruno(Bot):
             kelly = ev / (price - 1)
             pool.append((ev, p, sm, kelly, cand))
         pool.sort(key=lambda x: x[0], reverse=True)
+        unique_picks = _unique_by_event(pool, lambda x: x[4])[: max(6, ctx["left"] + 2)]
+        unique_picks = _gatekeep(unique_picks, lambda x: x[4], ctx, max_new_calls=6)
         out = []
-        for ev, p, sm, kelly, c in _unique_by_event(pool, lambda x: x[4])[:ctx["left"]]:
+        for ev, p, sm, kelly, c in unique_picks[:ctx["left"]]:
             stake = _round_stake(bankroll * min(0.02, max(0.004, kelly * 0.25 * sm)))
             note = (f"Singola @ {c.odds:.2f} ({c.book}): {c.event['home']}-{c.event['away']} {c.sel}. "
                     f"Prezzo giusto {1 / p:.2f}, probabilita' {p * 100:.0f}%, valore {ev * 100:+.1f}%.")
@@ -71,7 +85,7 @@ class Bruno(Bot):
         return out
 
 
-VERA_MARKETS = ("1X2", "DNB", "DC", "OU1.5", "OU2.5", "OU3.5", "GGNG")
+VERA_MARKETS = ("1X2", "ML", "DNB", "DC", "OU1.5", "OU2.5", "OU3.5", "GGNG")
 
 
 def _log_growth(p_win, odds, f):
@@ -84,16 +98,16 @@ def _log_growth(p_win, odds, f):
 class Vera(Bot):
     """La schedina ottimale secondo il modello che ha sbagliato meno sulle partite gia' giocate.
 
-    Ogni giro mette in gara mercato, Dixon-Coles, Gemini Decision 1 calibrato e le loro miscele sulle partite
+    Ogni giro mette in gara mercato, Dixon-Coles, Gemini Decision 2 calibrato e le loro miscele sulle partite
     refertate (learning.model_tournament) e usa il vincitore. Poi prova singole, doppie e triple sugli esiti
     con valore e sceglie quelle che fanno crescere di piu' il saldo nel lungo periodo (criterio di Kelly),
     solo se vincono almeno 3 volte su 10: piu' partite aggiungono margine del bookmaker, quindi le preferisce
     corte."""
     id, name, nick = "ottimizza", "Vera", "l'Ottimizzatrice"
-    description = ("Mette in gara i modelli (mercato, Dixon-Coles, Gemini Decision 1 e le loro miscele) sulle partite "
-                   "gia' giocate e usa quello che sbaglia meno. Con le sue probabilita' prova singole, doppie e triple "
-                   "e gioca quelle che fanno crescere di piu' il saldo (criterio di Kelly), solo se vincono almeno "
-                   "3 volte su 10. Puntata a un quarto di Kelly, max 3% del saldo.")
+    sports = ("soccer", "basketball", "tennis")
+    description = ("Mette in gara i modelli (mercato, Dixon-Coles, Gemini Decision 2 e le loro miscele) su Calcio, "
+                   "Basket e Tennis usando quello che sbaglia meno. Con le sue probabilita' prova singole, doppie e "
+                   "triple col criterio di Kelly (min 30% di vincita), puntata a un quarto di Kelly, max 3%.")
     daily_max = 3
     MIN_WIN = 0.30
 
@@ -116,7 +130,7 @@ class Vera(Bot):
         mcache = {}
         pool = []
         for c in cands:
-            if not c.real or c.market not in VERA_MARKETS:
+            if not c.real or not _opt_market_ok(c, VERA_MARKETS):
                 continue
             eid = c.event["id"]
             if eid in used or not _eligible_event(c.event, ctx):

@@ -66,6 +66,7 @@ function renderEvents() {
     if (evDay === "2" && off !== 2) return false;
     if (evDay === "3+" && off < 3) return false;
     if (evLeague === "__fav__") { if (!hasFavTeamOrLeague([ev])) return false; }
+    else if (evLeague.startsWith("__sport:")) { if ((ev.sport || "soccer") !== evLeague.slice(8)) return false; }
     else if (evLeague && (ev.league_key || ev.league) !== evLeague) return false;
     if (q && !(`${ev.home} ${ev.away} ${ev.league} ${ev.country}`).toLowerCase().includes(q)) return false;
     return true;
@@ -86,7 +87,9 @@ function renderEvents() {
       return `<button type="button" class="qbtn ${on ? "on" : ""}" data-ev="${esc(ev.id)}" data-m="${esc(mkt)}" data-s="${esc(sel)}">
         <span>${esc(lbl)}${pk.e ? " · stima" : ""}</span><b>${odd(pk.o)}</b></button>`;
     };
-    const extraMkts = open ? Object.entries(ev.odds).filter(([m]) => m !== "1X2").map(([mkt, sels]) =>
+    const primaryMkt = ev.odds?.["1X2"] ? "1X2" : "ML";
+    const spIcon = ev.sport === "basketball" ? "🏀 " : ev.sport === "tennis" ? "🎾 " : "";
+    const extraMkts = open ? Object.entries(ev.odds).filter(([m]) => m !== primaryMkt).map(([mkt, sels]) =>
       `<div class="mkt-grp"><div class="mkt-lbl">${esc(labels[mkt] || mkt)}</div><div class="mkt-pills">${Object.entries(sels).map(([sel, pk]) => {
         const on = p && p.market === mkt && p.selection === sel;
         return `<button type="button" class="qbtn ${on ? "on" : ""}" data-ev="${esc(ev.id)}" data-m="${esc(mkt)}" data-s="${esc(sel)}">
@@ -96,15 +99,18 @@ function renderEvents() {
     const wBadge = weatherPill(ev.weather);
     const cns = CONSENSUS[ev.id];
     const cnsPill = cns && cns.total ? `<span class="mc-tag" title="Scelte degli utenti">👥 ${cns.total}</span>` : "";
-    const nMore = Object.entries(ev.odds || {}).filter(([m]) => m !== "1X2").reduce((n, [, sels]) => n + Object.keys(sels || {}).length, 0);
+    const nMore = Object.entries(ev.odds || {}).filter(([m]) => m !== primaryMkt).reduce((n, [, sels]) => n + Object.keys(sels || {}).length, 0);
     const teamRow = side => `<div class="mc-team">${legCrest(ev, side)}<span class="mc-name">${esc(ev[side])}</span>
         ${ev[side + "_rank"] ? `<span class="mc-rk">${esc(ev[side + "_rank"])}°</span>` : ""}
         ${ev[side + "_form"] ? `<span class="mc-form">${formBoxes(ev[side + "_form"])}</span>` : ""}</div>`;
     const hasDos = ev.has_dossier || ev.has_intel;
+    const primaryBtns = primaryMkt === "1X2"
+      ? `${qbtn("1X2", "1", "1")}${qbtn("1X2", "X", "X")}${qbtn("1X2", "2", "2")}`
+      : `${qbtn("ML", "1", "1")}${qbtn("ML", "2", "2")}`;
     html += `<article class="match-card${p ? " picked" : ""}">
       <div class="mc-hd">
         <span class="mc-time">${esc(hm(ev.kickoff))}</span>
-        <span class="mc-lg">${esc(ev.league)}${ev.country ? ` <span class="mc-cty">· ${esc(ev.country)}</span>` : ""}</span>
+        <span class="mc-lg">${spIcon}${esc(ev.league)}${ev.country ? ` <span class="mc-cty">· ${esc(ev.country)}</span>` : ""}</span>
         ${wBadge}${cnsPill}
       </div>
       <div class="mc-body">
@@ -112,10 +118,10 @@ function renderEvents() {
         ${hasDos ? `<button type="button" class="mc-dos" data-dos="${esc(ev.id)}" data-espn="${esc(ev.espn_id || "")}" title="Notizie e analisi della partita">${IC_DOC}<span>Notizie</span></button>` : ""}
       </div>
       <div class="qrow">
-        ${qbtn("1X2", "1", "1")}${qbtn("1X2", "X", "X")}${qbtn("1X2", "2", "2")}
+        ${primaryBtns}
         <button type="button" class="more-btn ${open ? "on" : ""}" data-more="${esc(ev.id)}" aria-expanded="${open}" title="${open ? "Chiudi gli altri mercati" : "Altri mercati"}">${open ? "Chiudi" : nMore ? `+${nMore}` : "+"}</button>
       </div>
-      ${open ? `<div class="more-mkts">${extraMkts || `<div class="help">Solo 1X2 disponibile.</div>`}</div>` : ""}
+      ${open ? `<div class="more-mkts">${extraMkts || `<div class="help">Solo ${primaryMkt} disponibile.</div>`}</div>` : ""}
     </article>`;
   }
   if (filtered.length > evLimit) html += `<button class="btn" id="evMoreBtn" style="width:100%;margin-top:4px">Mostra altre (${filtered.length - evLimit} rimaste)</button>`;

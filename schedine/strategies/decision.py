@@ -1,21 +1,31 @@
-"""Il Decision Model (Gemini Decision 1) e Davide, che lo usa."""
+"""Il Decision Model (Gemini Decision 2) e Davide, che lo usa."""
 from ..dossier import CORE_LEAGUES, dossier_guardrail
 from .base import (
     Bot,
     _avg_sm,
     _build_combo_slip,
+    _gatekeep,
     _learn,
     _model_prob,
+    _round_stake,
     _unique_by_event,
     news_adj,
 )
 
 
-# --- Il Decision Model (Gemini Decision 1) e chi lo usa ------------------------------------------
+# --- Il Decision Model (Gemini Decision 2) e chi lo usa ------------------------------------------
 # Davide usa la media delle tre letture (completa, solo numeri, solo notizie), calibrata sui risultati;
 # Ugo, Lorenza, Nicola, Gianna e Irene usano ognuno un aspetto diverso delle stesse letture.
 
-DEC_MARKETS = ("1X2", "DNB", "DC", "OU1.5", "OU2.5", "OU3.5", "GGNG", "HOU0.5", "AOU0.5")
+DEC_MARKETS = ("1X2", "ML", "DNB", "DC", "OU1.5", "OU2.5", "OU3.5", "GGNG", "HOU0.5", "AOU0.5")
+
+
+def _dec_market_ok(mkt, sport="soccer"):
+    if mkt in DEC_MARKETS:
+        return True
+    if sport in ("basketball", "tennis") and (mkt.startswith("AH") or mkt.startswith("OU")):
+        return True
+    return False
 
 
 def _decision_ok(ev, ctx):
@@ -64,31 +74,31 @@ def _dec_checks(dec):
 
 
 def _dec_compose(bankroll, picks, ctx, *, pct, label, reason, cap=0.03, sys_min_odds=1.90):
-    """Schedina dai migliori esiti (uno per partita): sistema 3/4 o yankee con 4, 2/3 o tripla con 3, doppia con 2.
+    """Schedina corta e pulita dai migliori esiti (uno per partita): doppia o tripla / 2-3 (max 3 gambe)
+    passata dal Gatekeeper Gemini Decision 2.
 
     picks: lista di (punteggio, prob, moltiplicatore puntata, Candidate) gia' ordinata."""
-    picks = _unique_by_event(picks, lambda x: x[3])
+    picks = _unique_by_event(picks, lambda x: x[3])[:6]
+    picks = _gatekeep(picks, lambda x: x[3], ctx, max_new_calls=6)
     if len(picks) < 2 or ctx["left"] <= 0:
         return []
-    grp = picks[:4]
+    grp = picks[:3]
     legs = [x[3] for x in grp]
     sm = _avg_sm(grp, lambda x: x[2])
     avg_o = sum(c.odds for c in legs) / len(legs)
-    if len(legs) == 4:
-        return [_build_combo_slip(bankroll, pct, legs, reason, sys_code="yankee" if avg_o >= 2.0 else "3/4", sm=sm, cap=cap)]
     if len(legs) == 3:
         if avg_o >= sys_min_odds:
             return [_build_combo_slip(bankroll, pct, legs, reason, sys_code="2/3", sm=sm, cap=cap)]
-        return [_build_combo_slip(bankroll, pct * 0.8, legs, reason, sm=sm, cap=cap, kind_label=f"Tripla {label}")]
-    return [_build_combo_slip(bankroll, pct * 0.75, legs, reason, sm=sm, cap=cap, kind_label=f"Doppia {label}")]
+        return [_build_combo_slip(bankroll, pct * 0.85, legs, reason, sm=sm, cap=cap, kind_label=f"Tripla {label}")]
+    return [_build_combo_slip(bankroll, pct * 0.85, legs, reason, sm=sm, cap=cap, kind_label=f"Doppia {label}")]
 
 
 class Davide(Bot):
     id, name, nick = "decision", "Davide", "il Calibratore"
-    description = ("Modello decisionale calibrato Google Gemini Decision 1 (cieco alle quote) su orizzonte 72h: "
-                   "media di tre letture della partita (completa, solo numeri, solo notizie) corretta con la "
-                   "calibrazione imparata dai risultati, su tutte le partite con un Dossier. Seleziona fisse a bassa "
-                   "trappola e giranti a valore positivo per comporre sistemi 2/3, 3/4, fisse e doppie/triple calibrate (1.35-2.90). Niente singole.")
+    sports = ("soccer", "basketball", "tennis")
+    description = ("Modello decisionale calibrato Google Gemini Decision 2 (cieco alle quote) su Calcio, Basket e Tennis: "
+                   "media di tre letture (completa, solo numeri, solo notizie) calibrata sui risultati + verifica Gatekeeper "
+                   "pre-giocata. Gioca singole ad alta chiarezza, doppie e sistemi 2/3 anti-trappola (1.35-2.90).")
     daily_max = 3
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
@@ -96,12 +106,15 @@ class Davide(Bot):
         if not decisions:
             return []
         dcal = ctx.get("decision_cal") or {}
-        w_dec = float(dcal["blend_weight"]) if dcal.get("blend_weight") is not None else 0.32
+        w_dec = float(dcal["blend_weight"]) if dcal.get("blend_weight") is not None else 0.34
         dossiers = ctx.get("dossiers") or {}
         mcache = {}
         pool = []
         for c in cands:
-            if not c.real or c.market not in DEC_MARKETS:
+            sp = c.event.get("sport") or (c.event.get("extra") or {}).get("sport") or "soccer"
+            if not _dec_market_ok(c.market, sp):
+                continue
+            if sp == "soccer" and not c.real:
                 continue
             if not 1.35 <= c.odds <= 2.90:
                 continue
@@ -116,7 +129,7 @@ class Davide(Bot):
             goal_tempo = _check_val(checks, "goal_tempo", 1.5)
             home_risk = _check_val(checks, "home_risk", 0.0)
             away_risk = _check_val(checks, "away_risk", 0.0)
-            if trap_prob > 0.58 or data_clarity < 1.2 + _dec_extra_clarity(c.event):
+            if trap_prob > 0.48 or data_clarity < 1.45 + _dec_extra_clarity(c.event):
                 continue
             if c.market == "OU3.5" and ((c.sel == "Over" and goal_tempo < 1.9) or (c.sel == "Under" and goal_tempo > 1.6)):
                 continue
@@ -124,27 +137,27 @@ class Davide(Bot):
                 continue
             if c.market == "AOU0.5" and ((c.sel == "Over" and home_edge > 2.3) or (c.sel == "Under" and (home_edge < 2.4 or goal_tempo > 1.3))):
                 continue
-            if c.market in ("1X2", "DNB") and c.sel == "1":
-                if home_risk >= 2.2 or home_edge < 2.15:
+            if (c.market in ("1X2", "ML", "DNB") or c.market.startswith("AH")) and c.sel == "1":
+                if home_risk >= 2.1 or home_edge < 2.10:
                     continue
-            elif c.market in ("1X2", "DNB") and c.sel == "2":
-                if away_risk >= 2.2 or home_edge > 1.85:
+            elif (c.market in ("1X2", "ML", "DNB") or c.market.startswith("AH")) and c.sel == "2":
+                if away_risk >= 2.1 or home_edge > 1.90:
                     continue
             elif c.market == "DC" and c.sel == "1X":
-                if home_risk >= 2.2 or home_edge < 1.9:
+                if home_risk >= 2.1 or home_edge < 1.95:
                     continue
             elif c.market == "DC" and c.sel == "X2":
-                if away_risk >= 2.2 or home_edge > 2.1:
+                if away_risk >= 2.1 or home_edge > 2.05:
                     continue
             elif c.market == "OU2.5" and c.sel == "Over":
-                if goal_tempo < 1.55:
+                if goal_tempo < 1.60:
                     continue
             elif c.market == "OU2.5" and c.sel == "Under":
-                if goal_tempo > 1.45:
+                if goal_tempo > 1.40:
                     continue
 
             conf = _check_val(dec.get("conf"), _conf_key(c.market), 0.0)
-            min_conf = 0.42 if c.market in ("1X2", "DNB", "DC") else 0.56
+            min_conf = 0.44 if c.market in ("1X2", "ML", "DNB", "DC") else 0.56
             if conf < min_conf:
                 continue
 
@@ -160,9 +173,9 @@ class Davide(Bot):
             if d < -0.015:
                 continue
 
-            mp = _model_prob(c, ctx, mcache)
+            mp = _model_prob(c, ctx, mcache) if sp == "soccer" else None
             w_eff = w_dec * (1.0 - 0.35 * trap_prob)
-            p_prior = (0.80 * p_mkt + 0.20 * mp) if mp is not None else p_mkt
+            p_prior = (0.82 * p_mkt + 0.18 * mp) if mp is not None else p_mkt
             p_final = (1.0 - w_eff) * p_prior + w_eff * p_dec
 
             ok, ev_pen, sm = _learn(ctx, self.id, c)
@@ -174,66 +187,63 @@ class Davide(Bot):
                 continue
 
             ev = p_final * c.odds - 1
-            if ev >= 0.028 + ev_pen + g_pen and p_final >= 0.36:
-                is_banker = trap_prob <= 0.35 and data_clarity >= 2.0 and p_final >= 0.56
+            min_ev = (0.032 if c.real else 0.048) + ev_pen + g_pen
+            if ev >= min_ev and p_final >= 0.40:
+                is_banker = trap_prob <= 0.35 and data_clarity >= 1.9 and p_final >= 0.55
                 pool.append((ev, data_clarity, p_final, trap_prob, is_banker, sm, c))
 
         pool.sort(key=lambda x: (x[0], x[1]), reverse=True)
-        picks = _unique_by_event(pool, lambda x: x[6])
-        if len(picks) < 2 or ctx["left"] <= 0:
+        picks = _unique_by_event(pool, lambda x: x[6])[:8]
+        picks = _gatekeep(picks, lambda x: x[6], ctx, max_new_calls=8)
+        if not picks or ctx["left"] <= 0:
             return []
 
-        bankers = [x for x in picks if x[4]]
-        others = [x for x in picks if not x[4]]
         out = []
-        n = len(picks)
-        if n >= 4:
-            if len(bankers) >= 1 and len(others) >= 3:
-                grp = bankers[:1] + others[:3]
-                sys_code, b_cnt = "fisse", 1
-                msg = "1 fissa ad alta chiarezza + 3 selezioni calibrate Decision 1"
-                rest = bankers[1:] + others[3:]
-            else:
-                grp = picks[:4]
-                avg_o = sum(x[6].odds for x in grp) / 4
-                sys_code, b_cnt = ("yankee" if avg_o >= 2.20 else "3/4"), 0
-                msg = "4 selezioni calibrate Decision 1 anti-trappola"
-                rest = picks[4:]
-            out.append(_build_combo_slip(
-                bankroll, 0.023, [x[6] for x in grp], msg,
-                sys_code=sys_code, bankers=b_cnt, sm=_avg_sm(grp, lambda x: x[5]),
-            ))
-            if len(rest) >= 2 and len(out) < ctx["left"]:
-                rc_items = rest[:2]
-                rc = [x[6] for x in rc_items]
-                out.append(_build_combo_slip(
-                    bankroll, 0.014, rc,
-                    "Seconda doppia calibrata senza guardare le quote",
-                    sm=_avg_sm(rc_items, lambda x: x[5]),
-                    kind_label="Doppia Calibrata",
-                ))
-        elif n == 3:
-            c_list = [x[6] for x in picks]
+        rest = picks
+        # 1) Se c'e' una singola eccellente (alta chiarezza, bassa trappola, EV >= 4.5%): giocala secca senza aggio composto
+        if picks[0][0] >= 0.045 and picks[0][3] <= 0.38 and picks[0][1] >= 1.8:
+            top = picks[0]
+            c = top[6]
+            kelly = max(0.0, top[0] / max(0.25, c.odds - 1.0))
+            stake = _round_stake(bankroll * min(0.022, max(0.006, kelly * 0.25 * top[5])))
+            note = (f"Singola Decision 2 @ {c.odds:.2f} ({c.book}): {c.event['home']}-{c.event['away']} "
+                    f"{c.market}:{c.sel}. Prob. calibrata {top[2]*100:.0f}%, chiarezza {top[1]:.1f}/3, EV {top[0]*100:+.1f}%.")
+            out.append((stake, [c], note, None))
+            rest = picks[1:]
+
+        # 2) Doppia o Tripla/2-3 calibrata (niente quadruple ad alto aggio)
+        if len(rest) >= 3 and len(out) < ctx["left"]:
+            grp = rest[:3]
+            c_list = [x[6] for x in grp]
             avg_o = sum(c.odds for c in c_list) / 3
             if avg_o >= 1.90:
                 out.append(_build_combo_slip(
-                    bankroll, 0.021, c_list,
-                    "Sistema 2/3 su tre valutazioni calibrate Decision 1",
-                    sys_code="2/3", sm=_avg_sm(picks, lambda x: x[5]),
+                    bankroll, 0.020, c_list,
+                    "Sistema 2/3 su tre valutazioni calibrate Decision 2 anti-trappola",
+                    sys_code="2/3", sm=_avg_sm(grp, lambda x: x[5]), cap=0.026,
                 ))
             else:
                 out.append(_build_combo_slip(
                     bankroll, 0.017, c_list,
-                    "Tre selezioni calibrate Decision 1 convergenti",
-                    sm=_avg_sm(picks, lambda x: x[5]),
+                    "Tre selezioni calibrate Decision 2 convergenti",
+                    sm=_avg_sm(grp, lambda x: x[5]), cap=0.024,
                     kind_label="Tripla Calibrata",
                 ))
-        else:
-            c_list = [x[6] for x in picks]
+            rem = rest[3:]
+            if len(rem) >= 2 and len(out) < ctx["left"]:
+                rc_items = rem[:2]
+                out.append(_build_combo_slip(
+                    bankroll, 0.014, [x[6] for x in rc_items],
+                    "Doppia calibrata Decision 2 cieca alle quote",
+                    sm=_avg_sm(rc_items, lambda x: x[5]), cap=0.020,
+                    kind_label="Doppia Calibrata",
+                ))
+        elif len(rest) >= 2 and len(out) < ctx["left"]:
+            grp = rest[:2]
             out.append(_build_combo_slip(
-                bankroll, 0.016, c_list,
-                "Doppia su valutazioni cieche alle quote Decision 1",
-                sm=_avg_sm(picks, lambda x: x[5]),
+                bankroll, 0.016, [x[6] for x in grp],
+                "Doppia su valutazioni cieche alle quote Decision 2",
+                sm=_avg_sm(grp, lambda x: x[5]), cap=0.022,
                 kind_label="Doppia Calibrata",
             ))
         return out

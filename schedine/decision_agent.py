@@ -55,11 +55,12 @@ FRESH_NEAR_SECONDS = 4 * 3600
 FRESH_FAR_SECONDS = 16 * 3600
 NEAR_HOURS = 14
 LAST_CALL_HOURS = 3        # ultimo giro: si rivaluta nelle 3 ore prima del fischio d'inizio
-MAX_MATCHES = 60           # partite al massimo per giro (3 richieste ciascuna)
-RUN_BUDGET_S = 200         # secondi al massimo per giro, per non allungare il giro nel cloud
+MAX_MATCHES = 90           # partite al massimo per giro (calcio + basket + tennis, fino a 3 richieste ciascuna)
+RUN_BUDGET_S = 220         # secondi al massimo per giro, per non allungare il giro nel cloud
 DAILY_LIMIT = 10000        # richieste al giorno del piano gratuito
-DAILY_CAP = 7500           # tetto per le partite: il resto resta di scorta (social e imprevisti)
-SOCIAL_CAP = 9500          # tetto complessivo, oltre il quale anche il social si ferma
+DAILY_CAP = 8000           # tetto per le partite: il resto resta per gatekeeper pre-giocata e social
+SOCIAL_CAP = 9600          # tetto complessivo, oltre il quale anche il social si ferma
+GATEKEEPER_TTL = 3 * 3600  # cache 3h per la verifica pre-giocata di una singola gamba (event_id, mkt, sel)
 TPM_SAFE_BUDGET = 45000    # token al minuto (limite 50.000)
 VIEWS = ("full", "stats", "news")
 VIEW_WEIGHTS = {"full": 0.5, "stats": 0.25, "news": 0.25}
@@ -393,12 +394,44 @@ def gemini_decide(input_text, questions, db, cfg=None, label="decision", timeout
 
 # --- le tre letture della partita (sempre senza quote) ---------------------------------------------
 
+def _sport_of(ev):
+    sp = (ev.get("sport") or (ev.get("extra") or {}).get("sport") or "soccer").strip().lower()
+    return sp if sp in ("soccer", "basketball", "tennis") else "soccer"
+
+
+def _event_lines(ev):
+    """Estrae SOLO le linee numeriche (spread AH e totale OU) dai nomi mercato di basket/tennis, MAI i prezzi/quote."""
+    odds = ev.get("odds") or {}
+    spreads, totals = [], []
+    for mkt in odds:
+        m_ah = re.fullmatch(r"AH([+-]\d+(?:\.\d+)?)", str(mkt))
+        if m_ah:
+            try:
+                spreads.append((mkt, float(m_ah.group(1))))
+            except ValueError:
+                pass
+        m_ou = re.fullmatch(r"OU(\d+(?:\.\d+)?)", str(mkt))
+        if m_ou:
+            try:
+                totals.append((mkt, float(m_ou.group(1))))
+            except ValueError:
+                pass
+    spread = min(spreads, key=lambda x: abs(x[1])) if spreads else None
+    total = totals[0] if totals else None
+    return spread, total
+
+
 def _header(ev):
-    return [
+    sp = _sport_of(ev)
+    hdr = [
+        f"SPORT: {sp.upper()}",
         f"MATCH: {ev['home']} vs {ev['away']}",
         f"COMPETITION: {ev.get('league', '')} ({ev.get('country', '')})",
         f"KICKOFF_UTC: {str(ev.get('kickoff') or '')[:16].replace('T', ' ')}",
     ]
+    if sp == "soccer":
+        return hdr[1:]  # preserva hash cache esistente per il calcio
+    return hdr
 
 
 def _fmt_team(side_label, team_name, st, rank, espn_form, injuries, stats=True, stakes=None, missing_scorers=None, missing_share=0.0):
@@ -679,7 +712,128 @@ def _build_news_input(ev, dos, intel_item):
     return "\n".join(p for p in parts if p)
 
 
+def _build_basket_input(ev, dos, intel_item, view="full"):
+    """Input cieco alle quote per il basket (NBA, NCAAB, Euroleague)."""
+    dos = dos or {}
+    ex = ev.get("extra") or {}
+    inj_h, inj_a = _injuries(dos, intel_item)
+    news = _news(intel_item)
+    if view == "news" and not (news or len(inj_h) + len(inj_a) >= 2 or dos.get("home_b2b") or dos.get("away_b2b")):
+        return None
+    parts = _header(ev)
+    hs = dos.get("home_stats") or {}
+    aws = dos.get("away_stats") or {}
+    if view != "news":
+        sigs = []
+        if dos.get("home_win_pct") is not None and dos.get("away_win_pct") is not None:
+            sigs.append(f"win_pct_diff_home_minus_away={dos['home_win_pct'] - dos['away_win_pct']:+.3f}")
+        if hs.get("ppg5") is not None and aws.get("ppg5") is not None:
+            sigs.append(f"recent_pts_for={hs['ppg5']:.1f}_vs_{aws['ppg5']:.1f}")
+        if hs.get("pa5") is not None and aws.get("pa5") is not None:
+            sigs.append(f"recent_pts_allowed={hs['pa5']:.1f}_vs_{aws['pa5']:.1f}")
+            comb = 0.5 * (hs["ppg5"] + hs["pa5"] + aws["ppg5"] + aws["pa5"])
+            sigs.append(f"combined_recent_total_pts={comb:.1f}")
+        if dos.get("predictor_home_pct") is not None:
+            sigs.append(f"espn_bpi_home_win={dos['predictor_home_pct']:.1f}%")
+        if dos.get("home_b2b"):
+            sigs.append("HOME_BACK_TO_BACK_FATIGUE=YES")
+        if dos.get("away_b2b"):
+            sigs.append("AWAY_BACK_TO_BACK_FATIGUE=YES")
+        if sigs:
+            parts.append("PRECOMPUTED_SIGNALS: " + " | ".join(sigs))
+        for side, name, st, rec, form, inj, b2b, rest in (
+            ("HOME", ev["home"], hs, ex.get("home_rec") or dos.get("home_rec"), ex.get("home_form"), inj_h, dos.get("home_b2b"), dos.get("home_rest_days")),
+            ("AWAY", ev["away"], aws, ex.get("away_rec") or dos.get("away_rec"), ex.get("away_form"), inj_a, dos.get("away_b2b"), dos.get("away_rest_days")),
+        ):
+            lines = [f"{side}: {name}"]
+            if rec:
+                lines.append(f"  Season record: {rec}" + (f" (recent: {form})" if form else ""))
+            if st.get("n"):
+                lines.append(f"  Last {st['n']}g: pts_for={st.get('ppg5', '?')}, pts_against={st.get('pa5', '?')}, "
+                             f"net_margin={st.get('margin5', 0):+.1f}, form={st.get('form5', '?')}")
+            if rest is not None or b2b:
+                lines.append(f"  Rest: rest_days={rest if rest is not None else '?'}, back_to_back={bool(b2b)}")
+            if view == "full" and inj:
+                lines.append("  Injuries/Out: " + ", ".join(str(x) for x in inj[:6]))
+            parts.append("\n".join(lines))
+        if dos.get("h2h"):
+            parts.append(_h2h(dos))
+    else:
+        for side, name, inj, b2b in (("HOME", ev["home"], inj_h, dos.get("home_b2b")),
+                                     ("AWAY", ev["away"], inj_a, dos.get("away_b2b"))):
+            lines = [f"{side}: {name}"]
+            if b2b:
+                lines.append("  Back-to-back game (fatigue risk)")
+            if inj:
+                lines.append("  Injuries/Out: " + ", ".join(str(x) for x in inj[:6]))
+            parts.append("\n".join(lines))
+    if view != "stats":
+        if dos.get("flags"):
+            parts.append("AUTOMATIC_FLAGS: " + ", ".join(dos["flags"]))
+        if news:
+            parts.append(news)
+    return "\n".join(p for p in parts if p)
+
+
+def _build_tennis_input(ev, dos, intel_item, view="full"):
+    """Input cieco alle quote per il tennis (ATP / WTA)."""
+    dos = dos or {}
+    ex = ev.get("extra") or {}
+    inj_h, inj_a = _injuries(dos, intel_item)
+    news = _news(intel_item)
+    if view == "news" and not (news or inj_h or inj_a):
+        return None
+    parts = _header(ev)
+    surface = dos.get("surface") or ex.get("surface") or ""
+    rnd = dos.get("round") or ex.get("round") or ""
+    meta = [x for x in (f"surface={surface}" if surface else "", f"round={rnd}" if rnd else "",
+                        f"best_of={dos.get('best_of', 3)}") if x]
+    if meta:
+        parts.append("MATCH_CONTEXT: " + " | ".join(meta))
+    if view != "news":
+        sigs = []
+        rh, ra = dos.get("rank_home_num"), dos.get("rank_away_num")
+        if rh and ra:
+            sigs.append(f"ranking_diff_away_minus_home={ra - rh:+d} (lower rank is stronger)")
+        if dos.get("home_win_pct") is not None and dos.get("away_win_pct") is not None:
+            sigs.append(f"recent_win_rate_diff={dos['home_win_pct'] - dos['away_win_pct']:+.2f}")
+        if sigs:
+            parts.append("PRECOMPUTED_SIGNALS: " + " | ".join(sigs))
+        for side, name, rk, st, rec, inj in (
+            ("PLAYER_1", ev["home"], rh, dos.get("home_stats") or {}, ex.get("home_rec"), inj_h),
+            ("PLAYER_2", ev["away"], ra, dos.get("away_stats") or {}, ex.get("away_rec"), inj_a),
+        ):
+            lines = [f"{side}: {name}"]
+            if rk:
+                lines.append(f"  Tour ranking/seed: #{rk}")
+            if rec:
+                lines.append(f"  Record/seed info: {rec}")
+            if st.get("n"):
+                lines.append(f"  Recent {st['n']} matches: form={st.get('form5', '?')}, win_rate={round(st.get('win_rate', 0.5)*100)}%, "
+                             f"straight_set_rate={round(st.get('straight_rate', 0.5)*100)}%")
+            if view == "full" and inj:
+                lines.append("  Physical/Injury notes: " + ", ".join(str(x) for x in inj[:4]))
+            parts.append("\n".join(lines))
+        if dos.get("h2h"):
+            parts.append(_h2h(dos))
+    else:
+        for side, name, inj in (("PLAYER_1", ev["home"], inj_h), ("PLAYER_2", ev["away"], inj_a)):
+            if inj:
+                parts.append(f"{side} ({name}) notes: " + ", ".join(str(x) for x in inj[:4]))
+    if view != "stats":
+        if dos.get("flags"):
+            parts.append("AUTOMATIC_FLAGS: " + ", ".join(dos["flags"]))
+        if news:
+            parts.append(news)
+    return "\n".join(p for p in parts if p)
+
+
 def _build_view(view, ev, dos, it):
+    sp = _sport_of(ev)
+    if sp == "basketball":
+        return _build_basket_input(ev, dos, it, view=view)
+    if sp == "tennis":
+        return _build_tennis_input(ev, dos, it, view=view)
     if view == "full":
         return _build_blind_input(ev, dos, it)
     if view == "stats":
@@ -694,9 +848,106 @@ def _noul(text, yes, no):
 QUESTIONS_VERSION = "q2"  # cambia se cambiano le domande: le risposte salvate non si riusano piu'
 
 
-def _build_questions(home, away, rubric=True):
-    """Domande della lettura. Le valutazioni a punteggio (vantaggio, ritmo, rischi, trappola, chiarezza) solo
-    nella lettura completa: le letture parziali servono solo alle probabilita' e costano meno token."""
+def _build_questions(home, away, rubric=True, sport="soccer", spread_line=None, total_line=None):
+    """Domande della lettura (calcio, basket, tennis). Le valutazioni a punteggio solo nella lettura completa."""
+    risk = ["No real risk.", "Minor concerns.", "Notable issues (poor form, fatigue, key absences).",
+            "Severe crisis or depleted squad."]
+    if sport == "basketball":
+        qs = {
+            "winner_ml": {
+                "type": "choice",
+                "instructions": f"Who wins the basketball game {home} (home) vs {away} (away), including overtime?",
+                "criteria": {"away_win": f"{away} wins.", "home_win": f"{home} wins."},
+            },
+        }
+        if spread_line is not None:
+            sp_mkt, sp_val = spread_line
+            if sp_val < 0:
+                cond_y = f"{home} wins by more than {abs(sp_val):g} points."
+                cond_n = f"{away} loses by fewer than {abs(sp_val):g} points or wins."
+            else:
+                cond_y = f"{home} loses by fewer than {abs(sp_val):g} points or wins."
+                cond_n = f"{away} wins by more than {abs(sp_val):g} points."
+            qs["home_covers"] = _noul(f"Does {home} cover the {sp_val:+g} point spread against {away}?", cond_y, cond_n)
+        if total_line is not None:
+            _ou_mkt, ou_val = total_line
+            qs["over_total"] = _noul(
+                f"Will combined total points (including overtime) exceed {ou_val:g}?",
+                f"Total points strictly above {ou_val:g}.",
+                f"Total points strictly below {ou_val:g}.",
+            )
+        if not rubric:
+            return qs
+        qs.update({
+            "home_edge": {
+                "type": "score",
+                "instructions": f"Overall matchup edge between {home} (home) and {away} (away)?",
+                "criteria": [f"Clear edge {away}.", f"Slight edge {away}.", "Even.", f"Slight edge {home}.",
+                             f"Clear edge {home}."],
+            },
+            "goal_tempo": {
+                "type": "score",
+                "instructions": "Expected offensive pace and scoring tempo?",
+                "criteria": ["Very slow, defensive grind.", "Below average scoring.", "Fast, solid offense.",
+                             "Very high pace shootout."],
+            },
+            "home_risk": {"type": "score", "instructions": f"Severity of negative factors (injuries, B2B fatigue) for {home}?", "criteria": risk},
+            "away_risk": {"type": "score", "instructions": f"Severity of negative factors (injuries, B2B fatigue) for {away}?", "criteria": risk},
+            "trap_match": _noul("Is this a trap game where rest, injuries or form conflict sharply?",
+                                "Conflicting signals, high upset/variance risk.", "Signals align, readable matchup."),
+            "data_clarity": {
+                "type": "score",
+                "instructions": "How complete and convergent are the signals provided?",
+                "criteria": ["Sparse or missing.", "Mixed or weak.", "Solid and coherent.", "Strong convergence."],
+            },
+        })
+        return qs
+
+    if sport == "tennis":
+        qs = {
+            "winner_ml": {
+                "type": "choice",
+                "instructions": f"Who wins the tennis match {home} vs {away}?",
+                "criteria": {"away_win": f"{away} wins.", "home_win": f"{home} wins."},
+            },
+            "home_straight": _noul(
+                f"Does {home} win in straight sets (handicap -1.5 sets)?",
+                f"{home} wins without dropping a set (e.g. 2-0).",
+                f"{away} wins at least one set or wins the match.",
+            ),
+            "away_straight": _noul(
+                f"Does {away} win in straight sets (handicap +1.5 sets for {home} fails)?",
+                f"{away} wins without dropping a set (e.g. 0-2).",
+                f"{home} wins at least one set or wins the match.",
+            ),
+        }
+        if not rubric:
+            return qs
+        qs.update({
+            "home_edge": {
+                "type": "score",
+                "instructions": f"Overall surface & form edge between {home} and {away}?",
+                "criteria": [f"Clear edge {away}.", f"Slight edge {away}.", "Even.", f"Slight edge {home}.",
+                             f"Clear edge {home}."],
+            },
+            "goal_tempo": {
+                "type": "score",
+                "instructions": "Expected match length and closeness?",
+                "criteria": ["One-sided straight sets.", "Clear favorite, likely straight sets.",
+                             "Tight sets, possible decider.", "Very close battle, deciding set likely."],
+            },
+            "home_risk": {"type": "score", "instructions": f"Severity of negative factors (surface fit, fatigue, form) for {home}?", "criteria": risk},
+            "away_risk": {"type": "score", "instructions": f"Severity of negative factors (surface fit, fatigue, form) for {away}?", "criteria": risk},
+            "trap_match": _noul("Is this a trap match with high upset or retirement/fatigue uncertainty?",
+                                "Conflicting signals, high unpredictability.", "Signals align, readable matchup."),
+            "data_clarity": {
+                "type": "score",
+                "instructions": "How complete and convergent are the signals provided?",
+                "criteria": ["Sparse or missing.", "Mixed or weak.", "Solid and coherent.", "Strong convergence."],
+            },
+        })
+        return qs
+
     qs = {
         "result_1x2": {
             "type": "choice",
@@ -712,8 +963,6 @@ def _build_questions(home, away, rubric=True):
     }
     if not rubric:
         return qs
-    risk = ["No real risk.", "Minor concerns.", "Notable issues (poor form, fatigue, key absences).",
-            "Severe crisis or depleted squad."]
     qs.update({
         "home_edge": {
             "type": "score",
@@ -780,9 +1029,56 @@ def _num(d, key, default):
         return float(default)
 
 
-def _parse_answers(resp):
+def _parse_answers(resp, sport="soccer", spread_line=None, total_line=None):
     """Una lettura: probabilita', fiducia e controlli dalle risposte della Decisions API."""
     ans = (resp or {}).get("answers") or {}
+    checks = None if "home_edge" not in ans else {
+        "home_edge": round(_num(ans.get("home_edge"), "score", 2.0), 3),
+        "goal_tempo": round(_num(ans.get("goal_tempo"), "score", 1.5), 3),
+        "home_risk": round(_num(ans.get("home_risk"), "score", 1.0), 3),
+        "away_risk": round(_num(ans.get("away_risk"), "score", 1.0), 3),
+        "trap_prob": round(_num(ans.get("trap_match"), "noul", 0.5), 3),
+        "data_clarity": round(_num(ans.get("data_clarity"), "score", 1.5), 3),
+    }
+    tokens = int(((resp or {}).get("usage") or {}).get("total_input_tokens") or 0)
+
+    if sport in ("basketball", "tennis"):
+        w = ans.get("winner_ml") or {}
+        pr = w.get("probabilities") or {}
+        p1 = _num(pr, "home_win", 0.0)
+        p2 = _num(pr, "away_win", 0.0)
+        tot = p1 + p2
+        if tot <= 0:
+            return None
+        p1, p2 = _clip(p1 / tot), _clip(p2 / tot)
+        s = p1 + p2
+        p1, p2 = p1 / s, p2 / s
+        probs = {"ML": {"1": round(p1, 4), "2": round(p2, 4)}}
+        conf = {"ML": round(_num(w, "confidence", max(p1, p2)), 4)}
+        if sport == "basketball":
+            if spread_line is not None and ans.get("home_covers"):
+                sp_mkt, _ = spread_line
+                p = _clip(_num(ans["home_covers"], "noul", 0.5))
+                probs[sp_mkt] = {"1": round(p, 4), "2": round(1.0 - p, 4)}
+                conf[sp_mkt] = round(_num(ans["home_covers"], "confidence", max(p, 1.0 - p)), 4)
+            if total_line is not None and ans.get("over_total"):
+                ou_mkt, _ = total_line
+                p = _clip(_num(ans["over_total"], "noul", 0.5))
+                probs[ou_mkt] = {"Over": round(p, 4), "Under": round(1.0 - p, 4)}
+                conf[ou_mkt] = round(_num(ans["over_total"], "confidence", max(p, 1.0 - p)), 4)
+        else:
+            if ans.get("home_straight"):
+                p = _clip(_num(ans["home_straight"], "noul", p1 * 0.68))
+                p = min(p, p1)
+                probs["AH-1.5"] = {"1": round(p, 4), "2": round(1.0 - p, 4)}
+                conf["AH-1.5"] = round(_num(ans["home_straight"], "confidence", max(p, 1.0 - p)), 4)
+            if ans.get("away_straight"):
+                p_aw = _clip(_num(ans["away_straight"], "noul", p2 * 0.68))
+                p_aw = min(p_aw, p2)
+                probs["AH+1.5"] = {"1": round(1.0 - p_aw, 4), "2": round(p_aw, 4)}
+                conf["AH+1.5"] = round(_num(ans["away_straight"], "confidence", max(p_aw, 1.0 - p_aw)), 4)
+        return {"probs": probs, "conf": conf, "checks": checks, "tokens": tokens}
+
     r1 = ans.get("result_1x2") or {}
     pr = r1.get("probabilities") or {}
     p1 = _num(pr, "home_win", 0.0)
@@ -801,22 +1097,28 @@ def _parse_answers(resp):
     if not probs:
         return None
     conf["1X2"] = round(_num(r1, "confidence", max(probs["1X2"].values())), 4)
-    checks = None if "home_edge" not in ans else {
-        "home_edge": round(_num(ans.get("home_edge"), "score", 2.0), 3),
-        "goal_tempo": round(_num(ans.get("goal_tempo"), "score", 1.5), 3),
-        "home_risk": round(_num(ans.get("home_risk"), "score", 1.0), 3),
-        "away_risk": round(_num(ans.get("away_risk"), "score", 1.0), 3),
-        "trap_prob": round(_num(ans.get("trap_match"), "noul", 0.5), 3),
-        "data_clarity": round(_num(ans.get("data_clarity"), "score", 1.5), 3),
-    }
-    tokens = int(((resp or {}).get("usage") or {}).get("total_input_tokens") or 0)
     return {"probs": probs, "conf": conf, "checks": checks, "tokens": tokens}
 
 
 def _ensemble(views):
-    """Media pesata delle letture disponibili (1X2 rinormalizzato, binari mediati)."""
+    """Media pesata delle letture disponibili (calcio 1X2+binari oppure basket/tennis ML+linee)."""
     ws = {v: VIEW_WEIGHTS[v] for v in views}
     tot = sum(ws.values())
+    first_probs = next(iter(views.values()))["probs"]
+    if "ML" in first_probs and "1X2" not in first_probs:
+        out = {}
+        all_mkts = set().union(*[set(views[v]["probs"]) for v in views])
+        for mkt in all_mkts:
+            have = [v for v in views if mkt in views[v]["probs"]]
+            if not have:
+                continue
+            w = sum(ws[v] for v in have)
+            sels = list(views[have[0]]["probs"][mkt])
+            avg = {s: sum(ws[v] * float(views[v]["probs"][mkt].get(s, 0.0)) for v in have) / w for s in sels}
+            sm = sum(avg.values())
+            if sm > 0:
+                out[mkt] = {s: round(val / sm, 4) for s, val in avg.items()}
+        return out
     one = {k: sum(ws[v] * views[v]["probs"]["1X2"][k] for v in views) / tot for k in ("1", "X", "2")}
     binaries = {}
     for mkt, (yes, _no) in BIN_MARKETS.items():
@@ -892,7 +1194,8 @@ def _market_snap(ev):
     odds = ev.get("odds") or {}
     fair = consensus_probabilities(odds)
     snap = {}
-    for mkt in ("1X2", "OU2.5", "OU1.5", "OU3.5", "GGNG"):
+    mkts = ("ML",) if _sport_of(ev) in ("basketball", "tennis") else ("1X2", "OU2.5", "OU1.5", "OU3.5", "GGNG")
+    for mkt in mkts:
         sels = odds.get(mkt) or {}
         if not sels:
             continue
@@ -926,12 +1229,13 @@ def _record(ev, dos, views, model):
     checks = next((d["checks"] for d in (views.get("full"), views.get("stats"), views.get("news")) if d and d.get("checks")),
                   None) or {"home_edge": 2.0, "goal_tempo": 1.5, "home_risk": 1.0, "away_risk": 1.0,
                             "trap_prob": 0.5, "data_clarity": 1.5}
-    one = probs["1X2"]
-    top = max(one, key=one.get)
+    primary = probs.get("1X2") or probs.get("ML") or {}
+    top = max(primary, key=primary.get) if primary else "1"
     ko = _kick_ts(ev)
     dos = dos or {}
     return {
         "model": model,
+        "sport": _sport_of(ev),
         "tokens": sum(v.get("tokens", 0) for v in views.values()),
         "top_1x2": top,
         "probs": probs,
@@ -1048,6 +1352,8 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, intel_map=Non
         if stop or time.time() - t0 > RUN_BUDGET_S or (deadline and time.time() >= deadline - 20) or calls_today(db) + 3 > DAILY_CAP:
             break
         eid = ev["id"]
+        sp = _sport_of(ev)
+        spread_line, total_line = _event_lines(ev) if sp == "basketball" else (None, None)
         dos = dossiers.get(eid)
         it = intel_map.get(eid)
         prev_views = _prev_views(db, eid)
@@ -1057,7 +1363,10 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, intel_map=Non
             input_text = _build_view(view, ev, dos, it)
             if not input_text:
                 continue
-            questions = _build_questions(ev["home"], ev["away"], rubric=(view == "full"))
+            questions = _build_questions(
+                ev["home"], ev["away"], rubric=(view == "full"),
+                sport=sp, spread_line=spread_line, total_line=total_line,
+            )
             h = _view_hash(input_text, questions, model=target_model)
             pv = prev_views.get(view) or {}
             if pv.get("h") == h and pv.get("probs"):
@@ -1078,7 +1387,7 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, intel_map=Non
             actual_model = (resp or {}).get("_model") or target_model
             match_model = actual_model
             used_models.add(actual_model)
-            parsed = _parse_answers(resp)
+            parsed = _parse_answers(resp, sport=sp, spread_line=spread_line, total_line=total_line)
             if parsed:
                 parsed["h"] = _view_hash(input_text, questions, model=actual_model)
                 views[view] = parsed
@@ -1213,3 +1522,98 @@ def news_relevance(db, ev, lines, cfg=None):
     db.x("INSERT OR REPLACE INTO decision_cls(key, at, data) VALUES(?,?,?)", (key, time.time(), json.dumps({"p": p})))
     db.x("DELETE FROM decision_cls WHERE at < ?", (time.time() - 10 * 86400,))
     return p
+
+
+# --- Gatekeeper pre-giocata: controllo veloce di Gemini Decision 2 prima di confermare una gamba ---
+
+def verify_slip_legs(db, legs, dossiers=None, intel_map=None, cfg=None, max_new_calls=12):
+    """Controllo rapido pre-giocata (0 token output, ~210ms, cache 3h per gamba condivisa fra tutti gli agenti).
+
+    Verifica se una gamba proposta ha red flag critici (assenze chiave, B2B/stanchezza, crisi, trappola)
+    usando SOLO il Dossier cieco alle quote. Restituisce (kept_legs, rejected_list).
+    Se la chiave API manca o la quota giornaliera e' satura, non blocca mai le giocate (fail-open)."""
+    if not legs or db is None or not decision_key(cfg):
+        return list(legs or []), []
+    if time.time() < float(db.get_meta("decision_blocked_until", 0) or 0):
+        return list(legs), []
+    db.x(CLS_SQL)
+    dossiers = dossiers or {}
+    intel_map = intel_map or {}
+    now = time.time()
+    kept, rejected = [], []
+    new_calls = 0
+
+    for leg in legs:
+        ev = leg.event if hasattr(leg, "event") else (leg.get("event") if isinstance(leg, dict) else None)
+        mkt = leg.market if hasattr(leg, "market") else (leg.get("market") if isinstance(leg, dict) else "")
+        sel = (
+            getattr(leg, "sel", None) or getattr(leg, "selection", None)
+            if not isinstance(leg, dict)
+            else (leg.get("sel") or leg.get("selection") or "")
+        )
+        if not ev or not ev.get("id") or not mkt or not sel:
+            kept.append(leg)
+            continue
+        eid = ev["id"]
+        sp = _sport_of(ev)
+        cache_key = f"gate:{eid}:{mkt}:{sel}"
+        verdict = None
+        row = db.one("SELECT at, data FROM decision_cls WHERE key=?", (cache_key,))
+        if row and (now - float(row["at"] or 0)) < GATEKEEPER_TTL:
+            try:
+                verdict = json.loads(row["data"])
+            except Exception:
+                verdict = None
+        if verdict is None:
+            if new_calls >= max_new_calls or calls_today(db) >= SOCIAL_CAP - 300:
+                kept.append(leg)
+                continue
+            dos = dossiers.get(eid)
+            it = intel_map.get(eid)
+            ctx_text = _build_view("full", ev, dos, it)
+            if not ctx_text:
+                kept.append(leg)
+                continue
+            play_desc = f"Proposed pick: market={mkt}, selection={sel} on {ev['home']} vs {ev['away']} ({sp})."
+            questions = {
+                "red_flag": _noul(
+                    f"{play_desc} Is there a concrete red flag against this specific pick (key missing player/scorer, "
+                    f"back-to-back fatigue, severe slump, bad tactical/surface mismatch, or contradicting signals)?",
+                    "Yes: clear red flag against this pick.",
+                    "No major red flag: the pick is structurally reasonable.",
+                ),
+                "play_fit": {
+                    "type": "score",
+                    "instructions": f"{play_desc} How well do the match facts support this specific selection?",
+                    "criteria": ["Contradicts the evidence.", "Weak or uncertain fit.", "Solid fit.", "Strong alignment."],
+                },
+                "variance_trap": _noul(
+                    f"{play_desc} Is this pick a high-variance trap or coin flip disguised by noisy data?",
+                    "High-variance trap or coin flip.",
+                    "Readable edge with controlled variance.",
+                ),
+            }
+            resp, err = gemini_decide(ctx_text, questions, db, cfg=cfg, label="decision:gate", cap=SOCIAL_CAP - 200)
+            new_calls += 1
+            if err or not resp:
+                kept.append(leg)
+                continue
+            ans = resp.get("answers") or {}
+            verdict = {
+                "red_flag": round(_num(ans.get("red_flag"), "noul", 0.0), 3),
+                "play_fit": round(_num(ans.get("play_fit"), "score", 2.0), 3),
+                "variance_trap": round(_num(ans.get("variance_trap"), "noul", 0.0), 3),
+                "model": resp.get("_model") or DEFAULT_MODEL,
+            }
+            db.x("INSERT OR REPLACE INTO decision_cls(key, at, data) VALUES(?,?,?)",
+                 (cache_key, now, json.dumps(verdict, ensure_ascii=False)))
+
+        rf = float(verdict.get("red_flag", 0.0))
+        pf = float(verdict.get("play_fit", 2.0))
+        vt = float(verdict.get("variance_trap", 0.0))
+        if rf >= 0.72 or (vt >= 0.80 and pf < 1.35):
+            rejected.append({"event_id": eid, "market": mkt, "selection": sel, **verdict})
+        else:
+            kept.append(leg)
+
+    return kept, rejected

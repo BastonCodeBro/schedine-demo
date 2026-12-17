@@ -124,7 +124,7 @@ class TestWeatherAndStrategies(unittest.TestCase):
 
     def test_all_bots_order(self):
         ids = [b.id for b in ALL_BOTS]
-        self.assertEqual(len(ids), 27)
+        self.assertEqual(len(ids), 30)
         self.assertEqual(ids[-2:], ["contrario", "primino"])
 
     def test_gennaro_excludes_inter_miami(self):

@@ -74,9 +74,12 @@ def state(engine):
                GROUP BY s.bot_id"""
         )
     }
+    from .strategies import ALL_BOTS
+    sports_by_bot = {b.id: list(getattr(b, "sports", ("soccer",))) for b in ALL_BOTS}
     for b in bots:
         sa = slip_agg.get(b["id"]) or {}
         ca = clv_agg.get(b["id"]) or {}
+        b["sports"] = sports_by_bot.get(b["id"], ["soccer"])
         b["n"] = sa.get("n") or 0
         b["won"] = sa.get("won") or 0
         b["lost"] = sa.get("lost") or 0
@@ -159,6 +162,7 @@ def slips(engine, bot="", status="", limit=40, logos_map=None):
             l["estimated"] = l["bookmaker"] == EST_BOOK
             l["score"] = json.loads(l.pop("score_json") or "null")
             ex = json.loads(l.pop("extra_json") or "null") or {}
+            l["sport"] = ex.get("sport") or "soccer"
             l["espn_id"] = ex.get("espn_id") or (l["event_id"].replace("espn-", "") if str(l.get("event_id", "")).startswith("espn-") else "")
             l["home_logo"] = _resolve_logo(ex, "home", l.get("home"), logos_map)
             l["away_logo"] = _resolve_logo(ex, "away", l.get("away"), logos_map)
@@ -332,7 +336,7 @@ def intel_feed(engine, limit=40, logos_map=None):
     return out[:int(limit)]
 
 
-PLAY_MARKETS = ("1X2", "DC", "DNB", "OU1.5", "OU2.5", "OU3.5", "GGNG", "MG", "HT1X2", "SCORER")
+PLAY_MARKETS = ("1X2", "ML", "DC", "DNB", "OU1.5", "OU2.5", "OU3.5", "GGNG", "MG", "HT1X2", "SCORER")
 
 
 def _catalog_markets():
@@ -341,11 +345,12 @@ def _catalog_markets():
     rest = [m for m in MARKETS if m not in PLAY_MARKETS]
     return list(PLAY_MARKETS) + rest
 TOP_LEAGUES = {"700", "740", "730", "720", "710", "775", "776", "20296", "715", "725", "3907", "3911",
-               "770", "760", "630", "3931", "3914", "3921", "3927", "3918", "3954", "3901", "3955"}
+               "770", "760", "630", "3931", "3914", "3921", "3927", "3918", "3954", "3901", "3955",
+               "nba", "ncaab", "atp", "wta"}
 
 
 def events_catalog(engine, logos_map=None):
-    """Palinsesto delle partite future giocabili con migliore quota per esito."""
+    """Palinsesto delle partite future giocabili (Calcio + Basket + Tennis) con migliore quota per esito."""
     from datetime import datetime, timedelta, timezone
     db = engine.db
     intel_ids = {r["event_id"] for r in db.q("SELECT event_id FROM intel")} if _has(db, "intel") else set()
@@ -355,15 +360,22 @@ def events_catalog(engine, logos_map=None):
         for r in db.q("SELECT event_id, data FROM dossiers"):
             dos_map[r["event_id"]] = json.loads(r["data"] or "{}")
     cutoff = (datetime.now(timezone.utc) + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M")
-    events = [ev for ev in db.open_events() if (ev.get("kickoff") or "")[:16] > cutoff and "1X2" in (ev.get("odds") or {})]
+    events = [
+        ev for ev in db.open_events()
+        if (ev.get("kickoff") or "")[:16] > cutoff and ("1X2" in (ev.get("odds") or {}) or "ML" in (ev.get("odds") or {}))
+    ]
     events.sort(key=lambda ev: ((ev.get("kickoff") or "")[:10], 0 if ev.get("league_key") in TOP_LEAGUES else 1, ev.get("kickoff") or ""))
     logos_map = logos_map if logos_map is not None else _team_logos_map(db)
     out = []
     all_mkts = _catalog_markets()
+    seen_mkts = set(all_mkts)
     for ev in events:
+        ev_odds = ev.get("odds") or {}
         mkts = {}
-        for mkt in all_mkts:
-            sels = (ev.get("odds") or {}).get(mkt)
+        # Include sia i mercati standard sia linee dinamiche Basket/Tennis (es. AH-4.5, OU224.5)
+        order_mkts = list(all_mkts) + [m for m in ev_odds if m not in seen_mkts]
+        for mkt in order_mkts:
+            sels = ev_odds.get(mkt)
             if not sels:
                 continue
             packed = {}
@@ -375,12 +387,15 @@ def events_catalog(engine, logos_map=None):
                     packed[sel] = {"o": round(float(price), 2), "b": book, "e": (book == EST_BOOK)}
             if packed:
                 mkts[mkt] = packed
-        if "1X2" not in mkts:
+                seen_mkts.add(mkt)
+        if "1X2" not in mkts and "ML" not in mkts:
             continue
         dos = dos_map.get(ev["id"]) or {}
         ex = ev.get("extra") or {}
+        sp = ev.get("sport") or ex.get("sport") or "soccer"
         out.append({
             "id": ev["id"],
+            "sport": sp,
             "espn_id": ex.get("espn_id") or dos.get("espn_id") or ev["id"].replace("espn-", ""),
             "home_logo": _resolve_logo(ex, "home", ev["home"], logos_map),
             "away_logo": _resolve_logo(ex, "away", ev["away"], logos_map),
@@ -390,15 +405,15 @@ def events_catalog(engine, logos_map=None):
             "has_intel": ev["id"] in intel_ids,
             "has_decision": ev["id"] in dec_ids,
             "has_dossier": ev["id"] in dos_map,
-            "is_core": ev.get("league_key") in CORE_LEAGUES,
+            "is_core": ev.get("league_key") in CORE_LEAGUES or sp in ("basketball", "tennis"),
             "home_form": (dos.get("home_stats") or {}).get("form5") or ex.get("home_form") or "",
             "away_form": (dos.get("away_stats") or {}).get("form5") or ex.get("away_form") or "",
-            "home_rank": (dos.get("rank_home") or {}).get("rank"),
-            "away_rank": (dos.get("rank_away") or {}).get("rank"),
+            "home_rank": (dos.get("rank_home") or {}).get("rank") or ex.get("home_rank"),
+            "away_rank": (dos.get("rank_away") or {}).get("rank") or ex.get("away_rank"),
             "weather": dos.get("weather"),
             "odds": mkts,
         })
-    return {"labels": {m: market_label(m) for m in all_mkts}, "events": out}
+    return {"labels": {m: market_label(m) for m in seen_mkts}, "events": out}
 
 
 def _slim_decision_for_public(dec):
@@ -480,7 +495,7 @@ def dossiers_map(engine, logos_map=None):
 
 
 _CHAT_MKTS = (
-    "1X2", "DC", "DNB", "OU1.5", "OU2.5", "OU3.5", "OU4.5", "GGNG", "MG", "COMBO",
+    "1X2", "ML", "DC", "DNB", "OU1.5", "OU2.5", "OU3.5", "OU4.5", "GGNG", "MG", "COMBO",
     "HT1X2", "HTOU0.5", "HTOU1.5", "HOU0.5", "AOU0.5", "HOU1.5", "AOU1.5",
     "AH-0.5", "AH+0.5", "AH-1.5", "AH+1.5", "AH-2.5", "AH+2.5", "PD", "CS", "SCORER",
 )
@@ -526,8 +541,11 @@ def chat_context(engine, st=None, sl=None, intl=None, cat=None, dos_map=None):
             continue
         playable_ids.add(eid)
         odds = {}
+        sp = ev.get("sport") or "soccer"
         for mk, sels in (ev.get("odds") or {}).items():
-            if mk not in mkt_set or not isinstance(sels, dict):
+            if not isinstance(sels, dict):
+                continue
+            if mk not in mkt_set and not (sp in ("basketball", "tennis") and mk.startswith(("AH", "OU"))):
                 continue
             if mk == "SCORER" and len(sels) > 10:
                 top_sc = sorted(sels.items(), key=lambda kv: float((kv[1] or {}).get("o") or 99))[:10]
@@ -535,7 +553,7 @@ def chat_context(engine, st=None, sl=None, intl=None, cat=None, dos_map=None):
             else:
                 odds[mk] = sels
         chat_events.append({
-            "id": eid, "home": ev.get("home"), "away": ev.get("away"),
+            "id": eid, "sport": sp, "home": ev.get("home"), "away": ev.get("away"),
             "league": ev.get("league"), "country": ev.get("country"),
             "kickoff": ev.get("kickoff"), "odds": odds,
         })
@@ -570,8 +588,9 @@ def chat_context(engine, st=None, sl=None, intl=None, cat=None, dos_map=None):
         if isinstance(d.get("clubelo"), dict):
             slim_dos["clubelo"] = d["clubelo"]
         if dec:
+            dp = dec.get("probs") or {}
             slim_dos["decision"] = {
-                "probs": {"1X2": (dec.get("probs") or {}).get("1X2")},
+                "probs": {k: dp[k] for k in ("1X2", "ML") if dp.get(k)},
                 "checks": {"trap_prob": (dec.get("checks") or {}).get("trap_prob")},
             }
         bets = d.get("bets") or []

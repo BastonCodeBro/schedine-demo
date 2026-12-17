@@ -44,6 +44,8 @@ LEAGUE_MAP = {
     "760": "soccer_mexico_ligamx", "783": "soccer_conmebol_copa_libertadores",
     "640": "soccer_chile_campeonato", "21231": "soccer_saudi_arabia_pro_league",
     "750": "soccer_japan_j_league", "3906": "soccer_australia_aleague",
+    # Basket (multi-sport)
+    "nba": "basketball_nba", "ncaab": "basketball_ncaab", "euroleague": "basketball_euroleague",
 }
 # Il nome del campionato (ESPN) serve quando l'id non e' nella mappa o cambia da una stagione all'altra
 NAME_HINTS = {
@@ -102,8 +104,10 @@ def _get(path, key, **params):
         return json.loads(r.read().decode("utf-8")), r.headers.get("x-requests-remaining")
 
 
-def _convert(ev):
+def _convert(ev, swap_sides=False):
     home, away = ev["home_team"], ev["away_team"]
+    if swap_sides:
+        home, away = away, home
     odds = {}
     for bk in ev.get("bookmakers", []):
         book = bk.get("title", bk.get("key"))
@@ -111,14 +115,35 @@ def _convert(ev):
         if exchange:
             book += " (exchange)"
         for m in bk.get("markets", []):
-            for o in m.get("outcomes", []):
+            outcomes = m.get("outcomes", [])
+            has_draw = any(o.get("name") == "Draw" for o in outcomes)
+            if m["key"] == "spreads":
+                # Cerca lo spread della squadra di casa per nominare il mercato AH{pt:+g}
+                home_pt = next((o.get("point") for o in outcomes if o.get("name") == home and o.get("point") is not None), None)
+                if home_pt is None or abs((abs(home_pt) * 2) % 2 - 1.0) > 1e-6:
+                    continue
+                mkt_ah = f"AH{home_pt:+g}"
+                for o in outcomes:
+                    price = o.get("price")
+                    if not price or price <= 1:
+                        continue
+                    if exchange:
+                        price = round(1 + (price - 1) * (1 - EXCHANGE_FEE), 2)
+                    sel = "1" if o.get("name") == home else ("2" if o.get("name") == away else None)
+                    if sel:
+                        odds.setdefault(mkt_ah, {}).setdefault(sel, {})[book] = price
+                continue
+            for o in outcomes:
                 price = o.get("price")
                 if not price or price <= 1:
                     continue
                 if exchange:  # commissione del 5% sulle vincite
                     price = round(1 + (price - 1) * (1 - EXCHANGE_FEE), 2)
                 if m["key"] == "h2h":
-                    sel, mkt = {home: "1", away: "2", "Draw": "X"}.get(o["name"]), "1X2"
+                    if has_draw:
+                        sel, mkt = {home: "1", away: "2", "Draw": "X"}.get(o["name"]), "1X2"
+                    else:
+                        sel, mkt = {home: "1", away: "2"}.get(o["name"]), "ML"
                 elif m["key"] == "totals":
                     pt = o.get("point")
                     if pt is None or (pt * 2) % 2 != 1:
@@ -132,15 +157,16 @@ def _convert(ev):
 
 
 def _active_sports(db, key, log=print):
-    """Chiavi dei campionati attivi su The Odds API (endpoint /sports: gratis). Rilette una volta al giorno."""
+    """Chiavi dei campionati attivi su The Odds API (calcio + basket + tennis, endpoint /sports gratis)."""
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     meta = db.get_meta("oa_sports") or {}
-    if meta.get("date") == today and meta.get("keys"):
+    if meta.get("date") == today and meta.get("keys") and meta.get("v") == 2:
         return set(meta["keys"])
     try:
         data, _rem = _get("/sports", key)
-        keys = sorted(x["key"] for x in data if str(x.get("key", "")).startswith("soccer_") and x.get("active"))
-        db.set_meta("oa_sports", {"date": today, "keys": keys})
+        prefixes = ("soccer_", "basketball_", "tennis_")
+        keys = sorted(x["key"] for x in data if str(x.get("key", "")).startswith(prefixes) and x.get("active"))
+        db.set_meta("oa_sports", {"v": 2, "date": today, "keys": keys})
         return set(keys)
     except Exception as e:
         log(f"[odds-api] elenco campionati non letto ({type(e).__name__}): uso la mappa senza verifica")
@@ -154,6 +180,16 @@ def _sport_for(lid, league_name, active):
     if sport:
         return None
     low = (league_name or "").lower()
+    if lid in ("atp", "wta"):
+        prefix = f"tennis_{lid}_"
+        cands = [k for k in active if k.startswith(prefix)]
+        if len(cands) == 1:
+            return cands[0]
+        for k in cands:
+            tok = k.replace(prefix, "").replace("_", " ")
+            if tok and any(w in low for w in tok.split() if len(w) >= 4):
+                return k
+        return None
     if any(w in low for w in ("women", "femen", "u19", "u20", "u21", "u23", "ncaa", "reserve")):
         return None
     for hint, sp in NAME_HINTS.items():
@@ -233,9 +269,15 @@ def fetch_daily(db, key, espn_events, log=print):
         picked = order[:budget // COST_PER_LEAGUE]
         matched, spent = 0, 0
         for sport, evs in picked:
+            is_tennis = sport.startswith("tennis_")
+            is_basket = sport.startswith("basketball_")
+            req_mkts = "h2h" if is_tennis else ("h2h,spreads,totals" if is_basket else "h2h,totals")
+            cost = 1 if is_tennis else (3 if is_basket else COST_PER_LEAGUE)
+            if spent + cost > budget:
+                continue
             try:
                 data, remaining = _get(f"/sports/{sport}/odds", key, regions="eu",
-                                       markets="h2h,totals", oddsFormat="decimal", dateFormat="iso")
+                                       markets=req_mkts, oddsFormat="decimal", dateFormat="iso")
             except urllib.error.HTTPError as e:
                 log(f"[odds-api] HTTP {e.code} per {sport}")
                 if e.code in (401, 429):
@@ -245,26 +287,28 @@ def fetch_daily(db, key, espn_events, log=print):
                 safe_msg = re.sub(r"apiKey=[^&\s'\"]+", "apiKey=***", str(e))
                 log(f"[odds-api] errore {type(e).__name__}: {safe_msg}")
                 continue
-            spent += COST_PER_LEAGUE
+            spent += cost
             if remaining is not None:
                 db.set_meta("api_remaining", remaining)
                 db.set_meta("oa_rem_month", month)
             for oe in data:
                 t = datetime.strptime(oe["commence_time"][:19], "%Y-%m-%dT%H:%M:%S")
-                best, score = None, 0.0
+                best, score, swapped = None, 0.0, False
                 for ev in evs:
                     k = datetime.strptime(ev["kickoff"][:19], "%Y-%m-%dT%H:%M:%S")
-                    if abs((k - t).total_seconds()) > 5400:
+                    if abs((k - t).total_seconds()) > (21600 if is_tennis else 5400):
                         continue
                     sh = _sim(oe["home_team"], ev["home"])
                     sa = _sim(oe["away_team"], ev["away"])
-                    if sh < 0.55 or sa < 0.55:
-                        continue
-                    s = sh + sa
-                    if s > score:
-                        best, score = ev, s
+                    if sh >= 0.55 and sa >= 0.55 and sh + sa > score:
+                        best, score, swapped = ev, sh + sa, False
+                    if is_tennis:
+                        sh2 = _sim(oe["home_team"], ev["away"])
+                        sa2 = _sim(oe["away_team"], ev["home"])
+                        if sh2 >= 0.55 and sa2 >= 0.55 and sh2 + sa2 > score:
+                            best, score, swapped = ev, sh2 + sa2, True
                 if best and score >= 1.25:
-                    conv = _convert(oe)
+                    conv = _convert(oe, swap_sides=swapped)
                     if conv:
                         cache["odds"][best["id"]] = conv
                         cache["ko"][best["id"]] = best["kickoff"][:16]

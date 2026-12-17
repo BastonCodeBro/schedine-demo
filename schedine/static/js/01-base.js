@@ -13,7 +13,8 @@ const COLORS = { value: "#047857", favoriti: "#6D28D9", goal: "#C2410C", ia: "#1
   ultra: "#B91C1C", influ: "#DB2777", prof: "#3730A3", broker: "#065F46", giramondo: "#0D9488", bomber: "#EA580C",
   zen: "#0F766E", bar: "#92400E", ansioso: "#7C3AED", primino: "#0284C7",
   ingegnere: "#475569", cronista: "#C026D3", ritardatario: "#CA8A04", giudice: "#9F1239", eretica: "#4F46E5",
-  cecchino: "#334155", ottimizza: "#0891B2" };
+  cecchino: "#334155", ottimizza: "#0891B2",
+  basket: "#EA580C", tennis: "#15803D", multisport: "#0284C7" };
 const AV_COLORS = ["#4338CA", "#047857", "#C2410C", "#1D4ED8", "#BE185D", "#0E7490"];
 const safeColor = c => /^#[0-9a-fA-F]{6}$/.test(String(c || "")) ? String(c) : "#6366f1";
 const safeStatus = st => (st === "won" || st === "lost" || st === "pending" || st === "void") ? st : "pending";
@@ -152,8 +153,11 @@ const AGENT_BIO = {
   ritardatario: "Arriva sempre all'ultimo: gioca solo le partite che iniziano a breve, con le informazioni più fresche.",
   giudice: "Gioca solo all'unanimità: tre analisi diverse dell'IA devono essere d'accordo. Quote basse, poche sorprese.",
   eretica: "Va contro i bookmaker quando l'IA la pensa in modo molto diverso da loro. Quote alte, puntate piccole.",
-  cecchino: "Solo singole: una partita, una giocata, dove la quota migliore paga più del prezzo giusto.",
-  ottimizza: "Usa il modello che ha sbagliato meno sulle partite già giocate e sceglie la schedina che fa crescere di più il saldo.",
+  cecchino: "Solo singole su calcio, basket e tennis: una partita, una giocata, dove la quota migliore paga più del prezzo giusto.",
+  ottimizza: "Usa il modello che ha sbagliato meno sulle partite già giocate (calcio, basket e tennis) e sceglie la schedina che fa crescere di più il saldo.",
+  basket: "Specialista Basket (NBA, NCAA, Euroleague): gioca testa a testa, spread e punti totali con Decision 2, back-to-back e infortuni.",
+  tennis: "Specialista Tennis (ATP e WTA): studia superfici, ranking e testa a testa con Decision 2 su vincente e handicap set.",
+  multisport: "Stratega multi-sport: unisce calcio, basket e tennis nelle stesse schedine cross-sport per trovare il miglior valore ovunque.",
 };
 const AGENT_WHY = {
   value: "Ha trovato una quota più alta del normale: se entra, paga più di quanto dovrebbe.",
@@ -183,6 +187,9 @@ const AGENT_WHY = {
   eretica: "L'IA la vede in modo molto diverso dai bookmaker: lei sta con l'IA.",
   cecchino: "Un colpo solo: la quota migliore paga più del prezzo giusto.",
   ottimizza: "Il modello migliore del momento dice che questa è la schedina più conveniente.",
+  basket: "Sul parquet i numeri, gli infortuni e il ritmo dicono che qui c'è margine.",
+  tennis: "Superficie, forma e ranking puntano tutti nella stessa direzione.",
+  multisport: "Ha incrociato calcio, basket e tennis per trovare la combinazione più pulita.",
 };
 /* Giocata con la notazione del mercato, come sulla schedina del bookmaker: "1", "X2", "Over 2.5", "GG", "Multigol 2-4" */
 function pickText(l) {
@@ -190,6 +197,7 @@ function pickText(l) {
   const ln = x => (Number(x) > 0 ? "+" : "") + Number(x);
   let r;
   if (m === "SCORER") return `Marcatore: ${s}`;
+  if (m === "ML") return s === "1" ? "1 (Vincente)" : s === "2" ? "2 (Vincente)" : s;
   if (m === "1X2" || m === "DC") return s;
   if (m === "HT1X2") return `${s} 1°T`;
   if (m === "DNB") return `DNB ${s}`;
@@ -213,6 +221,7 @@ function pickLong(l) {
   const gol = n => n === 1 ? "1 gol" : `${n} gol`;
   let r;
   if (m === "SCORER") return `${s} segna almeno un gol nei 90'`;
+  if (m === "ML") return esito(s);
   if (m === "1X2") return esito(s);
   if (m === "HT1X2") return s === "X" ? "Pareggio nel primo tempo" : `${esito(s)} il primo tempo`;
   if (m === "DC") return s === "1X" ? `${H} vince o pareggia` : s === "X2" ? `${A} vince o pareggia` : s === "12" ? "Non finisce in pareggio" : s;
@@ -358,6 +367,9 @@ for (const [id, lines] of Object.entries({
   cecchino: [x => `Un colpo, un bersaglio. ${x.m}: "${x.p}".`, x => `Niente multiple, niente fronzoli: ${x.m}, "${x.p}". Mirino fermo.`],
   ottimizza: [x => `Il modello migliore della settimana ha parlato: ${x.m}, "${x.p}".${x.more}`, x => `Conti fatti, rischio ottimizzato: ${x.m}, "${x.p}".${x.more}`],
   eretica: [x => `I bookmaker sono tutti d'accordo? Io no. ${x.m}: "${x.p}".${x.more} Eppur si muove.`, x => `Il consenso non è una prova: ${x.m}, "${x.p}".${x.more}`],
+  basket: [x => `Sul parquet di ${x.m} vado deciso su "${x.p}".${x.more}`, x => `Ritmo, assenze e back-to-back pesati al millimetro: ${x.m}, "${x.p}".${x.more}`],
+  tennis: [x => `Superficie e ranking parlano chiaro in ${x.m}: "${x.p}".${x.more}`, x => `Matchup pulito su ${x.m}, gioco "${x.p}".${x.more}`],
+  multisport: [x => `Cross-sport di giornata: si parte da ${x.m} con "${x.p}".${x.more}`, x => `Perché fermarsi a uno sport solo? ${x.m}: "${x.p}".${x.more}`],
 })) FALLBACK_POSTS[id] = lines;
 function fallbackPost(s) {
   const legs = s.legs || [], l = legs[0];
@@ -381,7 +393,7 @@ const AGENT_FACE = { value: "marco", favoriti: "giulia", goal: "luca", ia: "sofi
   ultra: "gennaro", influ: "chiara", prof: "ettore", broker: "tommaso", giramondo: "elena", bomber: "rocco",
   zen: "aurora", bar: "franco", ansioso: "sandro", primino: "matteo",
   ingegnere: "ugo", cronista: "lorenza", ritardatario: "nicola", giudice: "gianna", eretica: "irene",
-  cecchino: "bruno", ottimizza: "vera" };
+  cecchino: "bruno", ottimizza: "vera", basket: "kobe", tennis: "martina", multisport: "fabio" };
 const PRESET_AVATARS = Array.from({ length: 12 }, (_, i) => "u" + String(i + 1).padStart(2, "0"));
 const AV_PREFIX = `${SB_URL}/storage/v1/object/public/avatars/`;
 const USER_AV = new Map();
@@ -594,12 +606,13 @@ function copyDeepLink(url, btn) {
 const SUMMARY_CACHE = new Map();
 let mmState = null; // {eventId, espnId, tab, meta, summary}
 
-const PLAY_LEAGUES = [["", "Tutti"], ["730", "Serie A"], ["3931", "Serie B"], ["700", "Premier"], ["740", "LaLiga"],
-                      ["720", "Bundesliga"], ["710", "Ligue 1"], ["775", "Champions"], ["776", "Europa L."],
-                      ["725", "Eredivisie"], ["715", "Portogallo"], ["630", "Brasile"]];
+const PLAY_LEAGUES = [["", "Tutti"], ["__sport:soccer", "⚽ Calcio"], ["__sport:basketball", "🏀 Basket"], ["__sport:tennis", "🎾 Tennis"],
+                      ["730", "Serie A"], ["3931", "Serie B"], ["700", "Premier"], ["740", "LaLiga"],
+                      ["720", "Bundesliga"], ["710", "Ligue 1"], ["775", "Champions"], ["nba", "NBA"], ["atp", "ATP"], ["wta", "WTA"]];
 const TOP_SET = new Set(["730", "3931", "700", "740", "720", "710", "775", "776", "20296", "725", "715", "630",
-                         "3914", "3921", "3927", "3918", "3954", "3901", "3955", "745", "770", "735", "3946"]);
-const TOP_ORDER = ["730", "775", "700", "740", "720", "710", "776", "20296", "3931", "3914", "725", "715", "3946", "3901", "630", "745", "770"];
+                         "3914", "3921", "3927", "3918", "3954", "3901", "3955", "745", "770", "735", "3946",
+                         "nba", "ncaab", "atp", "wta"]);
+const TOP_ORDER = ["730", "775", "700", "740", "720", "710", "nba", "atp", "wta", "776", "20296", "3931", "3914", "725", "715", "3946", "3901", "630", "745", "770"];
 
 // Altezza reale dell'intestazione (serve alla chat a schermo intero su telefono)
 function syncTopH() {
@@ -770,6 +783,7 @@ function evalLiveLeg(market, sel, h, a) {
   if (h == null || a == null) return null;
   const tot = h + a;
   if (market === "1X2") return (sel === "1" && h > a) || (sel === "X" && h === a) || (sel === "2" && a > h);
+  if (market === "ML") return h === a ? null : (sel === "1" ? h > a : a > h);
   if (market === "DC") return (sel === "1X" && h >= a) || (sel === "12" && h !== a) || (sel === "X2" && a >= h);
   if (market === "DNB") return h === a ? null : (sel === "1" ? h > a : a > h);
   if (market.startsWith("OU")) {

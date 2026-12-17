@@ -354,6 +354,14 @@ class EspnProvider:
         if not ok:
             self.last_error = "ESPN non raggiungibile"
             return False
+        # Integra Basket (NBA / NCAAB) e Tennis (ATP / WTA) gratuiti da ESPN
+        try:
+            from . import multisport
+            for mev in multisport.upcoming(self.db, now=now, catalog_h=self.catalog_h):
+                if mev["id"] not in seen:
+                    seen[mev["id"]] = mev
+        except Exception as ex:
+            print(f"[espn] multisport saltato: {type(ex).__name__}: {ex}")
         stored_ok = self._store(list(seen.values()))
         if stored_ok:
             try:
@@ -381,12 +389,12 @@ class EspnProvider:
             return ((c.get("records") or [{}])[0] or {}).get("summary", "")
 
         return {
-            "id": "espn-" + e["id"], "provider": "real", "league_key": lid,
+            "id": "espn-" + e["id"], "provider": "real", "sport": "soccer", "league_key": lid,
             "league": lg.get("name") or (e.get("season") or {}).get("slug", "Calcio"),
             "country": COUNTRY.get(slug.split(".")[0], slug.split(".")[0].upper()),
             "home": home, "away": away,
             "kickoff": kick.strftime("%Y-%m-%dT%H:%M:00Z"), "odds": odds,
-            "extra": {"espn_id": e["id"], "date": e["date"][:10], "league_slug": slug,
+            "extra": {"sport": "soccer", "espn_id": e["id"], "date": e["date"][:10], "league_slug": slug,
                       "home_id": hc["team"].get("id"), "away_id": ac["team"].get("id"),
                       "home_logo": hc["team"].get("logo", ""), "away_logo": ac["team"].get("logo", ""),
                       "venue_city": ((comp.get("venue") or {}).get("address") or {}).get("city", ""),
@@ -508,15 +516,30 @@ class EspnProvider:
     def _store(self, seen):
         self.last_error = None
         extra_odds = oddsapi.fetch_daily(self.db, self.odds_key, seen) if self.odds_key else {}
+        from ..markets import EST_BOOK
         from ..model import Ratings
         ratings = Ratings(self.db)
         self._ratings = ratings
-        rosters = self._load_scorers_for_events(seen, ratings)
+        soccer_seen = [ev for ev in seen if (ev.get("sport") or (ev.get("extra") or {}).get("sport") or "soccer") == "soccer"]
+        rosters = self._load_scorers_for_events(soccer_seen, ratings)
         stored, by_src = 0, {}
         for ev in seen:
             for mkt, sels in extra_odds.get(ev["id"], {}).items():
                 for sel, books in sels.items():
                     ev["odds"].setdefault(mkt, {}).setdefault(sel, {}).update(books)
+                    if len(ev["odds"][mkt][sel]) > 1 and EST_BOOK in ev["odds"][mkt][sel]:
+                        ev["odds"][mkt][sel].pop(EST_BOOK, None)
+            sp = ev.get("sport") or (ev.get("extra") or {}).get("sport") or "soccer"
+            if sp in ("basketball", "tennis"):
+                if not ev.get("odds"):
+                    continue
+                has_real = any(b != EST_BOOK for sels in ev["odds"].values() for bp in sels.values() for b in bp)
+                src = f"{sp}:quote" if has_real else f"{sp}:stima"
+                ev["extra"]["est_src"] = src
+                by_src[src] = by_src.get(src, 0) + 1
+                self.db.upsert_event(ev, commit=False)
+                stored += 1
+                continue
             fair = consensus_probabilities(ev["odds"])
             f1 = fair.get("1X2", {})
             if len(f1) == 3:
@@ -702,17 +725,28 @@ class EspnProvider:
         now = self.now()
         due = {}
         due_days = set()
+        ms_due = []
         for ev in self.db.open_events():
             if ev["provider"] != "real":
                 continue
+            sp = ev.get("sport") or (ev.get("extra") or {}).get("sport") or "soccer"
             kick = datetime.strptime(ev["kickoff"][:16], "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
             if kick + timedelta(days=4) < now:
                 self.db.finish_event(ev["id"], None, status="cancelled", commit=False)
+            elif sp in ("basketball", "tennis"):
+                if kick + timedelta(minutes=135) < now:
+                    ms_due.append(ev)
             elif kick + timedelta(minutes=110) < now:
                 due[ev["extra"].get("espn_id") or ev["id"].replace("espn-", "")] = ev["id"]
                 k = datetime.strptime(ev["kickoff"][:10], "%Y-%m-%d")
                 due_days.update({k - timedelta(days=1), k, k + timedelta(days=1)})
         self.db.commit()
+        if ms_due:
+            try:
+                from . import multisport
+                multisport.resolve_events(self.db, ms_due)
+            except Exception as ex:
+                print(f"[espn] refertazione multisport saltata: {type(ex).__name__}: {ex}")
         if not due:
             return
         ordered_days = sorted(due_days)

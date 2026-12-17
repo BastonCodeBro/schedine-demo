@@ -96,9 +96,9 @@ class TestAgentMemoryAndSocial(unittest.TestCase):
         # Testo davvero nuovo passa
         self.assertFalse(social._is_repetitive("Sull'Atletico fuori casa stavolta vado cauto, il pareggio è dietro l'angolo.", recent))
 
-        # Tutti i 27 agenti presenti in WIN_REACT, REACT_TASTE e RIVALS
+        # Tutti i 30 agenti presenti in WIN_REACT, REACT_TASTE e RIVALS
         all_ids = {b.id for b in ALL_BOTS}
-        self.assertEqual(len(all_ids), 27)
+        self.assertEqual(len(all_ids), 30)
         for bid in all_ids:
             self.assertIn(bid, social.WIN_REACT, f"Manca {bid} in WIN_REACT")
             self.assertIn(bid, social.REACT_TASTE, f"Manca {bid} in REACT_TASTE")

@@ -86,6 +86,24 @@ BOT_VOICES = {
         "style": "thoughtful, calm and reflective Italian",
         "persona": "calibratore riflessivo e controcorrente, tono pacato",
     },
+    "basket": {
+        "name": "Kobe",
+        "voice": "Puck",
+        "style": "energetic, confident and rhythmic Italian",
+        "persona": "specialista basket NBA, diretto e carico sui matchup",
+    },
+    "tennis": {
+        "name": "Martina",
+        "voice": "Aoede",
+        "style": "clear, poised and analytical Italian",
+        "persona": "specialista tennis ATP e WTA, precisa su superfici e ritmo",
+    },
+    "multisport": {
+        "name": "Fabio",
+        "voice": "Fenrir",
+        "style": "friendly, upbeat sports broadcaster Italian",
+        "persona": "tuttofare multi-sport, collega calcio, basket e tennis con passione",
+    },
 }
 
 

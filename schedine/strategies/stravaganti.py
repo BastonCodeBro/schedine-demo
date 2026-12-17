@@ -65,30 +65,30 @@ class ElLoco(Bot):
         return m.startswith(("AH", "HOU", "AOU", "HTOU"))
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
-        pool = [c for c in _quirky_pool(cands, used, ctx, odds=(2.2, 13.0), prefer_real=False) if self._crazy(c)]
+        pool = [c for c in _quirky_pool(cands, used, ctx, odds=(2.1, 8.5), prefer_real=False) if self._crazy(c)]
         by_ev = {}
         for c in pool:
             by_ev.setdefault(c.event["id"], []).append(c)
-        if len(by_ev) < 4:
+        if len(by_ev) < 3:
             return []
         evs = list(by_ev)
         rng.shuffle(evs)
         out, taken = [], set()
-        legs, tot, target = [], 1.0, rng.randint(5, 7)
+        legs, tot, target = [], 1.0, rng.randint(3, 4)
         for eid in evs:
             c = rng.choice(by_ev[eid])
-            if tot * c.odds > 25000:
+            if tot * c.odds > 250:
                 continue
             legs.append(c)
             taken.add(eid)
             tot *= c.odds
             if len(legs) >= target:
                 break
-        if len(legs) >= 4:
+        if len(legs) >= 3:
             out.append(_quirky_slip(bankroll, 0.006, legs, "La Locura: sfavorite, esatti e gol a valanga, tutto o niente",
                                     kind_label=f"Locura x{len(legs)}", cap=0.01))
-        if ctx["left"] - len(out) > 0 and rng.random() < 0.6:
-            cs = [c for eid, cs_ in by_ev.items() if eid not in taken for c in cs_ if c.market == "CS" and c.odds >= 6]
+        if ctx["left"] - len(out) > 0 and rng.random() < 0.5:
+            cs = [c for eid, cs_ in by_ev.items() if eid not in taken for c in cs_ if c.market == "CS" and 5.5 <= c.odds <= 10.0]
             rng.shuffle(cs)
             two = _unique_by_event(cs, lambda c: c)[:2]
             if len(two) == 2:
@@ -198,7 +198,7 @@ class IlConte(Bot):
 
 def _direction(market, sel):
     m, s = market or "", sel or ""
-    if m in ("1X2", "DNB") or m.startswith("AH"):
+    if m in ("1X2", "ML", "DNB") or m.startswith("AH"):
         return {"1": "casa", "2": "ospite"}.get(s)
     if m == "DC":
         return {"1X": "casa", "X2": "ospite"}.get(s)
@@ -209,14 +209,15 @@ def _direction(market, sel):
     return None
 
 
-AGAINST = {"casa": (("1X2", "2"), ("DC", "X2")), "ospite": (("1X2", "1"), ("DC", "1X")),
+AGAINST = {"casa": (("1X2", "2"), ("ML", "2"), ("DC", "X2")), "ospite": (("1X2", "1"), ("ML", "1"), ("DC", "1X")),
            "gol": (("OU2.5", "Under"), ("GGNG", "NG")), "pochi": (("OU2.5", "Over"), ("GGNG", "GG"))}
 
 
 class BastianContrario(Bot):
     id, name, nick = "contrario", "Ottavio", "il Bastian Contrario"
-    description = ("Guarda cosa giocano gli altri agenti e fa esattamente il contrario: se tutti dicono casa lui "
-                   "dice ospite, se tutti vedono gol lui vede uno 0-0. Piu' sono d'accordo, piu' ci va contro.")
+    sports = ("soccer", "basketball", "tennis")
+    description = ("Guarda cosa giocano gli altri agenti (calcio, basket, tennis) e fa esattamente il contrario: "
+                   "se tutti dicono casa lui dice ospite, se tutti vedono gol lui vede uno 0-0. Piu' sono d'accordo, piu' ci va contro.")
     daily_max = 2
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
@@ -236,13 +237,13 @@ class BastianContrario(Bot):
             if eid in used or eid not in by_event:
                 continue
             d, who = max(dirs.items(), key=lambda kv: len(kv[1]))
-            opts = [c for c in by_event[eid] if (c.market, c.sel) in AGAINST[d] and 1.50 <= c.odds <= 4.50]
+            opts = [c for c in by_event[eid] if (c.market, c.sel) in AGAINST[d] and 1.45 <= c.odds <= 3.60]
             if not opts:
                 continue
-            c = max(opts, key=lambda x: x.odds) if rng.random() < 0.6 else rng.choice(opts)
+            c = max(opts, key=lambda x: x.odds) if rng.random() < 0.5 else rng.choice(opts)
             scored.append((len(who) + rng.random(), c, sorted(names.get(b, b) for b in who)))
         scored.sort(key=lambda x: x[0], reverse=True)
-        picks = scored[:4]
+        picks = scored[:3]
         if len(picks) < 2:
             return []
         legs = [x[1] for x in picks]

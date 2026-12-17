@@ -33,6 +33,8 @@ def _build():
 
     add("1X2", "Esito finale 1X2", "ft",
         {"1": lambda h, a: h > a, "X": lambda h, a: h == a, "2": lambda h, a: h < a})
+    add("ML", "Testa a testa (1/2)", "ft",
+        {"1": lambda h, a: None if h == a else h > a, "2": lambda h, a: None if h == a else a > h})
     add("DC", "Doppia chance", "ft",
         {"1X": lambda h, a: h >= a, "12": lambda h, a: h != a, "X2": lambda h, a: h <= a},
         exclusive=False)
@@ -96,7 +98,16 @@ for _k, _m in MARKETS.items():
 
 def market_label(key):
     m = MARKETS.get(key)
-    return m.label if m else key
+    if m:
+        return m.label
+    k = str(key or "")
+    m_ah = re.fullmatch(r"AH([+-]?\d+(?:\.\d+)?)", k)
+    if m_ah:
+        return f"Handicap casa {m_ah.group(1)}"
+    m_ou = re.fullmatch(r"OU(\d+(?:\.\d+)?)", k)
+    if m_ou:
+        return f"Under/Over {m_ou.group(1)}"
+    return key
 
 
 def is_exclusive(key):
@@ -217,7 +228,7 @@ def add_estimated_markets(odds, lh, la):
     """Aggiunge le quote stimate per tutti i mercati che i bookmaker reali non quotano."""
     probs = market_probabilities(lh, la)
     for mkt, sels in probs.items():
-        if mkt in odds:
+        if mkt in odds or mkt == "ML":
             continue
         for sel, p in sels.items():
             if p < 0.01:
@@ -396,7 +407,7 @@ OPPOSITE_SIDE = {"1": "2", "2": "1", "over": "under", "under": "over"}
 def pick_side(market, sel):
     """Direzione semantica di una giocata ('1', '2', 'over', 'under' o None), condivisa da social e podcast."""
     m, s = str(market or ""), str(sel or "")
-    if m in ("1X2", "DNB", "HT1X2") or m.startswith("AH"):
+    if m in ("1X2", "ML", "DNB", "HT1X2") or m.startswith("AH"):
         return s if s in ("1", "2") else None
     if m == "DC":
         return "1" if s == "1X" else ("2" if s == "X2" else None)

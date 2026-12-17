@@ -448,11 +448,56 @@ def build_dossiers(db, events, ratings=None, cfg=None, summaries=None, af_data=N
     now_ts = time.time()
     for ev in events:
         eid = ev["id"]
-        is_core = ev.get("league_key") in CORE_LEAGUES
+        ex = ev.get("extra") or {}
+        sp = ev.get("sport") or ex.get("sport") or "soccer"
+        is_core = ev.get("league_key") in CORE_LEAGUES or sp in ("basketball", "tennis")
         if (ev.get("kickoff") or "")[:16] > cutoff and not is_core and eid not in summaries:
             continue
         prev = existing.get(eid) or {}
-        ex = ev.get("extra") or {}
+        if sp in ("basketball", "tennis"):
+            fair = consensus_probabilities(ev.get("odds") or {})
+            inj_h = ex.get("injuries_home") or prev.get("injuries_home") or []
+            inj_a = ex.get("injuries_away") or prev.get("injuries_away") or []
+            flags = []
+            if ex.get("home_b2b"):
+                flags.append("home_fatigue")
+                flags.append("home_b2b")
+            if ex.get("away_b2b"):
+                flags.append("away_fatigue")
+                flags.append("away_b2b")
+            if sum(1 for x in inj_h if "out" in str(x).lower()) >= 2:
+                flags.append("home_injuries")
+            if sum(1 for x in inj_a if "out" in str(x).lower()) >= 2:
+                flags.append("away_injuries")
+            dos = {
+                "sport": sp,
+                "is_core": True,
+                "espn_id": ex.get("espn_id", ""),
+                "home_rec": ex.get("home_rec", ""),
+                "away_rec": ex.get("away_rec", ""),
+                "home_win_pct": ex.get("home_win_pct"),
+                "away_win_pct": ex.get("away_win_pct"),
+                "home_b2b": bool(ex.get("home_b2b")),
+                "away_b2b": bool(ex.get("away_b2b")),
+                "home_rest_days": ex.get("home_rest_days"),
+                "away_rest_days": ex.get("away_rest_days"),
+                "predictor_home_pct": ex.get("predictor_home_pct"),
+                "surface": ex.get("surface", ""),
+                "round": ex.get("round", ""),
+                "best_of": ex.get("best_of", 3),
+                "rank_home_num": ex.get("home_rank"),
+                "rank_away_num": ex.get("away_rank"),
+                "home_stats": ex.get("home_stats") or prev.get("home_stats") or {},
+                "away_stats": ex.get("away_stats") or prev.get("away_stats") or {},
+                "h2h": ex.get("h2h") or prev.get("h2h"),
+                "injuries_home": inj_h,
+                "injuries_away": inj_a,
+                "market_ml": {k: round(v, 3) for k, v in (fair.get("ML") or {}).items()},
+                "flags": flags,
+            }
+            out[eid] = dos
+            to_save.append((eid, now_ts, json.dumps(dos, ensure_ascii=False, separators=(",", ":"))))
+            continue
         day = (ev.get("kickoff") or "")[:10] or now.strftime("%Y-%m-%d")
 
         hs = idx.team_stats(ex.get("home_id"), day, "home")
@@ -607,7 +652,7 @@ def dossier_guardrail(dossier, intel_item, market, sel, odds, model_p=None, mark
         return True, 0.0, warnings
 
     side = None
-    if (market in ("1X2", "DNB", "HT1X2") or market.startswith("AH")) and sel in ("1", "2"):
+    if (market in ("1X2", "ML", "DNB", "HT1X2") or market.startswith("AH")) and sel in ("1", "2"):
         side = sel
     elif market == "DC" and sel == "1X":
         side = "1"

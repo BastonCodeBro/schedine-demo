@@ -11,9 +11,9 @@ from datetime import date
 
 HALF_LIFE = 55      # giorni: le partite recenti pesano molto di piu' rispetto alla media stagionale
 RECENT_DAYS = 28    # finestra recente con boost di forma
-RECENT_BOOST = 1.35
-SHRINK = 5.0        # "partite fantasma" nella media globale
-SHRINK_SPLIT = 5.0  # shrinkage per rendimento specifico casa/trasferta verso la forza globale
+RECENT_BOOST = 1.25
+SHRINK = 7.5        # "partite fantasma" nella media globale (regolarizzazione forte contro overconfidence)
+SHRINK_SPLIT = 8.0  # shrinkage per rendimento specifico casa/trasferta verso la forza globale
 MIN_MATCHES = 50    # partite minime nel campionato
 MIN_TEAM = 6        # partite minime per squadra
 TIER_STEP = 1.25    # una divisione di differenza (stesso paese): circa +25% di gol attesi per la piu' forte
@@ -30,7 +30,7 @@ def _tier(slug):
     return (m.group(1), int(m.group(2))) if m else (None, None)
 
 
-def _clamp(v, lo=0.35, hi=2.8):
+def _clamp(v, lo=0.50, hi=1.95):
     return max(lo, min(hi, v))
 
 
@@ -52,8 +52,9 @@ def fit_league(rows, today=None):
         xg_h = r.get("xg_h")
         xg_a = r.get("xg_a")
         if xg_h is not None and xg_a is not None and xg_h >= 0 and xg_a >= 0:
-            eh = 0.55 * r["hg"] + 0.45 * min(6.0, float(xg_h))
-            ea = 0.55 * r["ag"] + 0.45 * min(6.0, float(xg_a))
+            # xG e' piu' stabile dei gol reali su campioni piccoli: riduce la varianza di Dixon-Coles
+            eh = 0.45 * r["hg"] + 0.55 * min(5.0, float(xg_h))
+            ea = 0.45 * r["ag"] + 0.55 * min(5.0, float(xg_a))
         else:
             eh, ea = float(r["hg"]), float(r["ag"])
         data.append((r["home_id"], r["away_id"], eh, ea, w))
@@ -293,14 +294,22 @@ class Ratings:
         sh = fit.get("split", {}).get(hid)
         sa = fit.get("split", {}).get(aid)
         if sh and sa:
-            att_h = 0.65 * sh[0] + 0.35 * h[0]
-            dfn_h = 0.65 * sh[1] + 0.35 * h[1]
-            att_a = 0.65 * sa[2] + 0.35 * a[0]
-            dfn_a = 0.65 * sa[3] + 0.35 * a[1]
+            # 45% split casa/trasferta + 55% forza globale: riduce gli eccessi sui piccoli campioni
+            att_h = 0.45 * sh[0] + 0.55 * h[0]
+            dfn_h = 0.45 * sh[1] + 0.55 * h[1]
+            att_a = 0.45 * sa[2] + 0.55 * a[0]
+            dfn_a = 0.45 * sa[3] + 0.55 * a[1]
         else:
             att_h, dfn_h = h
             att_a, dfn_a = a
-        return fit["mu_h"] * att_h * dfn_a, fit["mu_a"] * att_a * dfn_h
+        lh = max(0.30, min(3.20, fit["mu_h"] * att_h * dfn_a))
+        la = max(0.30, min(3.20, fit["mu_a"] * att_a * dfn_h))
+        elo = self._predict_elo(event)
+        if elo:
+            # Ancora leggermente al rating Elo globale per contenere stime estreme (es. 3.0 vs 0.8)
+            lh = max(0.30, min(3.20, 0.68 * lh + 0.32 * elo[0]))
+            la = max(0.30, min(3.20, 0.68 * la + 0.32 * elo[1]))
+        return round(lh, 3), round(la, 3)
 
     def _predict_cross(self, event):
         ex = event.get("extra") or {}
