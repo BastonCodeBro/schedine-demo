@@ -799,7 +799,8 @@ function renderLive() {
       ["soccer", "⚽ Calcio"], ["basketball", "🏀 Basket"], ["tennis", "🎾 Tennis"], ["", "🌐 Tutti"],
     ].map(([k, lbl]) => {
       const c = spCounts[k] || { all: 0, in: 0 };
-      return `<button type="button" role="tab" class="${liveSport === k ? "on" : ""}" aria-selected="${liveSport === k}" data-lsp="${k}">${lbl}${c.in ? ` <span class="lv-n">${c.in}</span>` : ` <span class="lb-cnt">${c.all}</span>`}</button>`;
+      const livePill = c.in ? ` <span class="lv-n" title="${c.in} in diretta adesso">● ${c.in}</span>` : "";
+      return `<button type="button" role="tab" class="${liveSport === k ? "on" : ""}" aria-selected="${liveSport === k}" data-lsp="${k}">${lbl} <span class="lb-cnt" title="${c.all} partite del giorno">${c.all}</span>${livePill}</button>`;
     }).join("");
     $("liveSports").querySelectorAll("[data-lsp]").forEach(b => b.onclick = () => { liveSport = b.dataset.lsp; liveLeague = ""; renderLive(); });
   }
