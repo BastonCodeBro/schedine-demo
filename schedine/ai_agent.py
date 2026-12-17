@@ -584,6 +584,10 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
 
         for attempt in range(4):
             t_call = time.time()
+            rem_budget = budget_s - (t_call - started)
+            if attempt > 0 and rem_budget < 12:
+                break
+            role_cap = {"posts": 55, "podcast": 55, "intel": 75, "sofia": 110}.get(role, 75)
             try:
                 data = _call_gemini_model(
                     key, model, prompt,
@@ -591,8 +595,8 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                     use_url_context=use_url,
                     thinking_level=thinking_level,
                     temperature=0.95 if role == "posts" else (0.80 if role == "podcast" else 0.3),  # testi social e podcast piu' naturali
-                    # mai aspettare un modello lento oltre il tempo rimasto: meglio passare al successivo
-                    timeout=max(25, min(150, budget_s - (time.time() - started))),
+                    # mai aspettare un modello lento oltre il cap del ruolo o il tempo rimasto: passa subito al successivo
+                    timeout=max(10, min(role_cap, rem_budget)),
                 )
                 used_search, used_url = use_search, use_url
                 strikes.pop(model, None)
@@ -659,16 +663,18 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                 break
             except Exception as e:
                 errors.append(f"{model}: {type(e).__name__}: {e}")
-                if use_url:
+                is_to = "timed out" in str(e).lower() or isinstance(e, TimeoutError)
+                if not is_to and use_url:
                     use_url = False
                     continue
-                if use_search:
+                if not is_to and use_search:
                     use_search = False
                     continue
                 n_st = strikes.get(model, 0) + 1
                 strikes[model] = n_st
-                if "timed out" in str(e).lower() or isinstance(e, TimeoutError):
-                    pause(model, 600 if n_st < 3 else 3600, "troppo lento")  # non risponde in tempo: meglio il successivo
+                if is_to:
+                    _note_latency(db, model, max(time.time() - t_call, 60.0))
+                    pause(model, 1200 if n_st < 2 else 3600, "troppo lento")  # non risponde in tempo: passa subito al successivo
                 elif n_st >= 3:
                     pause(model, 1800 if n_st == 3 else 2 * 3600, f"errori ripetuti ({n_st}x)")
                 break
@@ -713,11 +719,12 @@ def _latency(db):
 
 
 def _note_latency(db, tag, seconds):
-    """Media mobile dei secondi di risposta di un modello esterno (per saltare quelli lenti)."""
+    """Media mobile dei secondi di risposta di un modello (reagisce in fretta ai rallentamenti)."""
     try:
         cur = db.get_meta("llm_latency") or {}
         old = float(cur.get(tag) or _SEED_LATENCY.get(tag) or seconds)
-        cur[tag] = round(0.6 * old + 0.4 * seconds, 1)
+        w = 0.7 if seconds > old else 0.4
+        cur[tag] = round((1.0 - w) * old + w * seconds, 1)
         db.set_meta("llm_latency", cur)
     except Exception:
         pass
@@ -727,10 +734,10 @@ def _try_external(ent, prompt, role, label, left, errors, pause, db):
     """Un modello gratuito NVIDIA/Groq/OpenRouter (:free) (API compatibile OpenAI). Restituisce i dati JSON o None."""
     key = (os.environ.get(ent["env"]) or "").strip()
     tag = ent["tag"]
-    if not key or left < 20:
+    if not key or left < 18:
         return None
-    limit = ROLE_MAX_LATENCY.get(role, 60)
-    timeout = max(20, min(left - 5, max(limit, _latency(db).get(tag, 0)) * 1.3 if ent.get("slow") else limit * 1.2))
+    ext_cap = {"posts": 45, "podcast": 50, "intel": 60, "sofia": 100}.get(role, 55)
+    timeout = max(18, min(left - 3, ext_cap))
     headers = {"Authorization": f"Bearer {key}"}
     if ent.get("provider") == "openrouter":
         headers["HTTP-Referer"] = "https://bastoncodebro.github.io/schedine-demo/"
@@ -779,9 +786,9 @@ def _try_external(ent, prompt, role, label, left, errors, pause, db):
         except Exception as e:
             errors.append(f"{tag}: {type(e).__name__}: {str(e)[:140]}")
             if "timed out" in str(e).lower() or isinstance(e, TimeoutError):
-                # il tempo misurato lo sposta in fondo alla coda dei compiti che hanno fretta; pausa breve
-                _note_latency(db, tag, timeout)
-                pause(tag, 1800, "troppo lento")
+                # il tempo misurato lo sposta in fondo alla coda dei compiti che hanno fretta; pausa 1h
+                _note_latency(db, tag, max(timeout, time.time() - t0, 75.0))
+                pause(tag, 3600, "troppo lento")
             return None
     return None
 

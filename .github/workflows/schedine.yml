@@ -90,7 +90,7 @@ jobs:
           CLOUD_SECRET: ${{ secrets.CLOUD_SECRET }}
           AI_FORCE: ${{ inputs.forza_ia }}
           RESET_BETS: ${{ inputs.azzera_schedine }}
-        run: python3 cloud_run.py --db state/schedine.db --site site
+        run: python3 -u cloud_run.py --db state/schedine.db --site site
 
       - name: Cifra lo stato
         env:

@@ -11,9 +11,16 @@ import hashlib
 import os
 import re
 import shutil
+import sys
 import time
 import traceback
 from datetime import datetime, timezone
+
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+    except Exception:
+        pass
 
 from schedine import usage
 
@@ -141,6 +148,9 @@ def main():
     s = api.state(engine)
     print("Portafogli:", ", ".join(f"{b['name']} {b['equity']:.2f}" for b in s["bots"]))
     print("Partite aperte:", s["open_events"], "- schedine totali:", s["slips"])
+    tot_s = round(time.time() - t_start, 1)
+    ph_txt = " ".join(f"{k}={v}s" for k, v in phases.items())
+    print(f"[fasi] {ph_txt} totale={tot_s}s")
     all_errors = errors + ([engine.last_error] if engine.last_error and not errors else [])
     health_data = health.compute_health(
         engine.db,

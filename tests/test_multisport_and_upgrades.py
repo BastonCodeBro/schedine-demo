@@ -290,6 +290,32 @@ class TestMultisportAndUpgrades(unittest.TestCase):
         self.assertEqual(multisport._euroleague_season("E", datetime(2026, 12, 17, tzinfo=timezone.utc)), "E2026")
         self.assertEqual(multisport._euroleague_season("U", datetime(2027, 2, 10, tzinfo=timezone.utc)), "U2026")
 
+    def test_timeout_fails_over_immediately_without_url_retry(self):
+        from schedine import ai_agent
+        from schedine.db import DB
+        db = DB(":memory:")
+        calls = []
+
+        def fake_call(key, model, prompt, **kw):
+            calls.append((model, kw.get("use_url_context")))
+            if model == "gemini-3.8-flash":
+                raise TimeoutError("The read operation timed out")
+            return {"ok": True}
+
+        with mock.patch("schedine.ai_agent._list_models", return_value=["gemini-3.8-flash", "gemini-3.6-flash"]), \
+                mock.patch("schedine.ai_agent._call_gemini_model", side_effect=fake_call), \
+                mock.patch("schedine.usage.gemini_cooldowns", return_value={}):
+            data, used = ai_agent.gemini_json(
+                "p", db, cfg={"gemini_api_key": "k"}, role="intel", url_context=True, allow_fallback=False
+            )
+        self.assertEqual(data, {"ok": True})
+        self.assertEqual(used, "gemini-3.6-flash + url")
+        # gemini-3.8-flash deve essere provato UNA sola volta (niente secondo giro senza url_context dopo timeout)
+        self.assertEqual([m for m, _ in calls].count("gemini-3.8-flash"), 1)
+        ai_agent._note_latency(db, "openrouter:slow", 40.0)
+        ai_agent._note_latency(db, "openrouter:slow", 106.0)
+        self.assertGreater(ai_agent._latency(db)["openrouter:slow"], 80.0)
+
 
 if __name__ == "__main__":
     unittest.main()

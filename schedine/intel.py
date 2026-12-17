@@ -317,12 +317,14 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, af_data=None,
     )
     dossiers = dossiers or {}
     saved, model_used = 0, None
+    t_intel = time.time()
+    intel_deadline = min(deadline - 30, t_intel + 210) if deadline else (t_intel + 210)
     for i in range(0, len(chosen), BATCH):
-        if deadline and time.time() >= deadline - 30:
-            print("[intel] fermo per budget temporale globale")
+        if time.time() >= intel_deadline:
+            print("[intel] fermo per budget temporale")
             break
         if i > 0:
-            time.sleep(4)
+            time.sleep(2)
         batch = chosen[i:i + BATCH]
         t_try = time.time()
         for ev in batch:
@@ -333,7 +335,7 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, af_data=None,
             for n, ev in enumerate(batch, 1)
         )
         has_urls = any(_trusted_url(u) for ev in batch for u in ((infos.get(ev["id"]) or {}).get("urls") or []))
-        batch_budget = min(300, max(30, int(deadline - time.time() - 10))) if deadline else 300
+        batch_budget = min(90, max(25, int(intel_deadline - time.time())))
         data, info = gemini_json(
             PROMPT.format(matches=text, calibration=cal_note, search_hint=search_hint),
             db, cfg, search=True, label="intel", budget_s=batch_budget, role="intel", url_context=has_urls,
