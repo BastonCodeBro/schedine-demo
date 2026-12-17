@@ -608,11 +608,12 @@ let mmState = null; // {eventId, espnId, tab, meta, summary}
 
 const PLAY_LEAGUES = [["", "Tutti"], ["__sport:soccer", "⚽ Calcio"], ["__sport:basketball", "🏀 Basket"], ["__sport:tennis", "🎾 Tennis"],
                       ["730", "Serie A"], ["3931", "Serie B"], ["700", "Premier"], ["740", "LaLiga"],
-                      ["720", "Bundesliga"], ["710", "Ligue 1"], ["775", "Champions"], ["nba", "NBA"], ["atp", "ATP"], ["wta", "WTA"]];
+                      ["720", "Bundesliga"], ["710", "Ligue 1"], ["775", "Champions"],
+                      ["nba", "NBA"], ["euroleague", "Eurolega"], ["eurocup", "EuroCup"], ["atp", "ATP"], ["wta", "WTA"]];
 const TOP_SET = new Set(["730", "3931", "700", "740", "720", "710", "775", "776", "20296", "725", "715", "630",
                          "3914", "3921", "3927", "3918", "3954", "3901", "3955", "745", "770", "735", "3946",
-                         "nba", "ncaab", "atp", "wta"]);
-const TOP_ORDER = ["730", "775", "700", "740", "720", "710", "nba", "atp", "wta", "776", "20296", "3931", "3914", "725", "715", "3946", "3901", "630", "745", "770"];
+                         "nba", "euroleague", "eurocup", "ncaab", "wnba", "nbl", "fiba", "atp", "wta"]);
+const TOP_ORDER = ["730", "775", "700", "740", "720", "710", "nba", "euroleague", "eurocup", "atp", "wta", "776", "20296", "3931", "3914", "725", "715", "3946", "3901", "630", "745", "770"];
 
 // Altezza reale dell'intestazione (serve alla chat a schermo intero su telefono)
 function syncTopH() {

@@ -647,6 +647,19 @@ def dossier_guardrail(dossier, intel_item, market, sel, odds, model_p=None, mark
         parts = [p for p in sel.lower().split() if len(p) >= 4]
         if all_inj and (sel.lower() in all_inj or (parts and parts[-1] in all_inj)):
             return False, 0.0, [f"marcatore {sel} tra gli assenti/infortunati"]
+        # Blocca anche marcatori in panchina / fuori dagli 11 titolari quando escono le formazioni ufficiali
+        benched = list(dos.get("benched_scorers_home") or ()) + list(dos.get("benched_scorers_away") or ())
+        for b in benched:
+            bn = str((b or {}).get("name") or "").lower()
+            if bn and (bn == sel.lower() or (parts and parts[-1] in bn)):
+                return False, 0.0, [f"marcatore {sel} in panchina nelle formazioni ufficiali"]
+        lu = dos.get("lineups")
+        if isinstance(lu, dict):
+            xi_all = [str(p).lower() for s in ("home", "away") for p in ((lu.get(s) or {}).get("xi") or [])]
+            if len(xi_all) >= 18:
+                in_xi = any(sel.lower() in x or (parts and parts[-1] in x) for x in xi_all)
+                if not in_xi:
+                    return False, 0.0, [f"marcatore {sel} non presente negli 11 titolari ufficiali"]
         if odds > 5.0:
             return False, 0.0, ["marcatore a quota troppo alta"]
         return True, 0.0, warnings

@@ -312,6 +312,75 @@ def add_scorer_markets(odds, lh, la, home_scorers=None, away_scorers=None, margi
     return meta
 
 
+def _player_in_xi(name, xi_list):
+    """True se il giocatore compare negli 11 titolari ufficiali (match esatto o cognome + iniziale)."""
+    target = _norm_player(name)
+    if not target or not xi_list:
+        return False
+    t_parts = target.split()
+    t_last = t_parts[-1] if t_parts else ""
+    for raw in xi_list:
+        nx = _norm_player(raw)
+        if not nx:
+            continue
+        if nx == target:
+            return True
+        x_parts = nx.split()
+        if t_last and len(t_last) >= 4 and x_parts and x_parts[-1] == t_last:
+            if len(t_parts) == 1 or len(x_parts) == 1 or t_parts[0][0] == x_parts[0][0]:
+                return True
+    return False
+
+
+def refresh_scorers_with_lineups(odds, extra, lineups, margin=0.10):
+    """Aggiorna il mercato SCORER appena escono le formazioni ufficiali: rimuove chi parte in panchina/tribuna
+    e ricalcola leggermente le quote dei titolari confermati. Restituisce la nuova mappa scorers o None."""
+    if not isinstance(lineups, dict) or not isinstance(odds, dict):
+        return None
+    lh = (extra or {}).get("lh")
+    la = (extra or {}).get("la")
+    sc_meta = (extra or {}).get("scorers") or {}
+    if not sc_meta or not lh or not la:
+        return None
+    xi_by_side = {
+        "home": (lineups.get("home") or {}).get("xi") or [],
+        "away": (lineups.get("away") or {}).get("xi") or [],
+    }
+    if not xi_by_side["home"] and not xi_by_side["away"]:
+        return None
+    new_sc_odds = {}
+    new_meta = {}
+    for side, lam in (("home", float(lh)), ("away", float(la))):
+        xi = xi_by_side[side]
+        side_items = [(n, info) for n, info in sc_meta.items() if (info or {}).get("side") == side]
+        if not side_items:
+            continue
+        if xi:
+            kept = [(n, info) for n, info in side_items if _player_in_xi(n, xi)]
+            # Leggera redistribuzione dello share ai titolari effettivi se manca qualche bomber
+            old_sum = sum(float(i.get("share") or 0) for _, i in side_items)
+            new_sum = sum(float(i.get("share") or 0) for _, i in kept)
+            boost = min(1.22, old_sum / new_sum) if (new_sum > 0.05 and old_sum > new_sum) else 1.0
+        else:
+            kept = side_items
+            boost = 1.0
+        for name, info in kept:
+            share = min(0.42, float(info.get("share") or 0.0) * boost)
+            p = 1.0 - math.exp(-lam * share)
+            if not 0.08 <= p <= 0.74:
+                continue
+            price = round(max(1.30, min(15.0, 1.0 / (p * (1.0 + margin)))), 2)
+            # Preserva eventuali bookmaker reali se presenti, aggiorna EST_BOOK
+            prev_books = dict((odds.get("SCORER") or {}).get(name) or {})
+            prev_books[EST_BOOK] = price
+            new_sc_odds[name] = prev_books
+            new_meta[name] = {"side": side, "share": round(share, 4), "xi": bool(xi)}
+    if new_sc_odds:
+        odds["SCORER"] = new_sc_odds
+        return new_meta
+    return None
+
+
 def settle_leg(mkt, sel, score):
     """Esito di una selezione dato il punteggio: 'won', 'lost' o 'void'."""
     if not score:

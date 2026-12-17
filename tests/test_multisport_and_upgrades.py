@@ -250,6 +250,46 @@ class TestMultisportAndUpgrades(unittest.TestCase):
         f_sports = {leg.event["sport"] for leg in slips_f[0][1]}
         self.assertGreaterEqual(len(f_sports), 2)
 
+    def test_scorers_lineup_refresh_and_benched_guardrail(self):
+        from schedine.dossier import dossier_guardrail
+        odds = {
+            "SCORER": {
+                "Lautaro Martinez": {markets.EST_BOOK: 2.30},
+                "Marcus Thuram": {markets.EST_BOOK: 2.80},
+                "Mehdi Taremi": {markets.EST_BOOK: 3.10},
+            }
+        }
+        extra = {
+            "lh": 2.0,
+            "la": 0.9,
+            "scorers": {
+                "Lautaro Martinez": {"side": "home", "share": 0.30},
+                "Marcus Thuram": {"side": "home", "share": 0.24},
+                "Mehdi Taremi": {"side": "home", "share": 0.16},
+            },
+        }
+        lineups = {
+            "home": {"xi": ["Yann Sommer", "Lautaro Martinez", "Marcus Thuram", "Nicolo Barella", "Federico Dimarco",
+                            "Alessandro Bastoni", "Hakan Calhanoglu", "Henrikh Mkhitaryan", "Denzel Dumfries", "Stefan de Vrij", "Benjamin Pavard"]},
+            "away": {"xi": ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10", "P11"]},
+        }
+        new_meta = markets.refresh_scorers_with_lineups(odds, extra, lineups)
+        self.assertIsNotNone(new_meta)
+        self.assertIn("Lautaro Martinez", odds["SCORER"])
+        self.assertNotIn("Mehdi Taremi", odds["SCORER"])  # in panchina -> rimosso
+        self.assertTrue(new_meta["Lautaro Martinez"]["xi"])
+
+        dos = {"lineups": lineups, "benched_scorers_home": [{"name": "Mehdi Taremi", "share": 0.16}]}
+        ok_xi, _, _ = dossier_guardrail(dos, None, "SCORER", "Lautaro Martinez", 2.15)
+        ok_bench, _, why = dossier_guardrail(dos, None, "SCORER", "Mehdi Taremi", 3.10)
+        self.assertTrue(ok_xi)
+        self.assertFalse(ok_bench)
+        self.assertTrue(any("panchina" in w or "titolari" in w for w in why))
+
+    def test_euroleague_season_helper(self):
+        self.assertEqual(multisport._euroleague_season("E", datetime(2026, 12, 17, tzinfo=timezone.utc)), "E2026")
+        self.assertEqual(multisport._euroleague_season("U", datetime(2027, 2, 10, tzinfo=timezone.utc)), "U2026")
+
 
 if __name__ == "__main__":
     unittest.main()

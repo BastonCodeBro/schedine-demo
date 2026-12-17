@@ -346,7 +346,7 @@ def _catalog_markets():
     return list(PLAY_MARKETS) + rest
 TOP_LEAGUES = {"700", "740", "730", "720", "710", "775", "776", "20296", "715", "725", "3907", "3911",
                "770", "760", "630", "3931", "3914", "3921", "3927", "3918", "3954", "3901", "3955",
-               "nba", "ncaab", "atp", "wta"}
+               "nba", "euroleague", "eurocup", "ncaab", "wnba", "nbl", "fiba", "atp", "wta"}
 
 
 def events_catalog(engine, logos_map=None):
@@ -371,6 +371,8 @@ def events_catalog(engine, logos_map=None):
     seen_mkts = set(all_mkts)
     for ev in events:
         ev_odds = ev.get("odds") or {}
+        ex = ev.get("extra") or {}
+        sc_meta = ex.get("scorers") or {}
         mkts = {}
         # Include sia i mercati standard sia linee dinamiche Basket/Tennis (es. AH-4.5, OU224.5)
         order_mkts = list(all_mkts) + [m for m in ev_odds if m not in seen_mkts]
@@ -384,14 +386,20 @@ def events_catalog(engine, logos_map=None):
                     continue
                 book, price = max(books.items(), key=lambda kv: kv[1])
                 if price and price > 1.0:
-                    packed[sel] = {"o": round(float(price), 2), "b": book, "e": (book == EST_BOOK)}
+                    entry = {"o": round(float(price), 2), "b": book, "e": (book == EST_BOOK)}
+                    if mkt == "SCORER":
+                        si = sc_meta.get(sel) or {}
+                        if si.get("side") in ("home", "away"):
+                            entry["sd"] = "H" if si["side"] == "home" else "A"
+                        if si.get("xi"):
+                            entry["xi"] = True
+                    packed[sel] = entry
             if packed:
                 mkts[mkt] = packed
                 seen_mkts.add(mkt)
         if "1X2" not in mkts and "ML" not in mkts:
             continue
         dos = dos_map.get(ev["id"]) or {}
-        ex = ev.get("extra") or {}
         sp = ev.get("sport") or ex.get("sport") or "soccer"
         out.append({
             "id": ev["id"],

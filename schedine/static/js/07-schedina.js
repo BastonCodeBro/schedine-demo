@@ -92,8 +92,11 @@ function renderEvents() {
     const extraMkts = open ? Object.entries(ev.odds).filter(([m]) => m !== primaryMkt).map(([mkt, sels]) =>
       `<div class="mkt-grp"><div class="mkt-lbl">${esc(labels[mkt] || mkt)}</div><div class="mkt-pills">${Object.entries(sels).map(([sel, pk]) => {
         const on = p && p.market === mkt && p.selection === sel;
+        const scMeta = mkt === "SCORER"
+          ? (pk.sd === "H" ? ` · ${ev.home.split(" ")[0]}` : pk.sd === "A" ? ` · ${ev.away.split(" ")[0]}` : "") + (pk.xi ? " ✓XI" : "")
+          : "";
         return `<button type="button" class="qbtn ${on ? "on" : ""}" data-ev="${esc(ev.id)}" data-m="${esc(mkt)}" data-s="${esc(sel)}">
-          <span>${esc(sel)}${pk.e ? " · stima" : ""}</span><b>${odd(pk.o)}</b></button>`;
+          <span>${esc(sel + scMeta)}${pk.e ? " · stima" : ""}</span><b>${odd(pk.o)}</b></button>`;
       }).join("")}</div></div>`
     ).join("") : "";
     const wBadge = weatherPill(ev.weather);

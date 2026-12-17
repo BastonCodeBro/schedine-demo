@@ -11,8 +11,16 @@ const FINAL = new Set(["STATUS_FULL_TIME", "STATUS_FINAL", "STATUS_FINAL_OT"]);
 const EXTRA = new Set(["STATUS_FINAL_AET", "STATUS_FINAL_PEN", "STATUS_END_OF_EXTRATIME"]);
 const DEAD = new Set(["STATUS_POSTPONED", "STATUS_CANCELED", "STATUS_CANCELLED", "STATUS_ABANDONED", "STATUS_FORFEIT", "STATUS_SUSPENDED", "STATUS_WALKOVER", "STATUS_RETIRED"]);
 const ESPN = "https://site.api.espn.com/apis/site/v2/sports/soccer/all";
-const ESPN_NBA = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba";
-const ESPN_NCAAB = "https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball";
+const ESPN_BASKET_SLUGS: Record<string, string> = {
+  nba: "nba",
+  ncaab: "mens-college-basketball",
+  wnba: "wnba",
+  ncaaw: "womens-college-basketball",
+  gleague: "nba-development",
+  nbl: "nbl",
+  fiba: "fiba",
+};
+const EUROLEAGUE_API = "https://api-live.euroleague.net/v2/competitions";
 const ESPN_ATP = "https://site.api.espn.com/apis/site/v2/sports/tennis/atp/scoreboard";
 const ESPN_WTA = "https://site.api.espn.com/apis/site/v2/sports/tennis/wta/scoreboard";
 const ESPN_HEADERS = { "User-Agent": "Mozilla/5.0 CombiBet/2.0", "Accept": "application/json" };
@@ -371,10 +379,27 @@ Deno.serve(async (req: Request) => {
       }
       let parsed: { dead?: boolean; score?: Score | null } | null = null;
       try {
-        if (eventId.startsWith("espn-nba-") || eventId.startsWith("espn-ncaab-")) {
-          const isNba = eventId.startsWith("espn-nba-");
-          const rawId = eventId.replace(/^espn-(nba|ncaab)-/, "");
-          const r = await fetch(`${isNba ? ESPN_NBA : ESPN_NCAAB}/summary?event=${encodeURIComponent(rawId)}`, {
+        const bMatch = /^espn-(nba|ncaab|wnba|ncaaw|gleague|nbl|fiba)-(.+)$/.exec(eventId);
+        const elMatch = /^(el|ec)-([EU]\d{4})-(\d+)$/.exec(eventId);
+        if (elMatch) {
+          const comp = elMatch[1] === "el" ? "E" : "U";
+          const r = await fetch(`${EUROLEAGUE_API}/${comp}/seasons/${encodeURIComponent(elMatch[2])}/games/${encodeURIComponent(elMatch[3])}`, {
+            headers: ESPN_HEADERS,
+            signal: AbortSignal.timeout(8000),
+          });
+          if (r.ok) {
+            const g = await r.json();
+            if (g?.played && g?.local?.score != null && g?.road?.score != null) {
+              const hNum = Number(g.local.score), aNum = Number(g.road.score);
+              if (Number.isInteger(hNum) && Number.isInteger(aNum) && hNum >= 0 && aNum >= 0) {
+                parsed = { score: { h: hNum, a: aNum, hth: null, hta: null } };
+              }
+            }
+          } else if (diag.length < 5) diag.push(`${eventId}:http${r.status}`);
+        } else if (bMatch) {
+          const slug = ESPN_BASKET_SLUGS[bMatch[1]];
+          const rawId = bMatch[2];
+          const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/basketball/${slug}/summary?event=${encodeURIComponent(rawId)}`, {
             headers: ESPN_HEADERS,
             signal: AbortSignal.timeout(8000),
           });

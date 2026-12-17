@@ -404,7 +404,8 @@ class EspnProvider:
         }
 
     def _fetch_team_scorers(self, slug, tid):
-        """Legge la rosa ESPN e stima la quota gol dei 6 giocatori piu' pericolosi. Ritorna None su errore di rete."""
+        """Legge la rosa ESPN e stima la quota gol degli 8 giocatori piu' pericolosi (usando titolarita' starts,
+        tiri totali, tiri in porta, gol e assist). Ritorna None su errore di rete."""
         if not slug or not tid:
             return []
         data = _fetch(ROSTER_URL.format(slug=slug, tid=tid))
@@ -413,7 +414,7 @@ class EspnProvider:
         athletes = data.get("athletes") or []
         if not athletes:
             return []
-        pos_prior = {"F": 1.4, "M": 0.55, "D": 0.12, "G": 0.0}
+        pos_prior = {"F": 1.45, "M": 0.55, "D": 0.12, "G": 0.0}
         scored = []
         max_apps = 1.0
         for a in athletes:
@@ -430,30 +431,35 @@ class EspnProvider:
                         stats[st["name"]] = float(st.get("value") or 0.0)
             goals = stats.get("totalGoals", 0.0)
             apps = stats.get("appearances", 0.0)
+            sub_ins = stats.get("subIns", 0.0)
+            starts = max(0.0, apps - sub_ins)
             sot = stats.get("shotsOnTarget", 0.0)
+            shots = stats.get("totalShots", 0.0)
+            assists = stats.get("goalAssists", 0.0)
             if apps > max_apps:
                 max_apps = apps
-            scored.append((name, pos, goals, apps, sot))
+            scored.append((name, pos, goals, apps, starts, sot, shots, assists))
         if not scored:
             return []
         weights = []
         tot_w = 0.0
-        for name, pos, goals, apps, sot in scored:
+        for name, pos, goals, apps, starts, sot, shots, assists in scored:
             prior = pos_prior.get(pos, 0.3)
-            # giocatori regolari pesano di piu' di chi ha pochissime presenze
-            play_rate = max(0.25, min(1.0, (apps + 2.0) / (max_apps + 2.0))) if max_apps >= 3 else 0.75
-            w = (goals * 1.35 + sot * 0.14 + prior) * play_rate
+            # Distingue i titolari veri (starts) da chi entra spesso solo negli ultimi minuti (subIns)
+            eff_apps = starts + 0.35 * max(0.0, apps - starts)
+            play_rate = max(0.20, min(1.0, (eff_apps + 1.5) / (max_apps + 1.5))) if max_apps >= 3 else 0.75
+            w = (goals * 1.40 + sot * 0.16 + shots * 0.04 + assists * 0.12 + prior) * play_rate
             if w > 0:
-                weights.append((w, name, pos, int(goals), int(apps)))
+                weights.append((w, name, pos, int(goals), int(apps), int(starts)))
                 tot_w += w
         if tot_w <= 0:
             return []
         weights.sort(reverse=True)
         out = []
-        for w, name, pos, goals, apps in weights[:6]:
-            # share realistica (max 0.36 per singolo attaccante)
-            share = min(0.36, max(0.06, (w / tot_w) * 1.15))
-            out.append({"name": name, "pos": pos, "goals": goals, "apps": apps, "share": round(share, 4)})
+        for w, name, pos, goals, apps, starts in weights[:8]:
+            # share realistica (max 0.38 per singolo bomber titolare)
+            share = min(0.38, max(0.06, (w / tot_w) * 1.18))
+            out.append({"name": name, "pos": pos, "goals": goals, "apps": apps, "starts": starts, "share": round(share, 4)})
         return out
 
     def _load_scorers_for_events(self, events, ratings=None):
@@ -706,15 +712,30 @@ class EspnProvider:
             return ev_id, _extract_lineups(data)
 
         updates = []
+        ev_by_id = {ev["id"]: ev for ev in events or ()}
+        odds_updates = []
+        extra_updates = []
+        from ..markets import refresh_scorers_with_lineups
         with ThreadPoolExecutor(max_workers=4) as pool:
             for ev_id, lu in pool.map(_one, todo[: int(max_calls)]):
                 if lu:
                     updates.append((json.dumps(lu, ensure_ascii=False, separators=(",", ":")), ev_id))
+                    ev = ev_by_id.get(ev_id)
+                    if ev and ev.get("odds"):
+                        new_meta = refresh_scorers_with_lineups(ev["odds"], ev.get("extra") or {}, lu)
+                        if new_meta is not None:
+                            ev["extra"]["scorers"] = new_meta
+                            odds_updates.append((json.dumps(ev["odds"], separators=(",", ":")), ev_id))
+                            extra_updates.append((json.dumps(ev["extra"]), ev_id))
         if updates:
             with self.db.lock:
                 self.db.conn.executemany("UPDATE events SET lineups_json=? WHERE id=?", updates)
+                if odds_updates:
+                    self.db.conn.executemany("UPDATE event_odds SET odds_json=? WHERE event_id=?", odds_updates)
+                if extra_updates:
+                    self.db.conn.executemany("UPDATE events SET extra_json=? WHERE id=?", extra_updates)
                 self.db.conn.commit()
-            print(f"[espn] formazioni ufficiali salvate: {len(updates)}")
+            print(f"[espn] formazioni ufficiali salvate: {len(updates)} (quote marcatori aggiornate: {len(odds_updates)})")
         return len(updates)
 
     def resolve(self):

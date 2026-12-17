@@ -168,15 +168,31 @@ class Elena(Bot):
 
 class Rocco(Bot):
     id, name, nick = "bomber", "Rocco", "il Bomber"
-    description = ("Ex centravanti di provincia, vive per il gol: gioca solo Over, GG e squadre che segnano "
-                   "tanto. Uno 0-0 per lui e' un insulto al calcio.")
+    description = ("Ex centravanti di provincia, vive per il gol: gioca Over, GG, squadre che segnano tanto "
+                   "e i migliori marcatori titolari quando l'attacco gira forte. Uno 0-0 per lui e' un insulto al calcio.")
     daily_max = 2
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
+        from ..dossier import dossier_guardrail
         ok = {("OU2.5", "Over"): 0.55, ("GGNG", "GG"): 0.56, ("OU3.5", "Over"): 0.40, ("HOU1.5", "Over"): 0.50,
               ("AOU1.5", "Over"): 0.48, ("MG", "2-4"): 0.55}
+        dossiers = ctx.get("dossiers") or {}
+        intel = ctx.get("intel") or {}
         scored = []
-        for c in _quirky_pool(cands, used, ctx, odds=(1.40, 3.2)):
+        for c in _quirky_pool(cands, used, ctx, odds=(1.40, 3.2), prefer_real=False):
+            if c.market == "SCORER":
+                ex = c.event.get("extra") or {}
+                sc_info = (ex.get("scorers") or {}).get(c.sel) or {}
+                lam = float(ex.get("lh" if sc_info.get("side") == "home" else "la") or 0.0)
+                share = float(sc_info.get("share") or 0.0)
+                if lam < 1.55 or share < 0.22 or not 1.75 <= c.odds <= 3.10:
+                    continue
+                g_ok, _, _ = dossier_guardrail(dossiers.get(c.event["id"]), intel.get(c.event["id"]),
+                                               c.market, c.sel, c.odds)
+                if not g_ok:
+                    continue
+                scored.append((_prob(c) * c.odds + (0.08 if sc_info.get("xi") else 0.0) + rng.random() * 0.12, c))
+                continue
             need = ok.get((c.market, c.sel))
             if need and _prob(c) >= need:
                 scored.append((_prob(c) * c.odds + rng.random() * 0.15, c))
@@ -184,7 +200,9 @@ class Rocco(Bot):
         legs = [x[1] for x in _unique_by_event(scored, lambda x: x[1])[:3]]
         if len(legs) < 2:
             return []
-        return [_quirky_slip(bankroll, 0.013, legs, "Solo gol: dove si segna, io ci sono",
+        has_sc = any(c.market == "SCORER" for c in legs)
+        msg = "Solo gol e bomber in area: dove si segna, io ci sono" if has_sc else "Solo gol: dove si segna, io ci sono"
+        return [_quirky_slip(bankroll, 0.013, legs, msg,
                              kind_label=f"{_multi_label(len(legs))} del Bomber", cap=0.018)]
 
 

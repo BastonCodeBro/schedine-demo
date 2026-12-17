@@ -46,6 +46,7 @@ LEAGUE_MAP = {
     "750": "soccer_japan_j_league", "3906": "soccer_australia_aleague",
     # Basket (multi-sport)
     "nba": "basketball_nba", "ncaab": "basketball_ncaab", "euroleague": "basketball_euroleague",
+    "wnba": "basketball_wnba", "ncaaw": "basketball_wncaab", "nbl": "basketball_nbl",
 }
 # Il nome del campionato (ESPN) serve quando l'id non e' nella mappa o cambia da una stagione all'altra
 NAME_HINTS = {

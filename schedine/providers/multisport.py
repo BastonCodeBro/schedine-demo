@@ -17,8 +17,20 @@ NBA_SB = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboar
 NBA_SUMMARY = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event={eid}"
 NCAAB_SB = "https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard"
 NCAAB_SUMMARY = "https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/summary?event={eid}"
+ESPN_BASKET_SB = "https://site.api.espn.com/apis/site/v2/sports/basketball/{slug}/scoreboard"
+EUROLEAGUE_GAMES = "https://api-live.euroleague.net/v2/competitions/{comp}/seasons/{season}/games?limit=400"
+EUROLEAGUE_GAME = "https://api-live.euroleague.net/v2/competitions/{comp}/seasons/{season}/games/{code}"
 ATP_SB = "https://site.api.espn.com/apis/site/v2/sports/tennis/atp/scoreboard"
 WTA_SB = "https://site.api.espn.com/apis/site/v2/sports/tennis/wta/scoreboard"
+
+# Ulteriori leghe basket disponibili gratuitamente su ESPN: (espn_slug, id_prefix, league_key, label, country, require_odds, max_games)
+EXTRA_ESPN_BASKET = (
+    ("wnba", "wnba", "wnba", "WNBA", "USA", False, 16),
+    ("womens-college-basketball", "ncaaw", "ncaaw", "NCAA Basket F", "USA", True, 16),
+    ("nba-development", "gleague", "gleague", "NBA G League", "USA", False, 14),
+    ("nbl", "nbl", "nbl", "NBL Australia", "Australia", False, 12),
+    ("fiba", "fiba", "fiba", "FIBA Basket", "Mondo", False, 12),
+)
 
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; CombiBet/2.0)"}
 DEAD_STATUSES = {
@@ -212,7 +224,6 @@ def _extract_nba_summary(data, home_id, away_id):
         out["pickcenter"] = data["pickcenter"]
 
     return out
-
 
 def _fetch_nba_games(db, now, horizon_h=96):
     """Scarica gare NBA (ieri per back-to-back + oggi..+3gg) e arricchisce le imminenti col summary."""
@@ -415,6 +426,224 @@ def _fetch_ncaab_games(now, horizon_h=48, max_games=20):
     return out
 
 
+def _fetch_espn_basket_league(slug, prefix, league_key, league_name, country, now, horizon_h=72, require_odds=False, max_games=14):
+    """Scarica gare imminenti da una lega basket ESPN aggiuntiva (WNBA, NCAAW, G League, NBL, FIBA)."""
+    days = [now, now + timedelta(days=1), now + timedelta(days=2)]
+    base = ESPN_BASKET_SB.format(slug=slug)
+    out, seen = [], set()
+    for day in days:
+        if len(out) >= max_games:
+            break
+        data = _fetch(f"{base}?dates={day:%Y%m%d}&limit=60", timeout=10)
+        for e in (data or {}).get("events") or []:
+            if len(out) >= max_games:
+                break
+            try:
+                if (e.get("status") or {}).get("type", {}).get("state") != "pre":
+                    continue
+                comp = e["competitions"][0]
+                if require_odds and not comp.get("odds"):
+                    continue
+                kick = datetime.strptime(e["date"][:16], "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
+                if kick <= now or kick > now + timedelta(hours=horizon_h):
+                    continue
+                hc = next(t for t in comp["competitors"] if t.get("homeAway") == "home")
+                ac = next(t for t in comp["competitors"] if t.get("homeAway") == "away")
+                ev_id = f"espn-{prefix}-{e['id']}"
+                if ev_id in seen:
+                    continue
+                seen.add(ev_id)
+                h_rec = ((hc.get("records") or [{}])[0] or {}).get("summary", "")
+                a_rec = ((ac.get("records") or [{}])[0] or {}).get("summary", "")
+                h_wp, a_wp = _parse_wl(h_rec), _parse_wl(a_rec)
+                p_fb = 0.55 if (h_wp is None or a_wp is None) else max(0.18, min(0.84, 0.55 + 0.6 * (h_wp - a_wp)))
+                out.append({
+                    "id": ev_id,
+                    "provider": "real",
+                    "sport": "basketball",
+                    "league_key": league_key,
+                    "league": league_name,
+                    "country": country,
+                    "home": hc["team"]["displayName"],
+                    "away": ac["team"]["displayName"],
+                    "kickoff": kick.strftime("%Y-%m-%dT%H:%M:00Z"),
+                    "odds": _parse_basket_odds(comp, p_home_fallback=p_fb),
+                    "extra": {
+                        "sport": "basketball",
+                        "espn_sport_path": f"basketball/{slug}",
+                        "espn_id": str(e["id"]),
+                        "date": e["date"][:10],
+                        "league_slug": f"basketball.{slug}",
+                        "home_id": str(hc["team"]["id"]),
+                        "away_id": str(ac["team"]["id"]),
+                        "home_logo": hc["team"].get("logo", ""),
+                        "away_logo": ac["team"].get("logo", ""),
+                        "home_rec": h_rec,
+                        "away_rec": a_rec,
+                        "home_win_pct": round(h_wp, 3) if h_wp is not None else None,
+                        "away_win_pct": round(a_wp, 3) if a_wp is not None else None,
+                    },
+                })
+            except Exception:
+                continue
+    return out
+
+
+def _euroleague_season(comp, now):
+    yr = now.year if now.month >= 8 else now.year - 1
+    return f"{comp}{yr}"
+
+
+def _fetch_euroleague_comp(comp, prefix, league_key, league_name, now, horizon_h=120):
+    """Scarica calendario, forma, W-L, riposo e H2H da Euroleague / EuroCup API ufficiale (gratuita)."""
+    season = _euroleague_season(comp, now)
+    data = _fetch(EUROLEAGUE_GAMES.format(comp=comp, season=season), timeout=14)
+    games = (data or {}).get("data") or []
+    if not games:
+        return []
+
+    # Indicizza partite gia' giocate nella stagione per statistiche W-L, ultime 5, B2B e H2H
+    history = {}   # club_code -> list of (dt_str, pf, pa, won)
+    h2h_map = {}   # frozenset({c1, c2}) -> list of (date, h_name, hs, a_name, as)
+    for g in games:
+        if not g.get("played"):
+            continue
+        loc = g.get("local") or {}
+        rd = g.get("road") or {}
+        lc = (loc.get("club") or {}).get("code") or ""
+        rc = (rd.get("club") or {}).get("code") or ""
+        ls, rs = loc.get("score"), rd.get("score")
+        dt = str(g.get("utcDate") or g.get("date") or "")[:16]
+        if not lc or not rc or ls is None or rs is None:
+            continue
+        try:
+            ls, rs = int(ls), int(rs)
+        except (TypeError, ValueError):
+            continue
+        history.setdefault(lc, []).append((dt, ls, rs, ls > rs))
+        history.setdefault(rc, []).append((dt, rs, ls, rs > ls))
+        h2h_map.setdefault(frozenset((lc, rc)), []).append(
+            f"{(loc.get('club') or {}).get('abbreviatedName') or lc} {ls}-{rs} {(rd.get('club') or {}).get('abbreviatedName') or rc}"
+        )
+
+    for lst in history.values():
+        lst.sort(key=lambda x: x[0])
+
+    def _team_summary(code, kick_dt):
+        lst = history.get(code) or []
+        if not lst:
+            return "", None, {}, None, False
+        wins = sum(1 for x in lst if x[3])
+        losses = len(lst) - wins
+        rec = f"{wins}-{losses}"
+        wp = wins / len(lst)
+        last5 = lst[-5:]
+        ppg5 = round(sum(x[1] for x in last5) / len(last5), 1)
+        pa5 = round(sum(x[2] for x in last5) / len(last5), 1)
+        form5 = "".join("W" if x[3] else "L" for x in last5)
+        st = {"n": len(last5), "ppg5": ppg5, "pa5": pa5, "margin5": round(ppg5 - pa5, 1), "form5": form5}
+        rest_days, b2b = None, False
+        try:
+            last_dt = datetime.strptime(lst[-1][0][:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            rest_days = max(1, (kick_dt.date() - last_dt.date()).days)
+            b2b = rest_days <= 1
+        except Exception:
+            pass
+        return rec, round(wp, 3), st, rest_days, b2b
+
+    out, seen = [], set()
+    for g in games:
+        if g.get("played"):
+            continue
+        dt_raw = str(g.get("utcDate") or g.get("date") or "")
+        if len(dt_raw) < 16:
+            continue
+        try:
+            kick = datetime.strptime(dt_raw[:16], "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
+        except Exception:
+            continue
+        if kick <= now or kick > now + timedelta(hours=horizon_h):
+            continue
+        loc = g.get("local") or {}
+        rd = g.get("road") or {}
+        lc = loc.get("club") or {}
+        rc = rd.get("club") or {}
+        home = (lc.get("name") or "").strip()
+        away = (rc.get("name") or "").strip()
+        gcode = g.get("gameCode")
+        if not home or not away or gcode is None:
+            continue
+        ev_id = f"{prefix}-{season}-{gcode}"
+        if ev_id in seen:
+            continue
+        seen.add(ev_id)
+
+        h_code, a_code = lc.get("code") or "", rc.get("code") or ""
+        h_rec, h_wp, h_st, h_rest, h_b2b = _team_summary(h_code, kick)
+        a_rec, a_wp, a_st, a_rest, a_b2b = _team_summary(a_code, kick)
+
+        # Stima ML + Spread + Totale coerenti con media punti Eurolega (~162 pts) in attesa di The Odds API
+        p_home = 0.57
+        if h_wp is not None and a_wp is not None:
+            p_home = max(0.18, min(0.85, 0.57 + 0.60 * (h_wp - a_wp)))
+        odds = {"ML": _est_two_way(p_home)}
+        if h_st.get("n") and a_st.get("n"):
+            exp_tot = 0.5 * (h_st["ppg5"] + h_st["pa5"] + a_st["ppg5"] + a_st["pa5"])
+            tot_line = round(exp_tot * 2) / 2
+            if tot_line == int(tot_line):
+                tot_line += 0.5
+            if 125.5 <= tot_line <= 205.5:
+                odds[f"OU{tot_line:g}"] = {
+                    "Over": {EST_BOOK: 1.87},
+                    "Under": {EST_BOOK: 1.87},
+                }
+            exp_margin = 0.5 * (h_st["margin5"] - a_st["margin5"]) + 3.0
+            sp_line = -round(exp_margin) - 0.5 if exp_margin >= 0 else round(abs(exp_margin)) + 0.5
+            if abs(sp_line) <= 18.5:
+                odds[f"AH{sp_line:+g}"] = {"1": {EST_BOOK: 1.87}, "2": {EST_BOOK: 1.87}}
+
+        h2h_list = h2h_map.get(frozenset((h_code, a_code))) or []
+        h2h_obj = {"n": len(h2h_list), "summary": "; ".join(h2h_list[-3:]), "recent": h2h_list[-3:]} if h2h_list else None
+        h_logo = (lc.get("images") or {}).get("crest") or ""
+        a_logo = (rc.get("images") or {}).get("crest") or ""
+        out.append({
+            "id": ev_id,
+            "provider": "real",
+            "sport": "basketball",
+            "league_key": league_key,
+            "league": league_name,
+            "country": "Europa",
+            "home": home,
+            "away": away,
+            "kickoff": kick.strftime("%Y-%m-%dT%H:%M:00Z"),
+            "odds": odds,
+            "extra": {
+                "sport": "basketball",
+                "el_comp": comp,
+                "el_season": season,
+                "el_code": int(gcode),
+                "date": dt_raw[:10],
+                "league_slug": f"basketball.{league_key}",
+                "home_id": h_code,
+                "away_id": a_code,
+                "home_logo": h_logo,
+                "away_logo": a_logo,
+                "home_rec": h_rec,
+                "away_rec": a_rec,
+                "home_win_pct": h_wp,
+                "away_win_pct": a_wp,
+                "home_stats": h_st,
+                "away_stats": a_st,
+                "home_b2b": h_b2b,
+                "away_b2b": a_b2b,
+                "home_rest_days": h_rest,
+                "away_rest_days": a_rest,
+                "h2h": h2h_obj,
+            },
+        })
+    return out
+
+
 def _detect_surface(tourney_name):
     low = str(tourney_name or "").lower()
     if any(k in low for k in ("roland", "french", "rome", "roma", "madrid", "monte", "barcelona", "clay", "terra", "hamburg", "buenos aires", "rio", "estoril", "kitzbuhel", "bastad")):
@@ -538,38 +767,55 @@ def _fetch_tennis_tour(tour, url, now, horizon_h=72):
                     continue
     return out
 
-
 def upcoming(db, now=None, catalog_h=96):
-    """Restituisce eventi imminenti Basket (NBA + top NCAAB) e Tennis (ATP + WTA)."""
+    """Restituisce eventi imminenti Basket (NBA, Eurolega, EuroCup, NCAAB, WNBA, NCAAW, G League, NBL, FIBA)
+    e Tennis (ATP + WTA)."""
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
     horizon_h = min(int(catalog_h or 96), 96)
     events = []
+    counts = {}
+
     try:
         nba = _fetch_nba_games(db, now, horizon_h=horizon_h)
         events.extend(nba)
+        counts["NBA"] = len(nba)
     except Exception as e:
         print(f"[multisport] NBA saltato: {type(e).__name__}: {e}")
-        nba = []
+
     try:
         ncaab = _fetch_ncaab_games(now, horizon_h=min(horizon_h, 48))
         events.extend(ncaab)
+        counts["NCAAB"] = len(ncaab)
     except Exception as e:
         print(f"[multisport] NCAAB saltato: {type(e).__name__}: {e}")
-        ncaab = []
-    atp, wta = [], []
-    try:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            f_atp = pool.submit(_fetch_tennis_tour, "atp", ATP_SB, now, min(horizon_h, 72))
-            f_wta = pool.submit(_fetch_tennis_tour, "wta", WTA_SB, now, min(horizon_h, 72))
-            atp, wta = f_atp.result(), f_wta.result()
-        events.extend(atp)
-        events.extend(wta)
-    except Exception as e:
-        print(f"[multisport] Tennis saltato: {type(e).__name__}: {e}")
+
+    # Eurolega + EuroCup (API ufficiale gratuita) + altre leghe basket ESPN + Tennis ATP/WTA in parallelo
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futs = {
+            "Eurolega": pool.submit(_fetch_euroleague_comp, "E", "el", "euroleague", "Eurolega", now, min(int(catalog_h or 168), 168)),
+            "EuroCup": pool.submit(_fetch_euroleague_comp, "U", "ec", "eurocup", "EuroCup", now, min(int(catalog_h or 168), 168)),
+            "ATP": pool.submit(_fetch_tennis_tour, "atp", ATP_SB, now, min(horizon_h, 72)),
+            "WTA": pool.submit(_fetch_tennis_tour, "wta", WTA_SB, now, min(horizon_h, 72)),
+        }
+        for slug, pref, lkey, lname, cty, req_odds, max_g in EXTRA_ESPN_BASKET:
+            futs[lname] = pool.submit(
+                _fetch_espn_basket_league, slug, pref, lkey, lname, cty, now,
+                min(horizon_h, 72), req_odds, max_g,
+            )
+        for lbl, fut in futs.items():
+            try:
+                res = fut.result()
+                events.extend(res)
+                if res:
+                    counts[lbl] = len(res)
+            except Exception as e:
+                print(f"[multisport] {lbl} saltato: {type(e).__name__}: {e}")
+
     if events:
-        print(f"[multisport] trovati {len(events)} eventi (NBA {len(nba)}, NCAAB {len(ncaab)}, ATP {len(atp)}, WTA {len(wta)})")
+        summary = ", ".join(f"{k} {v}" for k, v in counts.items() if v)
+        print(f"[multisport] trovati {len(events)} eventi ({summary})")
     return events
 
 
@@ -609,19 +855,23 @@ def _parse_tennis_sets(comp):
 
 
 def resolve_events(db, due_events):
-    """Referta gli eventi Basket e Tennis scaduti interrogando gli scoreboard ESPN dedicati."""
+    """Referta gli eventi Basket (ESPN + Eurolega/EuroCup) e Tennis scaduti."""
     if not due_events:
         return 0
-    basket_by_path = {}  # espn_sport_path -> {espn_id: ev, days: set}
+    basket_by_path = {}  # espn_sport_path -> {map: {espn_id: ev}, days: set}
+    euro_due = []        # eventi Eurolega / EuroCup (el-* / ec-*)
     tennis_by_tour = {}  # atp|wta -> {comp_id: ev}
     for ev in due_events:
         ex = ev.get("extra") or {}
         sp = ex.get("sport") or ev.get("sport") or "soccer"
+        if str(ev["id"]).startswith(("el-", "ec-")) or ex.get("el_comp"):
+            euro_due.append(ev)
+            continue
         eid = str(ex.get("espn_id") or "")
         if not eid:
-            eid = re.sub(r"^espn-(nba|ncaab|atp|wta)-", "", str(ev["id"]))
+            eid = re.sub(r"^espn-(nba|ncaab|wnba|ncaaw|gleague|nbl|fiba|atp|wta)-", "", str(ev["id"]))
         if sp == "basketball":
-            path = ex.get("espn_sport_path") or ("basketball/ncaab" if ev["id"].startswith("espn-ncaab-") else "basketball/nba")
+            path = ex.get("espn_sport_path") or ("basketball/mens-college-basketball" if ev["id"].startswith("espn-ncaab-") else "basketball/nba")
             if path == "basketball/ncaab":
                 path = "basketball/mens-college-basketball"
             bucket = basket_by_path.setdefault(path, {"map": {}, "days": set()})
@@ -637,7 +887,8 @@ def resolve_events(db, due_events):
 
     done = 0
     for path, bucket in basket_by_path.items():
-        base_url = NBA_SB if path.endswith("/nba") else NCAAB_SB
+        slug = path.split("/", 1)[1] if "/" in path else "nba"
+        base_url = ESPN_BASKET_SB.format(slug=slug)
         for day in sorted(bucket["days"]):
             data = _fetch(f"{base_url}?dates={day:%Y%m%d}&limit=100")
             for e in (data or {}).get("events") or []:
@@ -660,6 +911,28 @@ def resolve_events(db, due_events):
                             done += 1
                         except (TypeError, ValueError):
                             pass
+
+    for ev in euro_due:
+        ex = ev.get("extra") or {}
+        comp = ex.get("el_comp") or ("E" if str(ev["id"]).startswith("el-") else "U")
+        parts = str(ev["id"]).split("-")
+        season = ex.get("el_season") or (parts[1] if len(parts) >= 3 else "")
+        code = ex.get("el_code") or (parts[2] if len(parts) >= 3 else "")
+        if not (comp and season and code):
+            continue
+        g = _fetch(EUROLEAGUE_GAME.format(comp=comp, season=season, code=code), timeout=10)
+        if not isinstance(g, dict):
+            continue
+        if g.get("played"):
+            ls = (g.get("local") or {}).get("score")
+            rs = (g.get("road") or {}).get("score")
+            if ls is not None and rs is not None:
+                try:
+                    score = {"h": int(ls), "a": int(rs), "hth": None, "hta": None}
+                    db.finish_event(ev["id"], score, status="finished", commit=False)
+                    done += 1
+                except (TypeError, ValueError):
+                    pass
 
     for tour, tmap in tennis_by_tour.items():
         data = _fetch(ATP_SB if tour == "atp" else WTA_SB)
