@@ -501,8 +501,9 @@ function slipHTML(s, compact, evMap) {
   const head = `${avatarHTML(s.bot_id, who, c, { tag: "button", attrs: `type="button" data-open-bot="${esc(s.bot_id)}" data-kind="${isBot ? "bot" : "user"}" aria-label="Profilo di ${esc(who)}"` })}
        <div class="post-who"><div class="post-name"><button type="button" class="name-link" data-open-bot="${esc(s.bot_id)}" data-kind="${isBot ? "bot" : "user"}">${esc(who)}</button> <span class="nick">${esc(nick)}</span></div>
          <div class="post-meta"><span title="${esc(when(s.created_at))}">${esc(ago(s.created_at))}</span><span>·</span><span>${esc(kind)}</span>${compact ? `<span>·</span><span class="tno">${ticketNo(s.id)}</span>` : ""}${sure}</div></div>`;
+  const saved = isBookmarked(shareKey);
   return `<article class="post" style="--c:${c}" data-slip-key="${esc(shareKey)}">
-    <div class="post-hd">${head}<span class="st ${live ? "live" : stKey}">${live ? "Live" : ST[stKey]}</span></div>
+    <div class="post-hd">${head}<div class="post-hd-r"><span class="st ${live ? "live" : stKey}">${live ? "Live" : ST[stKey]}</span><button type="button" class="icon-btn bmk-btn ${saved ? "on" : ""}" data-bmk="${esc(shareKey)}" aria-pressed="${saved}" aria-label="${saved ? "Rimuovi dai salvati" : "Salva nei preferiti"}" title="${saved ? "Salvato nei preferiti" : "Salva nei preferiti"}">${saved ? IC_BMK_ON : IC_BMK}</button></div></div>
     ${story ? `<p class="post-text">${richText(story)}</p>` : ""}
     ${botVoice}
     ${slipKindChip(s)}
@@ -512,12 +513,8 @@ function slipHTML(s, compact, evMap) {
     <div class="post-ft">
       <div class="post-sum">${sum}</div>
       <div class="post-actions">
-        <button type="button" class="btn sm ${isBookmarked(shareKey) ? "on" : ""}" data-bmk="${esc(shareKey)}" aria-pressed="${isBookmarked(shareKey)}" title="Salva nei preferiti">${isBookmarked(shareKey) ? "🔖 Salvato" : "🔖"}</button>
-        <button type="button" class="btn sm" data-copy-link="${esc(shareKey)}" title="Copia link diretto alla schedina" aria-label="Copia link schedina">🔗</button>
-        <button type="button" class="wa-btn" data-wa-slip="${esc(shareKey)}" title="Invia su WhatsApp" aria-label="Invia su WhatsApp">${WA_SVG}<span>WhatsApp</span></button>
-        <button type="button" class="btn sm" data-img-slip="${esc(shareKey)}" title="Scarica o condividi la card della schedina" aria-label="Card della schedina">📸<span class="lbl-m"> Card</span></button>
-        ${nCopy >= 2 ? `<button type="button" class="btn sm" data-copy-smart="${esc(shareKey)}" title="Copia solo le selezioni senza rischi critici secondo il Check IA">✨ Copia smart</button>` : ""}
         ${canCopy ? `<button type="button" class="btn primary" data-copy-slip="${esc(shareKey)}" title="${nCopy === s.legs.length ? "Metti queste selezioni nella tua schedina" : "Le altre selezioni sono già iniziate o non sono nel palinsesto"}">${IC_COPY}${copyLbl}</button>` : ""}
+        <button type="button" class="btn send-btn" data-send-slip="${esc(shareKey)}" title="Invia o condividi questa schedina" aria-label="Invia schedina">${IC_SEND}Invia</button>
       </div>
     </div>
     ${socialBlock(shareKey)}

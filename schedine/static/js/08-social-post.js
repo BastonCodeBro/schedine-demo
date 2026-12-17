@@ -700,9 +700,37 @@ function closeShareCardModal(fromPop = false) {
 if ($("shareCardClose")) $("shareCardClose").onclick = () => closeShareCardModal();
 if ($("shareCardModal")) $("shareCardModal").onclick = e => { if (e.target === $("shareCardModal")) closeShareCardModal(); };
 
-function openShareCardPreview(dataUrl, fileName, slip) {
-  const m = $("shareCardModal"), body = $("shareCardBody");
+function openSendSlipModal(slip, shareKey) {
+  const m = $("shareCardModal"), body = $("shareCardBody"), title = $("shareCardTitle");
   if (!m || !body) return;
+  if (title) title.textContent = "Invia schedina";
+  const url = `${PUBLIC_URL}?slip=${encodeURIComponent(shareKey)}`;
+  body.innerHTML = `<div class="send-opts">
+    <button type="button" class="send-opt" id="sendOptWa">
+      <span class="send-ic wa">${WA_SVG}</span>
+      <span class="send-txt"><b>Invia su WhatsApp</b><small>Manda il riepilogo della schedina in chat</small></span>
+    </button>
+    <button type="button" class="send-opt" id="sendOptImg">
+      <span class="send-ic">${IC_IMG}</span>
+      <span class="send-txt"><b>Immagine della schedina</b><small>Crea la card grafica PNG da condividere o salvare</small></span>
+    </button>
+    <button type="button" class="send-opt" id="sendOptLink">
+      <span class="send-ic">${IC_LINK}</span>
+      <span class="send-txt"><b id="sendOptLinkTitle">Copia link</b><small>Copia l'indirizzo diretto di questa schedina</small></span>
+    </button>
+  </div>`;
+  if ($("sendOptWa")) $("sendOptWa").onclick = () => { closeShareCardModal(); openWhatsApp(formatSlipWhatsApp(slip)); };
+  if ($("sendOptImg")) $("sendOptImg").onclick = () => { shareSlipImage(slip); };
+  if ($("sendOptLink")) $("sendOptLink").onclick = () => { copyDeepLink(url, $("sendOptLinkTitle")); };
+  if (m.hidden) overlayOpened();
+  m.hidden = false;
+  syncBodyLock();
+}
+
+function openShareCardPreview(dataUrl, fileName, slip) {
+  const m = $("shareCardModal"), body = $("shareCardBody"), title = $("shareCardTitle");
+  if (!m || !body) return;
+  if (title) title.textContent = "Card schedina";
   body.innerHTML = `
     <img src="${dataUrl}" alt="Card schedina CombiBet" style="width:100%;height:auto;border-radius:14px;border:1px solid var(--line);display:block">
     <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -831,6 +859,12 @@ function wireDossierButtons(root) {
     };
     row.onclick = open;
     row.onkeydown = e => { if ((e.key === "Enter" || e.key === " ") && e.target === row) { e.preventDefault(); open(e); } };
+  });
+  root.querySelectorAll("[data-send-slip]").forEach(btn => btn.onclick = e => {
+    e.stopPropagation();
+    const key = btn.dataset.sendSlip;
+    const s = SLIP_SHARE_MAP.get(key);
+    if (s) openSendSlipModal(s, key);
   });
   root.querySelectorAll("[data-wa-slip]").forEach(btn => btn.onclick = e => {
     e.stopPropagation();

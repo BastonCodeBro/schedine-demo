@@ -126,6 +126,11 @@ const ago = k => {
 const IC_DOC = '<svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8"/></svg>';
 const IC_X = '<svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
 const IC_COPY = '<svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+const IC_SEND = '<svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4 20-7z"/></svg>';
+const IC_BMK = '<svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>';
+const IC_BMK_ON = '<svg class="ic sm" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>';
+const IC_LINK = '<svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>';
+const IC_IMG = '<svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>';
 /* ---------- testi semplici per tutti (niente sigle o numeri tecnici) ---------- */
 const AGENT_BIO = {
   value: "Cerca le quote sbagliate: gioca solo quando un sito paga più di quanto dovrebbe. Puntate piccole e costanti.",
@@ -580,7 +585,9 @@ function toggleBookmark(key) {
     const on = BOOKMARKS.has(k);
     b.classList.toggle("on", on);
     b.setAttribute("aria-pressed", String(on));
-    b.textContent = on ? "🔖 Salvato" : "🔖";
+    b.setAttribute("aria-label", on ? "Rimuovi dai salvati" : "Salva nei preferiti");
+    b.title = on ? "Salvato nei preferiti" : "Salva nei preferiti";
+    b.innerHTML = on ? IC_BMK_ON : IC_BMK;
   });
   return BOOKMARKS.has(k);
 }
