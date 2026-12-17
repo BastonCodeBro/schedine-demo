@@ -1,5 +1,6 @@
 """Il Decision Model (Gemini Decision 2) e Davide, che lo usa."""
 from ..dossier import CORE_LEAGUES, dossier_guardrail
+from ..markets import is_ai_estimated
 from .base import (
     Bot,
     _avg_sm,
@@ -115,6 +116,8 @@ class Davide(Bot):
             if not _dec_market_ok(c.market, sp):
                 continue
             if sp == "soccer" and not c.real:
+                continue
+            if not c.real and is_ai_estimated(c.event):
                 continue
             if not 1.35 <= c.odds <= 2.90:
                 continue

@@ -113,7 +113,8 @@ class TestFeaturePackV3(unittest.TestCase):
                 ]
                 with db.lock:
                     db.conn.executemany(
-                        "INSERT INTO results VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "INSERT INTO results(id, day, league_key, home_id, away_id, home, away, hg, ag, xg_h, xg_a, sot_h, sot_a) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         rows,
                     )
                     db.conn.commit()

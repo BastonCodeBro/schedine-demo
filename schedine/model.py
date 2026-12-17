@@ -4,6 +4,7 @@ Per ogni campionato stima, con un modello di Poisson pesato nel tempo (le partit
 di piu') e separazione casa/trasferta per singola squadra, quanti gol segna e subisce ogni squadra
 rispetto alla media. Da qui i gol attesi di una partita e le probabilita' di tutti i mercati.
 """
+import json
 import math
 import re
 from collections import defaultdict
@@ -32,6 +33,47 @@ def _tier(slug):
 
 def _clamp(v, lo=0.50, hi=1.95):
     return max(lo, min(hi, v))
+
+
+def _fit_rho(rows, mu_h, mu_a, att, dfn, today):
+    """Stima il parametro Dixon-Coles `rho` per campionato massimizzando la log-verosimiglianza
+    sui punteggi bassi (0-0, 1-0, 0-1, 1-1), con shrinkage Empirical Bayes verso -0.08."""
+    prior_rho = -0.08
+    low = []
+    n_tot = 0
+    for r in rows:
+        h, a = r["home_id"], r["away_id"]
+        hg, ag = int(r["hg"]), int(r["ag"])
+        n_tot += 1
+        if hg > 1 or ag > 1:
+            continue
+        lh = max(0.15, mu_h * att[h] * dfn[a])
+        la = max(0.15, mu_a * att[a] * dfn[h])
+        age = max(0, (today - date.fromisoformat(r["day"])).days)
+        w = 0.5 ** (age / (HALF_LIFE * 1.5))
+        low.append((hg, ag, lh, la, w))
+    if len(low) < 18 or n_tot < MIN_MATCHES:
+        return prior_rho
+    best_rho, best_ll = prior_rho, -1e18
+    for step_i in range(-18, 5):  # [-0.18, +0.04] passo 0.01
+        rho = step_i * 0.01
+        ll = 0.0
+        for hg, ag, lh, la, w in low:
+            if hg == 0 and ag == 0:
+                tau = 1.0 - lh * la * rho
+            elif hg == 1 and ag == 0:
+                tau = 1.0 + la * rho
+            elif hg == 0 and ag == 1:
+                tau = 1.0 + lh * rho
+            else:
+                tau = 1.0 - rho
+            ll += w * math.log(max(0.01, tau))
+        if ll > best_ll:
+            best_ll, best_rho = ll, rho
+    # Shrinkage verso il prior -0.08: piu' partite ha il campionato, piu' pesa la stima empirica
+    alpha = n_tot / (n_tot + 100.0)
+    est = alpha * best_rho + (1.0 - alpha) * prior_rho
+    return round(max(-0.16, min(0.04, est)), 3)
 
 
 def fit_league(rows, today=None):
@@ -109,9 +151,11 @@ def fit_league(rows, today=None):
         da = _clamp((a_num_d[t] + SHRINK_SPLIT * dfn[t]) / (a_den_d[t] + SHRINK_SPLIT))
         split[t] = (ah, dh, aa, da)
 
+    rho = _fit_rho(ordered, mu_h, mu_a, att, dfn, today)
     return {
         "mu_h": mu_h,
         "mu_a": mu_a,
+        "rho": rho,
         "n": len(data),
         "teams": {t: (att[t], dfn[t]) for t in teams if games[t] >= MIN_TEAM},
         "split": split,
@@ -125,12 +169,18 @@ class Ratings:
     def __init__(self, db):
         by = defaultdict(list)
         try:
-            res_rows = db.q("SELECT day, league_key, home_id, away_id, hg, ag, xg_h, xg_a, sot_h, sot_a FROM results")
+            res_rows = db.q(
+                "SELECT id, day, league_key, home_id, away_id, hg, ag, xg_h, xg_a, sot_h, sot_a, hth, hta FROM results"
+            )
         except Exception:
-            res_rows = db.q("SELECT day, league_key, home_id, away_id, hg, ag FROM results")
+            try:
+                res_rows = db.q("SELECT id, day, league_key, home_id, away_id, hg, ag, xg_h, xg_a, sot_h, sot_a FROM results")
+            except Exception:
+                res_rows = db.q("SELECT day, league_key, home_id, away_id, hg, ag FROM results")
         for r in res_rows:
             by[r["league_key"]].append(r)
         self.leagues = {}
+        self.league_ht_share = {}
         self.last_src = None
         self._all_rows = [r for rows in by.values() for r in rows]
         self.league_total = {lid: sum(r["hg"] + r["ag"] for r in rows) / len(rows) for lid, rows in by.items() if len(rows) >= 12}
@@ -140,6 +190,7 @@ class Ratings:
             fit = fit_league(rows)
             if fit:
                 self.leagues[lid] = fit
+        self._fit_ht_shares(db, res_rows)
         try:
             lmap = (db.get_meta("espn_leagues") or {}).get("map") or {}
         except Exception:
@@ -154,6 +205,69 @@ class Ratings:
                 if t not in self.home_league or key > self.home_league[t][0]:
                     self.home_league[t] = (key, lid, country, tier)
         self._fit_elo()
+
+    def _fit_ht_shares(self, db, res_rows):
+        """Stima per ogni campionato la frazione media di gol segnati nel 1° tempo (ht_share)
+        combinando `results` (hth/hta) e gli `events` conclusi (score_json), con shrinkage verso 0.45."""
+        ht_sum = defaultdict(float)
+        ft_sum = defaultdict(float)
+        seen_ids = set()
+        for r in res_rows:
+            hth, hta = r.get("hth"), r.get("hta")
+            if hth is None or hta is None:
+                continue
+            ft = int(r["hg"]) + int(r["ag"])
+            ht = int(hth) + int(hta)
+            if ft <= 0 or ht < 0 or ht > ft:
+                continue
+            lid = r.get("league_key")
+            if not lid:
+                continue
+            rid = r.get("id")
+            if rid:
+                seen_ids.add(rid)
+            ht_sum[lid] += ht
+            ft_sum[lid] += ft
+        try:
+            ev_rows = db.q(
+                "SELECT id, league_key, score_json FROM events WHERE status='finished' AND score_json IS NOT NULL"
+            )
+        except Exception:
+            ev_rows = ()
+        for er in ev_rows:
+            eid = er.get("id")
+            lid = er.get("league_key")
+            if not lid or (eid and eid in seen_ids):
+                continue
+            try:
+                sc = json.loads(er["score_json"]) if isinstance(er["score_json"], str) else er["score_json"]
+            except Exception:
+                continue
+            if not isinstance(sc, dict):
+                continue
+            h, a, hth, hta = sc.get("h"), sc.get("a"), sc.get("hth"), sc.get("hta")
+            if h is None or a is None or hth is None or hta is None:
+                continue
+            ft = int(h) + int(a)
+            ht = int(hth) + int(hta)
+            if ft <= 0 or ht < 0 or ht > ft:
+                continue
+            ht_sum[lid] += ht
+            ft_sum[lid] += ft
+        # Empirical Bayes verso 0.45 (prior equivalente a 60 gol totali)
+        prior_g = 60.0
+        for lid, ft_g in ft_sum.items():
+            if ft_g < 15:
+                continue
+            sh = (ht_sum[lid] + prior_g * 0.45) / (ft_g + prior_g)
+            self.league_ht_share[lid] = round(max(0.37, min(0.53, sh)), 3)
+
+    def league_params(self, league_key):
+        """Restituisce (rho, ht_share) calibrati per il campionato (fallback: -0.08, 0.45)."""
+        fit = self.leagues.get(league_key)
+        rho = float(fit.get("rho", -0.08)) if fit else -0.08
+        ht_share = float(self.league_ht_share.get(league_key, 0.45))
+        return rho, ht_share
 
     def _fit_elo(self):
         """Elo mondiale su tutti i risultati (campionati, coppe, coppe continentali, nazionali): le partite tra

@@ -542,7 +542,8 @@ def build_dossiers(db, events, ratings=None, cfg=None, summaries=None, af_data=N
         lam = ratings.predict(ev) if ratings else None
         model_probs = None
         if lam:
-            mp = market_probabilities(*lam)
+            rho_l, ht_l = ratings.league_params(ev.get("league_key")) if hasattr(ratings, "league_params") else (-0.08, 0.45)
+            mp = market_probabilities(*lam, ht_share=ht_l, rho=rho_l)
             model_probs = {
                 "1X2": {k: round(v, 3) for k, v in mp["1X2"].items()},
                 "OU2.5": {k: round(v, 3) for k, v in mp["OU2.5"].items()},

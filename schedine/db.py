@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS history (bot_id TEXT, ts TEXT, equity REAL);
 CREATE TABLE IF NOT EXISTS results (
     id TEXT PRIMARY KEY, day TEXT, league_key TEXT, home_id TEXT, away_id TEXT,
     home TEXT, away TEXT, hg INTEGER, ag INTEGER,
-    xg_h REAL, xg_a REAL, sot_h INTEGER, sot_a INTEGER
+    xg_h REAL, xg_a REAL, sot_h INTEGER, sot_a INTEGER,
+    hth INTEGER, hta INTEGER
 );
 CREATE INDEX IF NOT EXISTS ix_results_league ON results(league_key, day);
 CREATE TABLE IF NOT EXISTS intel (event_id TEXT PRIMARY KEY, at REAL, data TEXT, score_json TEXT, extra_json TEXT);
@@ -96,7 +97,10 @@ class DB:
         if "extra_json" not in icols:
             self.conn.execute("ALTER TABLE intel ADD COLUMN extra_json TEXT")
         rcols = {r[1] for r in self.conn.execute("PRAGMA table_info(results)")}
-        for col_name, col_type in (("xg_h", "REAL"), ("xg_a", "REAL"), ("sot_h", "INTEGER"), ("sot_a", "INTEGER")):
+        for col_name, col_type in (
+            ("xg_h", "REAL"), ("xg_a", "REAL"), ("sot_h", "INTEGER"), ("sot_a", "INTEGER"),
+            ("hth", "INTEGER"), ("hta", "INTEGER"),
+        ):
             if col_name not in rcols:
                 self.conn.execute(f"ALTER TABLE results ADD COLUMN {col_name} {col_type}")
         ecols = {r[1] for r in self.conn.execute("PRAGMA table_info(events)")}

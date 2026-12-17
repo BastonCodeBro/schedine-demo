@@ -3,6 +3,7 @@ import calendar
 import time
 
 from ..dossier import CORE_LEAGUES, dossier_guardrail
+from ..markets import is_ai_estimated
 from .base import (
     Bot,
     _avg_sm,
@@ -32,6 +33,8 @@ def _dec_scan(cands, used, ctx, markets, odds_rng):
     decisions = ctx.get("decisions") or {}
     for c in cands:
         if not c.real or c.market not in markets or not odds_rng[0] <= c.odds <= odds_rng[1]:
+            continue
+        if not c.real and is_ai_estimated(c.event):
             continue
         eid = c.event["id"]
         if eid in used or not _decision_ok(c.event, ctx) or eid not in decisions:

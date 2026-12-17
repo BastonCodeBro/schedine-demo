@@ -98,6 +98,23 @@ class Engine:
         now = self._now()
         placed = False
         shared = self._shared_context(events, cands, open_evs=all_open, deadline=deadline)
+        if self.provider.name == "real":
+            updated_ids = self._refine_estimated_odds(all_open, shared)
+            if updated_ids:
+                ev_map = {e["id"]: e for e in all_open}
+                changed_bettable = False
+                for ev in events:
+                    if ev["id"] in updated_ids and ev["id"] in ev_map:
+                        ev["odds"] = ev_map[ev["id"]]["odds"]
+                        ev["extra"] = ev_map[ev["id"]]["extra"]
+                        changed_bettable = True
+                if changed_bettable:
+                    cands = build_candidates(events)
+                    by_event = {}
+                    for c in cands:
+                        by_event.setdefault(c.event["id"], []).append(c)
+                    shared["by_event"] = by_event
+                    shared["_real_odds"] = {}
         try:
             from . import usage
             paused = usage.bots_paused()
@@ -404,6 +421,97 @@ class Engine:
             traceback.print_exc()
             print(f"[decision] non disponibile: {type(e).__name__}: {e}")
         return ctx
+
+    def _refine_estimated_odds(self, open_evs, shared):
+        """Raffina le quote stimate sugli eventi aperti dopo che Dossier e Decision Model calibrato sono pronti:
+        1) Blend Elo/Dixon-Coles + Decision Model calibrato sulle partite calcio SENZA quote reali (con flag anti-circolarita').
+        2) Affinamento marcatori con infortuni/formazioni Dossier + ruoli AI (rigoristi/rischio panchina) sui big match.
+        Restituisce il set di event_id aggiornati in SQLite."""
+        from . import decision_agent
+        from .dossier import CORE_LEAGUES
+        from .markets import blend_estimated_odds_with_decision, refine_scorers_with_dossier
+
+        decisions = shared.get("decisions") or {}
+        dossiers = shared.get("dossiers") or {}
+        dcal = shared.get("decision_cal") or {}
+        ratings = shared.get("ratings")
+        now_dt = self.provider.now()
+        if now_dt.tzinfo is None:
+            now_dt = now_dt.replace(tzinfo=timezone.utc)
+
+        updated_ids = set()
+        ai_blend_n = 0
+        scorer_upd_n = 0
+        sc_budget = {"new_calls": 0, "max_new_calls": 8}
+        odds_rows, extra_rows = [], []
+
+        for ev in open_evs or ():
+            if ev.get("provider") != "real":
+                continue
+            sp = ev.get("sport") or (ev.get("extra") or {}).get("sport") or "soccer"
+            if sp != "soccer" or not isinstance(ev.get("odds"), dict):
+                continue
+            eid = ev["id"]
+            ev_changed = False
+
+            # 1. Blend Decision Model calibrato sulle partite calcio senza quote reali 1X2
+            dec = decisions.get(eid)
+            blend_changed = False
+            if dec:
+                try:
+                    blend_changed = blend_estimated_odds_with_decision(
+                        ev, dec, decision_cal=dcal, ratings=ratings,
+                    )
+                except Exception as ex:
+                    print(f"[stime] blend AI saltato su {eid}: {type(ex).__name__}: {ex}")
+                if blend_changed:
+                    ev_changed = True
+                    ai_blend_n += 1
+
+            # 2. Affinamento marcatori con infortuni/formazioni Dossier + ruoli AI (Core League entro 36h)
+            ex_dict = ev.get("extra") or {}
+            if ex_dict.get("scorers"):
+                dos = dossiers.get(eid)
+                roles = {}
+                if ev.get("league_key") in CORE_LEAGUES and shared.get("has_gemini"):
+                    try:
+                        ko = datetime.strptime(ev["kickoff"][:16], "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
+                        hours_to = (ko - now_dt).total_seconds() / 3600.0
+                    except Exception:
+                        hours_to = 99.0
+                    if -0.2 <= hours_to <= 36.0:
+                        try:
+                            sc_src = ex_dict.get("scorers_base") or ex_dict["scorers"]
+                            roles = decision_agent.evaluate_scorers(
+                                self.db, ev, dos, sc_src, cfg=self.cfg, budget_state=sc_budget,
+                            )
+                        except Exception as ex:
+                            print(f"[stime] ruoli marcatori AI saltati su {eid}: {type(ex).__name__}: {ex}")
+                try:
+                    new_sc = refine_scorers_with_dossier(
+                        ev["odds"], ex_dict, dossier=dos, ai_roles=roles, force_reprice=blend_changed,
+                    )
+                except Exception as ex:
+                    print(f"[stime] raffinamento marcatori saltato su {eid}: {type(ex).__name__}: {ex}")
+                    new_sc = None
+                if new_sc is not None:
+                    ex_dict["scorers"] = new_sc
+                    ev["extra"] = ex_dict
+                    ev_changed = True
+                    scorer_upd_n += 1
+
+            if ev_changed:
+                updated_ids.add(eid)
+                odds_rows.append((json.dumps(ev["odds"], separators=(",", ":")), eid))
+                extra_rows.append((json.dumps(ev["extra"]), eid))
+
+        if updated_ids:
+            with self.db.lock:
+                self.db.conn.executemany("UPDATE event_odds SET odds_json=? WHERE event_id=?", odds_rows)
+                self.db.conn.executemany("UPDATE events SET extra_json=? WHERE id=?", extra_rows)
+                self.db.conn.commit()
+            print(f"[stime] raffinate: {ai_blend_n} partite AI-blend, {scorer_upd_n} mercati marcatori")
+        return updated_ids
 
     def _sync_decision_scores(self):
         """Copia lo score finale sulle partite valutate da Decision 1 prima del prune_events."""

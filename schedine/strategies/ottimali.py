@@ -3,7 +3,7 @@ import math
 
 from .. import learning
 from ..dossier import dossier_guardrail
-from ..markets import EST_BOOK
+from ..markets import EST_BOOK, is_ai_estimated
 from .base import Bot, DK, SHARP_BOOKS, _eligible_event, _gatekeep, _learn, _model_prob, _round_stake, _unique_by_event, news_adj
 
 SINGLE_MARKETS = ("1X2", "ML", "DNB", "DC", "OU1.5", "OU2.5", "OU3.5", "GGNG")
@@ -131,6 +131,8 @@ class Vera(Bot):
         pool = []
         for c in cands:
             if not c.real or not _opt_market_ok(c, VERA_MARKETS):
+                continue
+            if not c.real and is_ai_estimated(c.event):
                 continue
             eid = c.event["id"]
             if eid in used or not _eligible_event(c.event, ctx):

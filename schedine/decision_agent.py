@@ -1526,7 +1526,7 @@ def news_relevance(db, ev, lines, cfg=None):
 
 # --- Gatekeeper pre-giocata: controllo veloce di Gemini Decision 2 prima di confermare una gamba ---
 
-def verify_slip_legs(db, legs, dossiers=None, intel_map=None, cfg=None, max_new_calls=12):
+def verify_slip_legs(db, legs, dossiers=None, intel_map=None, cfg=None, max_new_calls=12, deadline=None):
     """Controllo rapido pre-giocata (0 token output, ~210ms, cache 3h per gamba condivisa fra tutti gli agenti).
 
     Verifica se una gamba proposta ha red flag critici (assenze chiave, B2B/stanchezza, crisi, trappola)
@@ -1565,7 +1565,11 @@ def verify_slip_legs(db, legs, dossiers=None, intel_map=None, cfg=None, max_new_
             except Exception:
                 verdict = None
         if verdict is None:
-            if new_calls >= max_new_calls or calls_today(db) >= SOCIAL_CAP - 300:
+            if (
+                new_calls >= max_new_calls
+                or calls_today(db) >= SOCIAL_CAP - 300
+                or (deadline and time.time() >= deadline - 25)
+            ):
                 kept.append(leg)
                 continue
             dos = dossiers.get(eid)
@@ -1593,7 +1597,7 @@ def verify_slip_legs(db, legs, dossiers=None, intel_map=None, cfg=None, max_new_
                     "Readable edge with controlled variance.",
                 ),
             }
-            resp, err = gemini_decide(ctx_text, questions, db, cfg=cfg, label="decision:gate", cap=SOCIAL_CAP - 200)
+            resp, err = gemini_decide(ctx_text, questions, db, cfg=cfg, label="decision:gate", timeout=20, cap=SOCIAL_CAP - 200)
             new_calls += 1
             if err or not resp:
                 kept.append(leg)
@@ -1617,3 +1621,134 @@ def verify_slip_legs(db, legs, dossiers=None, intel_map=None, cfg=None, max_new_
             kept.append(leg)
 
     return kept, rejected
+
+
+# --- Ruoli marcatori (rigoristi / rischio panchina) via Decision Model leggero (0 token output) ---
+
+SCORER_AI_TTL = 12 * 3600
+
+
+def evaluate_scorers(db, ev, dos, scorers_meta, cfg=None, budget_state=None):
+    """Identifica rigorista principale e possibile turnover/panchina tra i marcatori candidati di una partita
+    di Core League usando Gemini Decision (0 output token, cache 12h in `decision_cls`).
+
+    Restituisce un dict con chiavi opzionali `home_pen`, `away_pen`, `home_bench_risk`, `away_bench_risk`.
+    Se chiave API assente, quota esaurita o campionato non Core, fallisce in silenzio restituendo {}."""
+    if db is None or not isinstance(ev, dict) or not isinstance(scorers_meta, dict) or not scorers_meta:
+        return {}
+    if ev.get("league_key") not in CORE_LEAGUES or _sport_of(ev) != "soccer":
+        return {}
+    if not decision_key(cfg):
+        return {}
+    if time.time() < float(db.get_meta("decision_blocked_until", 0) or 0):
+        return {}
+
+    def _top_names(side):
+        items = [
+            (str(n), float((info or {}).get("base_share") or (info or {}).get("share") or 0.0))
+            for n, info in scorers_meta.items()
+            if isinstance(info, dict) and info.get("side") == side
+        ]
+        items.sort(key=lambda x: x[1], reverse=True)
+        return [n for n, _ in items[:6]]
+
+    h_names = _top_names("home")
+    a_names = _top_names("away")
+    if len(h_names) + len(a_names) < 2:
+        return {}
+
+    dos = dos if isinstance(dos, dict) else {}
+    inj_h = [str(x)[:90] for x in (dos.get("injuries_home") or [])[:6]]
+    inj_a = [str(x)[:90] for x in (dos.get("injuries_away") or [])[:6]]
+    sig_src = json.dumps({"h": h_names, "a": a_names, "ih": inj_h, "ia": inj_a}, sort_keys=True, ensure_ascii=False)
+    sig = hashlib.sha1(sig_src.encode("utf-8")).hexdigest()[:14]
+    cache_key = f"scorers:{ev['id']}:{sig}"
+
+    db.x(CLS_SQL)
+    now = time.time()
+    row = db.one("SELECT at, data FROM decision_cls WHERE key=?", (cache_key,))
+    if row and (now - float(row["at"] or 0)) < SCORER_AI_TTL:
+        try:
+            cached = json.loads(row["data"])
+            return cached if isinstance(cached, dict) else {}
+        except Exception:
+            pass
+
+    if isinstance(budget_state, dict):
+        if int(budget_state.get("new_calls", 0)) >= int(budget_state.get("max_new_calls", 8)):
+            return {}
+    if calls_today(db) >= SOCIAL_CAP - 300:
+        return {}
+
+    payload = {
+        "match": f"{ev['home']} vs {ev['away']}",
+        "competition": ev.get("league", ""),
+        "home_candidates": h_names,
+        "away_candidates": a_names,
+        "home_injuries_news": inj_h,
+        "away_injuries_news": inj_a,
+    }
+    questions = {}
+    if len(h_names) >= 2:
+        crit_h = {n: f"{n} is the primary penalty taker for {ev['home']}." for n in h_names}
+        crit_h["unknown"] = "Unclear or none of the listed players is the regular penalty taker."
+        questions["home_pen"] = {
+            "type": "choice",
+            "instructions": f"Among `home_candidates`, who is the primary penalty taker for {ev['home']}?",
+            "criteria": crit_h,
+        }
+    if len(a_names) >= 2:
+        crit_a = {n: f"{n} is the primary penalty taker for {ev['away']}." for n in a_names}
+        crit_a["unknown"] = "Unclear or none of the listed players is the regular penalty taker."
+        questions["away_pen"] = {
+            "type": "choice",
+            "instructions": f"Among `away_candidates`, who is the primary penalty taker for {ev['away']}?",
+            "criteria": crit_a,
+        }
+    if inj_h and h_names:
+        crit_hb = {n: f"{n} is reported injured, doubtful, suspended, or likely rotated to the bench." for n in h_names}
+        crit_hb["none"] = "No listed home scorer has clear injury or bench risk in `home_injuries_news`."
+        questions["home_bench_risk"] = {
+            "type": "choice",
+            "instructions": f"Based on `home_injuries_news`, is any listed {ev['home']} scorer at clear risk of missing or starting on the bench?",
+            "criteria": crit_hb,
+        }
+    if inj_a and a_names:
+        crit_ab = {n: f"{n} is reported injured, doubtful, suspended, or likely rotated to the bench." for n in a_names}
+        crit_ab["none"] = "No listed away scorer has clear injury or bench risk in `away_injuries_news`."
+        questions["away_bench_risk"] = {
+            "type": "choice",
+            "instructions": f"Based on `away_injuries_news`, is any listed {ev['away']} scorer at clear risk of missing or starting on the bench?",
+            "criteria": crit_ab,
+        }
+    if not questions:
+        return {}
+
+    resp, err = gemini_decide(
+        json.dumps(payload, ensure_ascii=False),
+        questions,
+        db,
+        cfg=cfg,
+        label="decision:scorers",
+        cap=SOCIAL_CAP - 250,
+    )
+    if isinstance(budget_state, dict):
+        budget_state["new_calls"] = int(budget_state.get("new_calls", 0)) + 1
+    if err or not resp:
+        return {}
+    ans = resp.get("answers") or {}
+    out = {}
+    for k, skip_val in (
+        ("home_pen", "unknown"),
+        ("away_pen", "unknown"),
+        ("home_bench_risk", "none"),
+        ("away_bench_risk", "none"),
+    ):
+        item = ans.get(k) or {}
+        ch = item.get("choice")
+        conf = float(item.get("confidence") or 0.0)
+        if ch and ch != skip_val and conf >= 0.45:
+            out[k] = str(ch)
+    db.x("INSERT OR REPLACE INTO decision_cls(key, at, data) VALUES(?,?,?)",
+         (cache_key, now, json.dumps(out, ensure_ascii=False)))
+    return out

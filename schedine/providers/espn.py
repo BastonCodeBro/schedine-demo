@@ -548,11 +548,22 @@ class EspnProvider:
                 continue
             fair = consensus_probabilities(ev["odds"])
             f1 = fair.get("1X2", {})
+            rho, ht_share = ratings.league_params(ev.get("league_key"))
             if len(f1) == 3:
+                ou_pairs = []
+                for k, sels_f in fair.items():
+                    if k.startswith("OU") and sels_f.get("Over") is not None:
+                        try:
+                            ou_pairs.append((float(k[2:]), float(sels_f["Over"])))
+                        except ValueError:
+                            pass
                 ou_key = "OU2.5" if "OU2.5" in fair else next((k for k in fair if k.startswith("OU")), None)
                 p_over = fair[ou_key].get("Over") if ou_key else None
-                lh, la = fit_lambdas(f1["1"], f1["X"], f1["2"],
-                                     float(ou_key[2:]) if p_over else None, p_over)
+                lh, la = fit_lambdas(
+                    f1["1"], f1["X"], f1["2"],
+                    float(ou_key[2:]) if p_over else None, p_over,
+                    extra_ou=ou_pairs, rho=rho,
+                )
                 src = "quote"
             else:
                 lam = ratings.predict(ev, fallback=True)
@@ -561,9 +572,15 @@ class EspnProvider:
                 lh, la = lam
                 src = ratings.last_src or "modello"
             ev["extra"]["est_src"] = src
+            if src == "quote":
+                ev["extra"].pop("ai_estimated", None)
+                ev["extra"].pop("ai_blend_w", None)
             by_src[src] = by_src.get(src, 0) + 1
-            ev["extra"].update({"lh": round(lh, 3), "la": round(la, 3)})
-            add_estimated_markets(ev["odds"], lh, la)
+            ev["extra"].update({
+                "lh": round(lh, 3), "la": round(la, 3),
+                "rho": rho, "ht_share": ht_share,
+            })
+            add_estimated_markets(ev["odds"], lh, la, ht_share=ht_share, rho=rho)
             h_sc = (rosters.get(f"t:{ev['extra'].get('home_id')}") or {}).get("p") or []
             a_sc = (rosters.get(f"t:{ev['extra'].get('away_id')}") or {}).get("p") or []
             sc_meta = add_scorer_markets(ev["odds"], lh, la, h_sc, a_sc)
@@ -611,9 +628,12 @@ class EspnProvider:
                     hc = next(t for t in comp["competitors"] if t["homeAway"] == "home")
                     ac = next(t for t in comp["competitors"] if t["homeAway"] == "away")
                     lid = e["uid"].split("~")[1].replace("l:", "")
+                    sc_ht = parse_score(comp, st.get("name"))
+                    hth = sc_ht.get("hth") if isinstance(sc_ht, dict) else None
+                    hta = sc_ht.get("hta") if isinstance(sc_ht, dict) else None
                     rows.append(("espn-" + e["id"], e["date"][:10], lid, hc["team"]["id"], ac["team"]["id"],
                                  hc["team"]["displayName"], ac["team"]["displayName"],
-                                 int(hc.get("score") or 0), int(ac.get("score") or 0)))
+                                 int(hc.get("score") or 0), int(ac.get("score") or 0), hth, hta))
                 except Exception:
                     continue
             if day < today - timedelta(days=2):
@@ -621,13 +641,15 @@ class EspnProvider:
         keep = (today - timedelta(days=days_back + 30)).isoformat()
         with self.db.lock:
             self.db.conn.executemany(
-                """INSERT INTO results(id, day, league_key, home_id, away_id, home, away, hg, ag)
-                   VALUES(?,?,?,?,?,?,?,?,?)
+                """INSERT INTO results(id, day, league_key, home_id, away_id, home, away, hg, ag, hth, hta)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(id) DO UPDATE SET
                        day=excluded.day, league_key=excluded.league_key,
                        home_id=excluded.home_id, away_id=excluded.away_id,
                        home=excluded.home, away=excluded.away,
-                       hg=excluded.hg, ag=excluded.ag""",
+                       hg=excluded.hg, ag=excluded.ag,
+                       hth=COALESCE(excluded.hth, results.hth),
+                       hta=COALESCE(excluded.hta, results.hta)""",
                 rows,
             )
             self.db.conn.execute("DELETE FROM results WHERE day < ?", (keep,))

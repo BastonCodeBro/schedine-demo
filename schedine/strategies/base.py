@@ -146,7 +146,7 @@ def _gatekeep(items, get_cand, ctx, max_new_calls=8):
         cands = [get_cand(x) for x in items]
         kept_cands, _rej = decision_agent.verify_slip_legs(
             db, cands, dossiers=ctx.get("dossiers"), intel_map=ctx.get("intel"),
-            cfg=ctx.get("cfg"), max_new_calls=max_new_calls,
+            cfg=ctx.get("cfg"), max_new_calls=max_new_calls, deadline=ctx.get("deadline"),
         )
         kept_ids = {(c.event["id"], c.market, c.sel) for c in kept_cands}
         return [x for x in items if (get_cand(x).event["id"], get_cand(x).market, get_cand(x).sel) in kept_ids]
@@ -225,7 +225,8 @@ def _model_prob(c, ctx, cache):
     if eid not in cache:
         lam = ratings.predict(c.event)
         if lam:
-            probs = market_probabilities(*lam)
+            rho, ht_share = ratings.league_params(c.event.get("league_key")) if hasattr(ratings, "league_params") else (-0.08, 0.45)
+            probs = market_probabilities(*lam, ht_share=ht_share, rho=rho)
             sc_meta = (c.event.get("extra") or {}).get("scorers") or {}
             if sc_meta:
                 probs["SCORER"] = {
