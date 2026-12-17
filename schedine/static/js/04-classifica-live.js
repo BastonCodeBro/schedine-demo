@@ -784,7 +784,7 @@ function setLiveSort(v) {
   try { localStorage.setItem("cb_live_sort", liveSort); } catch (e) {}
   renderLive();
 }
-let liveLeague = "", liveSport = "soccer", liveOnlyFav = false, liveOnlyBets = false;
+let liveLeague = "", liveSport = "", liveOnlyFav = false, liveOnlyBets = false;
 function liveGroupKey(m) { return `${m.sport || "soccer"}|${m.cc || m.country}|${m.league_key || m.league}`; }
 function renderLive() {
   const betsMap = liveBetsIndex();
@@ -796,10 +796,10 @@ function renderLive() {
       if (m.state === "in") spCounts[""].in++;
     }
     $("liveSports").innerHTML = [
-      ["soccer", "⚽ Calcio"], ["basketball", "🏀 Basket"], ["tennis", "🎾 Tennis"], ["", "🌐 Tutti"],
+      ["", "Tutti"], ["soccer", "⚽ Calcio"], ["basketball", "🏀 Basket"], ["tennis", "🎾 Tennis"],
     ].map(([k, lbl]) => {
       const c = spCounts[k] || { all: 0, in: 0 };
-      const livePill = c.in ? ` <span class="lv-n" title="${c.in} in diretta adesso">● ${c.in}</span>` : "";
+      const livePill = c.in ? ` <span class="lv-n" title="${c.in} in diretta adesso">●${c.in}</span>` : "";
       return `<button type="button" role="tab" class="${liveSport === k ? "on" : ""}" aria-selected="${liveSport === k}" data-lsp="${k}">${lbl} <span class="lb-cnt" title="${c.all} partite del giorno">${c.all}</span>${livePill}</button>`;
     }).join("");
     $("liveSports").querySelectorAll("[data-lsp]").forEach(b => b.onclick = () => { liveSport = b.dataset.lsp; liveLeague = ""; renderLive(); });

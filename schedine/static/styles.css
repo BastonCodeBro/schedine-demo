@@ -714,6 +714,10 @@ ul.press li { font-style: italic; }
 .flag { width: 20px; height: 14px; border-radius: 2px; object-fit: cover; flex: none; box-shadow: 0 0 0 1px rgba(0,0,0,.08); }
 .flag.globe { box-shadow: none; font-size: 13px; line-height: 14px; text-align: center; }
 .live-main { min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-xl); padding: 14px 16px 10px; }
+.lv-sports { display: flex; flex-wrap: nowrap; width: 100%; overflow-x: auto; scrollbar-width: none; gap: 3px; }
+.lv-sports::-webkit-scrollbar { display: none; }
+.lv-sports button { flex: 1 0 auto; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 36px; padding: 0 10px; font-size: 12.5px; }
+.lv-sports .lv-n { font-size: 10.5px; padding: 0 5px; border-radius: 999px; background: var(--live); color: #fff; line-height: 16px; }
 .lv-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .lv-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
 .lv-tabs button { border: 0; background: var(--chip); color: var(--ink2); min-height: 36px; padding: 0 14px; border-radius: 8px; font-size: 12.5px; font-weight: 800;
@@ -1114,6 +1118,9 @@ footer a, footer .link-btn { color: var(--ink2); font-weight: 600; }
   main.wrap > #view-live { margin-top: -28px; }
   #view-live .live-main { border-top: 0; }
   .lv-top { gap: 8px; }
+  .lv-sports { gap: 2px; }
+  .lv-sports button { flex: 1 1 auto; min-width: 0; padding: 0 6px; font-size: 11.5px; gap: 3px; min-height: 34px; }
+  .lv-sports .lv-n { font-size: 10px; padding: 0 4px; line-height: 15px; }
   .lv-tabs { width: 100%; display: flex; flex-wrap: nowrap; gap: 4px; }
   .lv-tabs button { flex: 1 1 auto; min-width: 0; padding: 0 5px; font-size: 11px; justify-content: center; letter-spacing: 0;
                     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
