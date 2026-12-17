@@ -40,6 +40,9 @@ class Kobe(Bot):
         dossiers = ctx.get("dossiers") or {}
         pool = []
         for c in cands:
+            sp = c.event.get("sport") or (c.event.get("extra") or {}).get("sport") or "soccer"
+            if sp != "basketball":
+                continue
             if not _is_basket_mkt(c.market) or not 1.38 <= c.odds <= 3.10:
                 continue
             eid = c.event["id"]
@@ -139,6 +142,9 @@ class Martina(Bot):
         dossiers = ctx.get("dossiers") or {}
         pool = []
         for c in cands:
+            sp = c.event.get("sport") or (c.event.get("extra") or {}).get("sport") or "soccer"
+            if sp != "tennis":
+                continue
             if not _is_tennis_mkt(c.market) or not 1.35 <= c.odds <= 3.20:
                 continue
             eid = c.event["id"]

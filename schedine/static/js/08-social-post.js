@@ -339,8 +339,11 @@ function socialBlock(key) {
 function miniSlipHTML(o, limit = 6) {
   const legs = o.legs || [], show = legs.slice(0, limit);
   const banks = bankerIds(o);
-  return `<div class="mini-legs">${show.map(l => `<div class="mini-leg"${legOpenAttrs(l)}><span class="dot ${safeStatus(l.status)}"></span>
-      <span class="ml-m">${banks.has(l.id) ? `<span class="fissa">F</span>` : ""}${legCrest(l, "home", "xs")}${esc(l.home)} – ${legCrest(l, "away", "xs")}${esc(l.away)}</span><b class="mini-pick" title="${esc(pickLong(l))}">${esc(pickText(l))}</b><span class="ml-o">${odd(l.odds)}</span></div>`).join("")}
+  return `<div class="mini-legs">${show.map(l => {
+    const spIc = l.sport === "basketball" ? "🏀 " : l.sport === "tennis" ? "🎾 " : "";
+    return `<div class="mini-leg"${legOpenAttrs(l)}><span class="dot ${safeStatus(l.status)}"></span>
+      <span class="ml-m">${banks.has(l.id) ? `<span class="fissa">F</span>` : ""}${spIc}${legCrest(l, "home", "xs")}${esc(l.home)} – ${legCrest(l, "away", "xs")}${esc(l.away)}</span><b class="mini-pick" title="${esc(pickLong(l))}">${esc(pickText(l))}</b><span class="ml-o">${odd(l.odds)}</span></div>`;
+  }).join("")}
     ${legs.length > show.length ? `<div class="ml-more">+ altre ${legs.length - show.length} partite</div>` : ""}</div>`;
 }
 function whoHead(id, name, sub, meta) {

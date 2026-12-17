@@ -118,6 +118,22 @@ def main():
                     )
             with open(hp, "w", encoding="utf-8") as f:
                 f.write(txt)
+    # Inietta lo short-hash di app.js+styles.css nel Service Worker cosi' il browser aggiorna subito cache/avatar/bio
+    sw_path = os.path.join(args.site, "sw.js")
+    if os.path.isfile(sw_path):
+        vh_app = _vhash("app.js")
+        vh_css = _vhash("styles.css")
+        if vh_app:
+            with open(sw_path, encoding="utf-8") as f:
+                sw_txt = f.read()
+            sw_txt = re.sub(
+                r'const CACHE_NAME = "([^"]+)";',
+                rf'const CACHE_NAME = "\1-{vh_app[:6]}{vh_css[:4]}";',
+                sw_txt,
+                count=1,
+            )
+            with open(sw_path, "w", encoding="utf-8") as f:
+                f.write(sw_txt)
     for sub in ("icons", "avatars"):
         sub_src = os.path.join(static_dir, sub)
         if os.path.isdir(sub_src):

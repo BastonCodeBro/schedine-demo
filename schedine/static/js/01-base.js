@@ -217,8 +217,10 @@ function pickText(l) {
 /* La stessa giocata spiegata a parole (per il suggerimento al passaggio del mouse) */
 function pickLong(l) {
   const m = String(l.market || ""), s = String(l.selection || l.sel || ""), H = l.home || "la squadra di casa", A = l.away || "la squadra ospite";
+  const sp = String(l.sport || (String(l.event_id || "").match(/^(el|ec)-|^espn-(nba|ncaab|wnba|ncaaw|gleague|nbl|fiba)-/) ? "basketball" : String(l.event_id || "").match(/^espn-(atp|wta)-/) ? "tennis" : "soccer"));
   const esito = x => x === "1" ? `Vince ${H}` : x === "2" ? `Vince ${A}` : x === "X" ? "Pareggio" : x;
-  const gol = n => n === 1 ? "1 gol" : `${n} gol`;
+  const unit = (n, isPts, isSets) => isPts ? (n === 1 ? "1 punto" : `${n} punti`) : isSets ? (n === 1 ? "1 set" : `${n} set`) : (n === 1 ? "1 gol" : `${n} gol`);
+  const gol = n => unit(n, sp === "basketball", sp === "tennis");
   let r;
   if (m === "SCORER") return `${s} segna almeno un gol nei 90'`;
   if (m === "ML") return esito(s);
@@ -228,8 +230,10 @@ function pickLong(l) {
   if (m === "DNB") return `${esito(s)} (soldi indietro se pareggia)`;
   if ((r = m.match(/^(HT)?OU(\d+(?:\.\d+)?)$/))) {
     const L = Number(r[2]), ht = r[1] ? " nel primo tempo" : " in tutto";
-    if (s === "Over") return `Almeno ${gol(Math.ceil(L))}${ht}`;
-    if (s === "Under") return Math.floor(L) === 0 ? `Nessun gol${r[1] ? " nel primo tempo" : ""}` : `Al massimo ${gol(Math.floor(L))}${ht}`;
+    const isPts = sp === "basketball" || L >= 50;
+    const u = n => unit(n, isPts, false);
+    if (s === "Over") return `Almeno ${u(Math.ceil(L))}${ht}`;
+    if (s === "Under") return Math.floor(L) === 0 ? `Nessun gol${r[1] ? " nel primo tempo" : ""}` : `Al massimo ${u(Math.floor(L))}${ht}`;
   }
   if ((r = m.match(/^([HA])OU(\d+(?:\.\d+)?)$/))) {
     const L = Number(r[2]), team = r[1] === "H" ? H : A;
@@ -243,8 +247,9 @@ function pickLong(l) {
   if (m === "COMBO" && (r = s.match(/^([12X])\+(Over|Under)$/))) return `${esito(r[1])} e ${r[2] === "Over" ? "almeno 3 gol" : "al massimo 2 gol"}`;
   if ((r = m.match(/^AH([+-]\d+(?:\.\d+)?)$/))) {
     const L = Number(r[1]);
-    if (s === "1") return L < 0 ? `${H} vince con almeno ${Math.floor(-L) + 1} gol di scarto` : Math.floor(L) === 0 ? `${H} vince o pareggia` : `${H} non perde con più di ${Math.floor(L)} gol di scarto`;
-    if (s === "2") return L > 0 ? `${A} vince con almeno ${Math.floor(L) + 1} gol di scarto` : Math.floor(-L) === 0 ? `${A} vince o pareggia` : `${H} non vince con più di ${Math.floor(-L)} gol di scarto`;
+    const uStr = sp === "basketball" ? "punti" : sp === "tennis" ? "set" : "gol";
+    if (s === "1") return L < 0 ? `${H} vince con almeno ${Math.floor(-L) + 1} ${uStr} di scarto` : Math.floor(L) === 0 ? `${H} vince o pareggia` : `${H} non perde con più di ${Math.floor(L)} ${uStr} di scarto`;
+    if (s === "2") return L > 0 ? `${A} vince con almeno ${Math.floor(L) + 1} ${uStr} di scarto` : Math.floor(-L) === 0 ? `${A} vince o pareggia` : `${H} non vince con più di ${Math.floor(-L)} ${uStr} di scarto`;
   }
   return `${s} · ${l.market_label || m}`;
 }

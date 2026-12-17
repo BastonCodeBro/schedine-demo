@@ -522,7 +522,7 @@ function parseEspnEvent(e) {
   else minute = /POSTPONED|CANCELED/.test(sName) ? "Rinviata" : hm(e.date);
   const leagueName = LEAGUE_IT[slug] || meta.n || comp.altGameNote || "Calcio";
   return {
-    id: "espn-" + e.id, espn_id: String(e.id),
+    id: "espn-" + e.id, espn_id: String(e.id), sport: "soccer", sportPath: "soccer/all", leagueSlug: slug,
     league_key: lid, league: leagueName, country: COUNTRY_IT[cCode] || (cCode ? cCode.toUpperCase() : "Mondo"), cc: cCode,
     kickoff: e.date, state, phase, statusName: sName, minute,
     home: hc.team?.shortDisplayName && (hc.team.displayName || "").length > 22 ? hc.team.shortDisplayName : (hc.team?.displayName || "Casa"),
@@ -531,6 +531,131 @@ function parseEspnEvent(e) {
     h: isNaN(h) ? null : h, a: isNaN(a) ? null : a, redH, redA,
     isTop: TOP_SET.has(lid),
   };
+}
+const LIVE_BASKET_LEAGUES = [
+  { slug: "nba", pref: "nba", lid: "nba", name: "NBA", country: "USA", cc: "usa", top: true },
+  { slug: "mens-college-basketball", pref: "ncaab", lid: "ncaab", name: "NCAA Basket", country: "USA", cc: "usa", top: false },
+  { slug: "wnba", pref: "wnba", lid: "wnba", name: "WNBA", country: "USA", cc: "usa", top: true },
+  { slug: "nba-development", pref: "gleague", lid: "gleague", name: "NBA G League", country: "USA", cc: "usa", top: false },
+  { slug: "nbl", pref: "nbl", lid: "nbl", name: "NBL Australia", country: "Australia", cc: "aus", top: true },
+  { slug: "fiba", pref: "fiba", lid: "fiba", name: "FIBA Basket", country: "Mondo", cc: "fifa", top: true },
+];
+const EL_LIVE_CACHE = new Map();
+function parseEspnBasketEvent(e, cfg) {
+  const comp = (e.competitions || [])[0] || {};
+  const st = e.status || comp.status || {}, stType = st.type || {};
+  const state = stType.state || "pre";
+  const hc = (comp.competitors || []).find(t => t.homeAway === "home") || comp.competitors?.[0] || {};
+  const ac = (comp.competitors || []).find(t => t.homeAway === "away") || comp.competitors?.[1] || {};
+  const h = hc.score !== undefined && hc.score !== "" ? Number(hc.score) : null;
+  const a = ac.score !== undefined && ac.score !== "" ? Number(ac.score) : null;
+  const sName = stType.name || "";
+  let minute = "", phase = state;
+  if (sName === "STATUS_HALFTIME") { minute = "Intervallo"; phase = "ht"; }
+  else if (state === "in") minute = String(stType.shortDetail || st.displayClock || "Live");
+  else if (state === "post") minute = /POSTPONED|CANCELED|ABANDONED|SUSPENDED/.test(sName) ? "Rinviata" : sName.includes("OT") ? "Finale OT" : "Finale";
+  else minute = /POSTPONED|CANCELED/.test(sName) ? "Rinviata" : hm(e.date);
+  return {
+    id: `espn-${cfg.pref}-${e.id}`, espn_id: String(e.id), sport: "basketball", sportPath: `basketball/${cfg.slug}`, leagueSlug: cfg.slug,
+    league_key: cfg.lid, league: cfg.name, country: cfg.country, cc: cfg.cc,
+    kickoff: e.date, state, phase, statusName: sName, minute,
+    home: hc.team?.shortDisplayName || hc.team?.displayName || "Casa",
+    away: ac.team?.shortDisplayName || ac.team?.displayName || "Ospite",
+    homeLogo: hc.team?.logo || "", awayLogo: ac.team?.logo || "",
+    h: isNaN(h) ? null : h, a: isNaN(a) ? null : a, redH: 0, redA: 0,
+    isTop: cfg.top,
+  };
+}
+async function fetchEuroleagueLiveDay(comp, pref, lid, name, dayYmd) {
+  const now = new Date();
+  const yr = now.getUTCMonth() >= 7 ? now.getUTCFullYear() : now.getUTCFullYear() - 1;
+  const season = `${comp}${yr}`;
+  const cKey = `${comp}:${season}`;
+  let games = null;
+  const hit = EL_LIVE_CACHE.get(cKey);
+  if (hit && Date.now() - hit.t < 60_000) games = hit.data;
+  else {
+    try {
+      const r = await fetch(`https://api-live.euroleague.net/v2/competitions/${comp}/seasons/${season}/games?limit=400`, { cache: "no-store" });
+      if (r.ok) {
+        games = (await r.json())?.data || [];
+        EL_LIVE_CACHE.set(cKey, { t: Date.now(), data: games });
+      }
+    } catch (e) { return []; }
+  }
+  if (!Array.isArray(games)) return [];
+  const targetDay = `${dayYmd.slice(0, 4)}-${dayYmd.slice(4, 6)}-${dayYmd.slice(6, 8)}`;
+  const out = [];
+  for (const g of games) {
+    const dt = String(g.utcDate || g.date || "");
+    if (dt.slice(0, 10) !== targetDay) continue;
+    const kick = dt.endsWith("Z") ? dt : dt.slice(0, 19) + "Z";
+    const loc = g.local || {}, rd = g.road || {};
+    const lc = loc.club || {}, rc = rd.club || {};
+    const played = Boolean(g.played);
+    const kMs = parseTS(kick);
+    const liveGuess = !played && isFinite(kMs) && Date.now() >= kMs && Date.now() <= kMs + 150 * 60_000;
+    const state = played ? "post" : liveGuess ? "in" : "pre";
+    const h = loc.score != null && (played || liveGuess) ? Number(loc.score) : null;
+    const a = rd.score != null && (played || liveGuess) ? Number(rd.score) : null;
+    out.push({
+      id: `${pref}-${season}-${g.gameCode}`, espn_id: "", sport: "basketball", sportPath: "", leagueSlug: lid,
+      league_key: lid, league: name, country: "Europa", cc: "uefa",
+      kickoff: kick, state, phase: state, statusName: played ? "STATUS_FINAL" : "",
+      minute: played ? "Finale" : liveGuess ? "In corso" : hm(kick),
+      home: lc.name || lc.abbreviatedName || "Casa",
+      away: rc.name || rc.abbreviatedName || "Ospite",
+      homeLogo: lc.images?.crest || "", awayLogo: rc.images?.crest || "",
+      h: isNaN(h) ? null : h, a: isNaN(a) ? null : a, redH: 0, redA: 0, isTop: true,
+    });
+  }
+  return out;
+}
+function parseEspnTennisEvents(data, tour, dayYmd) {
+  const out = [];
+  const tourU = tour.toUpperCase();
+  const targetDay = `${dayYmd.slice(0, 4)}-${dayYmd.slice(4, 6)}-${dayYmd.slice(6, 8)}`;
+  for (const ev of data?.events || []) {
+    const tName = ev.name || ev.shortName || tourU;
+    const league = tName.toLowerCase().includes(tour) ? tName : `${tourU} ${tName}`;
+    for (const grp of ev.groupings || []) {
+      const slug = String(grp?.grouping?.slug || "").toLowerCase();
+      if (!slug.includes("singles")) continue;
+      for (const comp of grp.competitions || []) {
+        const stType = comp?.status?.type || {};
+        const state = stType.state || "pre";
+        const cdate = String(comp.date || comp.startDate || ev.date || "");
+        if (state !== "in" && cdate.slice(0, 10) !== targetDay) continue;
+        const comps = [...(comp.competitors || [])].sort((a, b) => Number(a.order ?? 9) - Number(b.order ?? 9));
+        if (comps.length !== 2) continue;
+        const p1 = comps[0]?.athlete?.displayName || "", p2 = comps[1]?.athlete?.displayName || "";
+        if (!p1 || !p2 || p1 === "TBD" || p2 === "TBD") continue;
+        const ls1 = comps[0]?.linescores || [], ls2 = comps[1]?.linescores || [];
+        let s1 = 0, s2 = 0;
+        const setsTxt = [];
+        for (let i = 0; i < Math.min(ls1.length, ls2.length); i++) {
+          const v1 = Number(ls1[i]?.value ?? 0), v2 = Number(ls2[i]?.value ?? 0);
+          setsTxt.push(`${v1}-${v2}`);
+          if (state === "post" || i < Math.min(ls1.length, ls2.length) - 1) {
+            if (v1 > v2) s1++; else if (v2 > v1) s2++;
+          }
+        }
+        const h = (state === "in" || state === "post") ? s1 : null;
+        const a = (state === "in" || state === "post") ? s2 : null;
+        const minute = state === "in" ? (setsTxt.join(" ") || stType.shortDetail || "Live")
+          : state === "post" ? (setsTxt.join(" ") || "Finale") : hm(cdate);
+        out.push({
+          id: `espn-${tour}-${comp.id}`, espn_id: String(comp.id || ""), sport: "tennis", sportPath: `tennis/${tour}`, leagueSlug: tour,
+          league_key: tour, league, country: tourU, cc: "fifa",
+          kickoff: cdate, state, phase: state, statusName: stType.name || "", minute,
+          home: p1, away: p2,
+          homeLogo: comps[0]?.athlete?.flag?.href || "", awayLogo: comps[1]?.athlete?.flag?.href || "",
+          h, a, redH: 0, redA: 0, isTop: true,
+        });
+      }
+    }
+  }
+  return out;
 }
 let liveLoading = false, liveReqSeq = 0, liveTodayYmd = "";
 async function fetchLiveScoreboard(manual = false) {
@@ -541,11 +666,32 @@ async function fetchLiveScoreboard(manual = false) {
     await loadLeagueMeta();
     const day = yyyymmdd(liveDayOffset), off = liveDayOffset;
     if (manual && activeView === "live" && !LIVE_MATCHES.length) $("liveList").innerHTML = `<div class="lv-empty">Carico le partite…</div>`;
-    const r = await fetch(`${ESPN_SB}?dates=${day}&limit=1000`, { cache: "no-store" });
-    if (!r.ok || off !== liveDayOffset || mySeq !== liveReqSeq) return;
-    const data = await r.json();
+    const reqs = [
+      fetch(`${ESPN_SB}?dates=${day}&limit=1000`, { cache: "no-store" }).then(r => r.ok ? r.json() : null).then(d => (d?.events || []).map(parseEspnEvent)),
+      ...LIVE_BASKET_LEAGUES.map(cfg =>
+        fetch(`https://site.api.espn.com/apis/site/v2/sports/basketball/${cfg.slug}/scoreboard?dates=${day}&limit=80`, { cache: "no-store" })
+          .then(r => r.ok ? r.json() : null)
+          .then(d => (d?.events || []).map(ev => parseEspnBasketEvent(ev, cfg)))
+      ),
+      fetchEuroleagueLiveDay("E", "el", "euroleague", "Eurolega", day),
+      fetchEuroleagueLiveDay("U", "ec", "eurocup", "EuroCup", day),
+      fetch("https://site.api.espn.com/apis/site/v2/sports/tennis/atp/scoreboard", { cache: "no-store" })
+        .then(r => r.ok ? r.json() : null).then(d => parseEspnTennisEvents(d, "atp", day)),
+      fetch("https://site.api.espn.com/apis/site/v2/sports/tennis/wta/scoreboard", { cache: "no-store" })
+        .then(r => r.ok ? r.json() : null).then(d => parseEspnTennisEvents(d, "wta", day)),
+    ];
+    const settled = await Promise.allSettled(reqs);
     if (off !== liveDayOffset || mySeq !== liveReqSeq) return;
-    const list = (data.events || []).map(parseEspnEvent);
+    const seenIds = new Set();
+    const list = [];
+    for (const res of settled) {
+      if (res.status !== "fulfilled" || !Array.isArray(res.value)) continue;
+      for (const m of res.value) {
+        if (!m?.id || seenIds.has(m.id)) continue;
+        seenIds.add(m.id);
+        list.push(m);
+      }
+    }
     const now = Date.now();
     if (liveDayOffset === 0) {
       if (liveTodayYmd && liveTodayYmd !== day) {
@@ -561,7 +707,7 @@ async function fetchLiveScoreboard(manual = false) {
         if (prev && m.h != null && m.a != null && (m.h !== prev.h || m.a !== prev.a)) {
           GOAL_FLASH.set(m.id, now + 15000);
           const myLegs = myLegsMap.get(m.id) || [];
-          if (myLegs.length) {
+          if (myLegs.length && (m.sport || "soccer") === "soccer") {
             const scorer = (m.h > prev.h && m.a === prev.a) ? m.home : (m.a > prev.a && m.h === prev.h) ? m.away : `${m.home} – ${m.away}`;
             const seenPicks = new Set();
             for (const leg of myLegs) {
@@ -638,14 +784,30 @@ function setLiveSort(v) {
   try { localStorage.setItem("cb_live_sort", liveSort); } catch (e) {}
   renderLive();
 }
-let liveLeague = "", liveOnlyFav = false, liveOnlyBets = false;
-function liveGroupKey(m) { return `${m.cc || m.country}|${m.league_key || m.league}`; }
+let liveLeague = "", liveSport = "soccer", liveOnlyFav = false, liveOnlyBets = false;
+function liveGroupKey(m) { return `${m.sport || "soccer"}|${m.cc || m.country}|${m.league_key || m.league}`; }
 function renderLive() {
   const betsMap = liveBetsIndex();
-  const nIn = LIVE_MATCHES.filter(m => m.state === "in").length;
-  const nPost = LIVE_MATCHES.filter(m => m.state === "post").length;
-  const nPre = LIVE_MATCHES.filter(m => m.state === "pre").length;
-  $("liveTabs").innerHTML = [["all", "Tutte", LIVE_MATCHES.length], ["in", "Live", nIn], ["post", "Concluse", nPost], ["pre", "Programma", nPre]]
+  if ($("liveSports")) {
+    const spCounts = { "": { all: LIVE_MATCHES.length, in: 0 }, soccer: { all: 0, in: 0 }, basketball: { all: 0, in: 0 }, tennis: { all: 0, in: 0 } };
+    for (const m of LIVE_MATCHES) {
+      const sp = m.sport || "soccer";
+      if (spCounts[sp]) { spCounts[sp].all++; if (m.state === "in") spCounts[sp].in++; }
+      if (m.state === "in") spCounts[""].in++;
+    }
+    $("liveSports").innerHTML = [
+      ["soccer", "⚽ Calcio"], ["basketball", "🏀 Basket"], ["tennis", "🎾 Tennis"], ["", "🌐 Tutti"],
+    ].map(([k, lbl]) => {
+      const c = spCounts[k] || { all: 0, in: 0 };
+      return `<button type="button" role="tab" class="${liveSport === k ? "on" : ""}" aria-selected="${liveSport === k}" data-lsp="${k}">${lbl}${c.in ? ` <span class="lv-n">${c.in}</span>` : ` <span class="lb-cnt">${c.all}</span>`}</button>`;
+    }).join("");
+    $("liveSports").querySelectorAll("[data-lsp]").forEach(b => b.onclick = () => { liveSport = b.dataset.lsp; liveLeague = ""; renderLive(); });
+  }
+  const sportPool = liveSport ? LIVE_MATCHES.filter(m => (m.sport || "soccer") === liveSport) : LIVE_MATCHES;
+  const nIn = sportPool.filter(m => m.state === "in").length;
+  const nPost = sportPool.filter(m => m.state === "post").length;
+  const nPre = sportPool.filter(m => m.state === "pre").length;
+  $("liveTabs").innerHTML = [["all", "Tutte", sportPool.length], ["in", "Live", nIn], ["post", "Concluse", nPost], ["pre", "Programma", nPre]]
     .map(([k, l, n]) => `<button type="button" class="${liveFilter === k ? "on" : ""} ${k === "in" && n ? "has-live" : ""}" data-lf="${k}">${l}${k === "in" && n ? ` <span class="lv-n">${n}</span>` : ""}</button>`).join("");
   $("liveTabs").querySelectorAll("[data-lf]").forEach(b => b.onclick = () => { liveFilter = b.dataset.lf; renderLive(); });
 
@@ -669,7 +831,7 @@ function renderLive() {
   $("liveBetsBtn").classList.toggle("on", liveOnlyBets);
 
   const q = liveSearch.trim().toLowerCase();
-  const base = LIVE_MATCHES.filter(m => {
+  const base = sportPool.filter(m => {
     if (liveFilter === "in" && m.state !== "in") return false;
     if (liveFilter === "post" && m.state !== "post") return false;
     if (liveFilter === "pre" && m.state !== "pre") return false;
@@ -682,7 +844,7 @@ function renderLive() {
   const lgMap = new Map();
   for (const m of base) {
     const k = liveGroupKey(m);
-    if (!lgMap.has(k)) lgMap.set(k, { key: k, lid: m.league_key, cc: m.cc, country: m.country, league: m.league, top: m.isTop, items: [], liveN: 0, betN: 0 });
+    if (!lgMap.has(k)) lgMap.set(k, { key: k, sport: m.sport || "soccer", lid: m.league_key, cc: m.cc, country: m.country, league: m.league, top: m.isTop, items: [], liveN: 0, betN: 0 });
     const g = lgMap.get(k);
     g.items.push(m);
     if (m.state === "in") g.liveN++;
@@ -714,8 +876,9 @@ function renderLive() {
         ${teamCrest(t.logo, "", t.name)}<span class="ls-name">${esc(t.name)}</span><span class="ls-n">${n}</span></button>
         <button type="button" class="ls-x" data-unteam="${esc(t.name)}" aria-label="Togli ${esc(t.name)} dai preferiti">×</button></div>`;
     }).join("") : `<div class="ls-hint">Apri una partita e tocca ☆ accanto a una squadra.</div>`}`;
+  const spEmojiAll = liveSport === "basketball" ? "🏀" : liveSport === "tennis" ? "🎾" : liveSport === "" ? "🌐" : "⚽";
   $("liveSide").innerHTML = `${favLgHTML}<div class="ls-title">Campionati ${liveDayOffset === 0 ? "di oggi" : "del giorno"}</div>
-    <button type="button" class="ls-item ${liveLeague ? "" : "on"}" data-lg-pick=""><span class="flag globe">⚽</span><span class="ls-name">Tutti</span><span class="ls-n">${base.length}</span></button>
+    <button type="button" class="ls-item ${liveLeague ? "" : "on"}" data-lg-pick=""><span class="flag globe">${spEmojiAll}</span><span class="ls-name">Tutti</span><span class="ls-n">${base.length}</span></button>
     ${sideItems.map(g => `<button type="button" class="ls-item ${liveLeague === g.key ? "on" : ""}" data-lg-pick="${esc(g.key)}" title="${esc(g.country)}: ${esc(g.league)}">
       ${flagHTML(g.cc)}<span class="ls-name">${esc(g.league)}</span>${g.liveN ? `<span class="ls-live">${g.liveN}</span>` : `<span class="ls-n">${g.items.length}</span>`}</button>`).join("")}`;
   $("liveLeaguesM").innerHTML = groups.length > 1 ? [`<button type="button" class="seg ${liveLeague ? "" : "on"}" data-lg-pick="">Tutti</button>`,
@@ -766,7 +929,7 @@ function renderLive() {
         ${g.liveN ? `<span class="lg-live-pill">${g.liveN} live</span>` : ""}
         <span class="spacer"></span>
         <button type="button" class="lg-pin ${FAV_LEAGUES[g.key] ? "on" : ""}" data-pin="${esc(g.key)}" aria-pressed="${Boolean(FAV_LEAGUES[g.key])}" title="${FAV_LEAGUES[g.key] ? "Togli dai campionati preferiti" : "Metti tra i campionati preferiti (sempre in cima)"}">📌</button>
-        <button type="button" class="lg-table" data-table="${esc(items[0].id)}" data-espn="${esc(items[0].espn_id)}">Classifica</button>
+        ${g.sport !== "tennis" && items[0].espn_id ? `<button type="button" class="lg-table" data-table="${esc(items[0].id)}" data-espn="${esc(items[0].espn_id)}">Classifica</button>` : ""}
         <span class="lg-chev ${colps ? "" : "open"}" aria-hidden="true"></span>
       </div>
       ${colps ? "" : items.map(m => liveRowHTML(m, betsMap, now)).join("")}
@@ -801,7 +964,9 @@ function liveRowHTML(m, betsMap, now, grp = null) {
   const isIn = m.state === "in", isPost = m.state === "post";
   const hw = (isIn || isPost) && m.h > m.a, aw = (isIn || isPost) && m.a > m.h;
   const timeCls = m.phase === "ht" ? "ht" : isIn ? "in" : isPost ? "fin" : "";
-  const timeTxt = flash ? "GOL!" : isIn && m.phase !== "ht" ? `${esc(m.minute)}<span class="blink">'</span>` : esc(m.minute);
+  const isSoccer = (m.sport || "soccer") === "soccer";
+  const flashLbl = isSoccer ? "GOL!" : m.sport === "tennis" ? "SET!" : "LIVE";
+  const timeTxt = flash ? flashLbl : isIn && m.phase !== "ht" ? (isSoccer ? `${esc(m.minute)}<span class="blink">'</span>` : esc(m.minute)) : esc(m.minute);
   const bets = betsMap.get(m.id) || [];
   const byBot = new Map();
   for (const b of bets) if (!byBot.has(b.bot_id)) byBot.set(b.bot_id, b);

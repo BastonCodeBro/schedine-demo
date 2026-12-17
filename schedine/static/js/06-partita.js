@@ -1,14 +1,61 @@
 /* ---------- MODALE DETTAGLIO PARTITA (DOSSIER + CRONACA/STATS + CLASSIFICA) ---------- */
-async function fetchEspnSummary(espnId) {
+const SCORERS_CACHE = new Map();
+function sportPathForEvent(eventId, meta) {
+  if (meta?.sportPath) return meta.sportPath;
+  const id = String(eventId || "");
+  if (id.startsWith("espn-nba-")) return "basketball/nba";
+  if (id.startsWith("espn-ncaab-")) return "basketball/mens-college-basketball";
+  if (id.startsWith("espn-wnba-")) return "basketball/wnba";
+  if (id.startsWith("espn-ncaaw-")) return "basketball/womens-college-basketball";
+  if (id.startsWith("espn-gleague-")) return "basketball/nba-development";
+  if (id.startsWith("espn-nbl-")) return "basketball/nbl";
+  if (id.startsWith("espn-fiba-")) return "basketball/fiba";
+  if (id.startsWith("espn-atp-") || id.startsWith("espn-wta-") || id.startsWith("el-") || id.startsWith("ec-")) return "";
+  return "soccer/all";
+}
+async function fetchEspnSummary(espnId, eventId = "", meta = null) {
   if (!espnId) return null;
-  const hit = SUMMARY_CACHE.get(espnId);
+  const path = sportPathForEvent(eventId, meta);
+  if (!path) return null;
+  const cKey = `${path}:${espnId}`;
+  const hit = SUMMARY_CACHE.get(cKey);
   if (hit && Date.now() - hit.t < 25000) return hit.data;
   try {
-    const r = await fetch(`${ESPN_SUM}?event=${encodeURIComponent(espnId)}`, { cache: "no-store" });
+    const base = path === "soccer/all" ? ESPN_SUM : `https://site.api.espn.com/apis/site/v2/sports/${path}/summary`;
+    const r = await fetch(`${base}?event=${encodeURIComponent(espnId)}`, { cache: "no-store" });
     if (!r.ok) return null;
     const d = await r.json();
-    lruSet(SUMMARY_CACHE, espnId, { t: Date.now(), data: d }, 200);
+    lruSet(SUMMARY_CACHE, cKey, { t: Date.now(), data: d }, 200);
     return d;
+  } catch (e) { return null; }
+}
+async function fetchLeagueScorers(slug) {
+  if (!slug) return null;
+  const hit = SCORERS_CACHE.get(slug);
+  if (hit && Date.now() - hit.t < 5 * 60_000) return hit.data;
+  try {
+    const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${encodeURIComponent(slug)}/statistics`, { cache: "no-store" });
+    if (!r.ok) return null;
+    const d = await r.json();
+    const parseGrp = name => {
+      const grp = (d?.stats || []).find(s => s.name === name);
+      return (grp?.leaders || []).slice(0, 25).map((l, idx) => {
+        const ath = l.athlete || {};
+        const tm = ath.team || {};
+        const mApps = /Matches:\s*(\d+)/i.exec(String(l.displayValue || ""));
+        return {
+          rank: idx + 1,
+          name: ath.displayName || ath.shortName || "—",
+          team: tm.displayName || tm.shortDisplayName || "",
+          logo: tm.logos?.[0]?.href || "",
+          apps: mApps ? mApps[1] : "—",
+          val: Math.round(Number(l.value || 0)),
+        };
+      });
+    };
+    const data = { goals: parseGrp("goalsLeaders"), assists: parseGrp("assistsLeaders") };
+    lruSet(SCORERS_CACHE, slug, { t: Date.now(), data }, 60);
+    return data;
   } catch (e) { return null; }
 }
 function closeMatchModal(fromPop = false) {
@@ -21,19 +68,19 @@ $("mmClose").onclick = () => closeMatchModal();
 $("matchModal").onclick = e => { if (e.target === $("matchModal")) closeMatchModal(); };
 
 async function openMatchModal(eventId, espnId, fallbackMeta = null, tab = null) {
-  const cleanEspn = espnId || (String(eventId || "").startsWith("espn-") ? String(eventId).slice(5) : "");
+  const cleanEspn = espnId || (String(eventId || "").startsWith("espn-") ? String(eventId).replace(/^espn-(?:(?:nba|ncaab|wnba|ncaaw|gleague|nbl|fiba|atp|wta)-)?/, "") : "");
   const lv0 = LIVE_BY_ID[eventId] || fallbackMeta || {};
   const startTab = tab || (DOSSIERS[eventId] && lv0.state !== "in" ? "dossier" : (lv0.state === "in" || lv0.state === "post") ? "live" : "dossier");
   if (!mmState) overlayOpened();
-  mmState = { eventId, espnId: cleanEspn, tab: startTab, meta: fallbackMeta, summary: null, summaryLoading: Boolean(cleanEspn), summaryError: false };
+  mmState = { eventId, espnId: cleanEspn, tab: startTab, tableSub: "standings", meta: fallbackMeta, summary: null, summaryLoading: Boolean(cleanEspn && sportPathForEvent(eventId, lv0)), summaryError: false, scorers: null, scorersLoading: false };
   $("mmBody").scrollTop = 0; document.querySelector(".match-modal").scrollTop = 0;
   $("matchModal").hidden = false; syncBodyLock();
   renderMatchModal();
   if (typeof ensureDossiers === "function") {
     ensureDossiers().then(changed => { if (changed && mmState && mmState.eventId === eventId) renderMatchModal(); });
   }
-  if (cleanEspn) {
-    const sum = await fetchEspnSummary(cleanEspn);
+  if (cleanEspn && sportPathForEvent(eventId, lv0)) {
+    const sum = await fetchEspnSummary(cleanEspn, eventId, lv0);
     if (mmState && mmState.eventId === eventId) {
       mmState.summary = sum;
       mmState.summaryLoading = false;
@@ -301,7 +348,8 @@ function renderMatchModal() {
   const isPost = (lv.state || st.state) === "post";
   const hScore = lv.h ?? (hc?.score !== undefined && hc.score !== "" ? hc.score : null);
   const aScore = lv.a ?? (ac?.score !== undefined && ac.score !== "" ? ac.score : null);
-  const minTxt = isIn ? (lv.phase === "ht" ? "Intervallo" : `${String(lv.minute || st.shortDetail || "").replace(/'+$/, "")}'`) : isPost ? (lv.minute || "Finale") : when(kickoff);
+  const isSocHdr = (lv.sport || dos.sport || (sportPathForEvent(eventId, lv).startsWith("soccer") ? "soccer" : "other")) === "soccer";
+  const minTxt = isIn ? (lv.phase === "ht" ? "Intervallo" : isSocHdr ? `${String(lv.minute || st.shortDetail || "").replace(/'+$/, "")}'` : String(lv.minute || st.shortDetail || "Live")) : isPost ? (lv.minute || "Finale") : when(kickoff);
 
   const homeLogo = resolveLogo(dos.home_logo || lv.homeLogo || hc?.team?.logo, eventId, "home", home);
   const awayLogo = resolveLogo(dos.away_logo || lv.awayLogo || ac?.team?.logo, eventId, "away", away);
@@ -501,25 +549,91 @@ function renderMatchModal() {
     }).join("")}</div>` : "");
     body.innerHTML = (tlHtml || statsHtml || lineupsHtml) ? `${tlHtml}${statsHtml}${lineupsHtml}` : `<div class="card empty">Cronaca, statistiche e formazioni saranno disponibili a ridosso del fischio d'inizio.</div>`;
   } else if (tab === "table") {
-    const entries = summary?.standings?.groups?.[0]?.standings?.entries || [];
-    if (!entries.length) {
-      body.innerHTML = mmState.summaryLoading
-        ? `<div class="card empty">Caricamento classifica…</div>`
-        : `<div class="card empty">Classifica non disponibile per questa competizione.</div>`;
+    const isSoccer = (lv.sport || dos.sport || (sportPathForEvent(eventId, lv).startsWith("soccer") ? "soccer" : "other")) === "soccer";
+    const leagueSlug = summary?.header?.league?.slug || lv.leagueSlug || (LEAGUE_META[lv.league_key]?.s) || "";
+    const sub = isSoccer ? (mmState.tableSub || "standings") : "standings";
+    const subTabsHTML = isSoccer && leagueSlug ? `<div class="tabs" id="mmTableSub" role="tablist" style="margin-bottom:10px">
+        <button type="button" role="tab" class="${sub === "standings" ? "on" : ""}" aria-selected="${sub === "standings"}" data-tsub="standings">🏆 Classifica</button>
+        <button type="button" role="tab" class="${sub === "scorers" ? "on" : ""}" aria-selected="${sub === "scorers"}" data-tsub="scorers">⚽ Marcatori</button>
+        <button type="button" role="tab" class="${sub === "assists" ? "on" : ""}" aria-selected="${sub === "assists"}" data-tsub="assists">🎯 Assist</button>
+      </div>` : "";
+    const wireSubTabs = () => {
+      if (!$("mmTableSub")) return;
+      $("mmTableSub").querySelectorAll("[data-tsub]").forEach(b => b.onclick = async () => {
+        mmState.tableSub = b.dataset.tsub;
+        if ((mmState.tableSub === "scorers" || mmState.tableSub === "assists") && !mmState.scorers && !mmState.scorersLoading && leagueSlug) {
+          mmState.scorersLoading = true;
+          renderMatchModal();
+          const scData = await fetchLeagueScorers(leagueSlug);
+          if (mmState && mmState.eventId === eventId) {
+            mmState.scorers = scData || { goals: [], assists: [] };
+            mmState.scorersLoading = false;
+            renderMatchModal();
+          }
+          return;
+        }
+        renderMatchModal();
+      });
+    };
+    if (isSoccer && (sub === "scorers" || sub === "assists")) {
+      if (mmState.scorersLoading) {
+        body.innerHTML = `${subTabsHTML}<div class="card empty">Caricamento classifica ${sub === "scorers" ? "marcatori" : "assist"}…</div>`;
+        wireSubTabs();
+        return;
+      }
+      const list = (sub === "scorers" ? mmState.scorers?.goals : mmState.scorers?.assists) || [];
+      if (!list.length) {
+        body.innerHTML = `${subTabsHTML}<div class="card empty">Classifica ${sub === "scorers" ? "marcatori" : "assist"} non disponibile per questa competizione.</div>`;
+        wireSubTabs();
+        return;
+      }
+      const valLbl = sub === "scorers" ? "Gol" : "Assist";
+      const rows = list.map(p => {
+        const tl = String(p.team || "").toLowerCase();
+        const hl = tl && (tl === home.toLowerCase() || tl === away.toLowerCase());
+        return `<tr class="${hl ? "tr-hl" : ""}"><td>${p.rank}</td><td><b>${esc(p.name)}</b></td>
+          <td>${p.logo ? `<img class="crest xs" src="${esc(p.logo)}" alt="" loading="lazy" style="vertical-align:-3px;margin-right:5px">` : ""}${esc(p.team)}</td>
+          <td class="r">${esc(p.apps)}</td><td class="r"><b>${p.val}</b></td></tr>`;
+      }).join("");
+      body.innerHTML = `${subTabsHTML}<div class="card mm-table"><table class="tbl">
+        <tr><th>#</th><th>Giocatore</th><th>Squadra</th><th class="r">G</th><th class="r">${valLbl}</th></tr>
+        ${rows}</table></div>`;
+      wireSubTabs();
       return;
     }
-    const rows = entries.map(ent => {
-      const st = Object.fromEntries((ent.stats || []).map(s => [s.name, s.displayValue]));
-      const tname = String(ent.team || "");
-      const hl = tname.toLowerCase() === home.toLowerCase() || tname.toLowerCase() === away.toLowerCase();
-      return `<tr class="${hl ? "tr-hl" : ""}"><td>${esc(st.rank || "")}</td><td>${esc(tname)}</td>
-        <td class="r">${esc(st.gamesPlayed || "")}</td><td class="r">${esc(st.wins || "")}</td>
-        <td class="r">${esc(st.ties || "")}</td><td class="r">${esc(st.losses || "")}</td>
-        <td class="r">${esc(st.pointDifferential || "")}</td><td class="r"><b>${esc(st.points || "")}</b></td></tr>`;
+    const groups = summary?.standings?.groups || [];
+    const nonEmpty = groups.filter(g => (g?.standings?.entries || []).length > 0);
+    if (!nonEmpty.length) {
+      body.innerHTML = `${subTabsHTML}${mmState.summaryLoading
+        ? `<div class="card empty">Caricamento classifica…</div>`
+        : `<div class="card empty">Classifica non disponibile per questa competizione.</div>`}`;
+      wireSubTabs();
+      return;
+    }
+    const tablesHtml = nonEmpty.map(g => {
+      const entries = g.standings.entries || [];
+      const hasTies = entries.some(ent => (ent.stats || []).some(s => s.name === "ties"));
+      const rows = entries.map(ent => {
+        const st = Object.fromEntries((ent.stats || []).map(s => [s.name, s.displayValue]));
+        const tname = String(ent.team || "");
+        const hl = tname.toLowerCase() === home.toLowerCase() || tname.toLowerCase() === away.toLowerCase();
+        if (hasTies) {
+          return `<tr class="${hl ? "tr-hl" : ""}"><td>${esc(st.rank || "")}</td><td>${esc(tname)}</td>
+            <td class="r">${esc(st.gamesPlayed || "")}</td><td class="r">${esc(st.wins || "")}</td>
+            <td class="r">${esc(st.ties || "")}</td><td class="r">${esc(st.losses || "")}</td>
+            <td class="r">${esc(st.pointDifferential || "")}</td><td class="r"><b>${esc(st.points || "")}</b></td></tr>`;
+        }
+        return `<tr class="${hl ? "tr-hl" : ""}"><td>${esc(st.rank || st.playoffSeed || "")}</td><td>${esc(tname)}</td>
+          <td class="r">${esc(st.wins || "")}</td><td class="r">${esc(st.losses || "")}</td>
+          <td class="r"><b>${esc(st.winPercent || "")}</b></td></tr>`;
+      }).join("");
+      const head = hasTies
+        ? `<tr><th>#</th><th>Squadra</th><th class="r">G</th><th class="r">V</th><th class="r">N</th><th class="r">P</th><th class="r">DR</th><th class="r">Pt</th></tr>`
+        : `<tr><th>#</th><th>Squadra</th><th class="r">V</th><th class="r">P</th><th class="r">%V</th></tr>`;
+      return `${nonEmpty.length > 1 && g.header ? `<h4 style="margin:8px 0 4px">${esc(g.header)}</h4>` : ""}<div class="card mm-table"><table class="tbl">${head}${rows}</table></div>`;
     }).join("");
-    body.innerHTML = `<div class="card mm-table"><table class="tbl">
-      <tr><th>#</th><th>Squadra</th><th class="r">G</th><th class="r">V</th><th class="r">N</th><th class="r">P</th><th class="r">DR</th><th class="r">Pt</th></tr>
-      ${rows}</table></div>`;
+    body.innerHTML = `${subTabsHTML}${tablesHtml}`;
+    wireSubTabs();
   }
 }
 

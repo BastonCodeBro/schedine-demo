@@ -317,14 +317,16 @@ function renderDrawer(d) {
     <button class="close" id="close" aria-label="Chiudi">${IC_X}</button>`;
   const createdTs = b.created_at ? parseTS(b.created_at) : NaN;
   const since = Number.isFinite(createdTs) ? new Date(createdTs).toLocaleDateString("it-IT", { month: "long", year: "numeric" }) : "";
-  const bio = isBot ? (AGENT_BIO[b.id] || "") : (b.bio || "");
+  const bio = isBot ? (AGENT_BIO[b.id] || b.description || "") : (b.bio || "");
+  const spMap = { soccer: "⚽ Calcio", basketball: "🏀 Basket", tennis: "🎾 Tennis" };
+  const spList = isBot && Array.isArray(b.sports) && b.sports.length ? b.sports.map(x => spMap[x] || x).join(" · ") : "";
   const g = profitPct({ profit: b.profit, start: b.start_bankroll || 1000 });
   $("dhIntro").hidden = false;
   $("dhIntro").innerHTML = `<div class="prof-hero">
       ${avatarHTML(b.id, b.name, c, { cls: "xl", av })}
       <div class="prof-main">
         <div class="prof-name">${esc(b.name)} <span class="badge-type ${isBot ? "bot" : isMe ? "me" : ""}">${isBot ? "Agente IA" : isMe ? "Tu" : "Persona"}</span></div>
-        <div class="prof-nick">${esc(isBot ? b.nick || "" : since ? `Su CombiBet da ${since}` : "Giocatore")}</div>
+        <div class="prof-nick">${esc(isBot ? b.nick || "" : since ? `Su CombiBet da ${since}` : "Giocatore")}${spList ? ` · <span style="opacity:.85">${esc(spList)}</span>` : ""}</div>
         <div class="prof-stats"><span title="Soldi disponibili: le puntate in corso sono già tolte"><b>${eur(b.bankroll ?? b.equity)}</b> saldo</span><span><b class="${sgn(g)}">${pct(Math.round(g * 10) / 10)}</b> dall'inizio</span><button type="button" class="fol-btn" data-fol-tab="slips"><b>${b.n || 0}</b> ${(b.n || 0) === 1 ? "schedina" : "schedine"}</button><button type="button" class="fol-btn" data-fol-tab="won"><b>${b.won || 0}</b> ${(b.won || 0) === 1 ? "vinta" : "vinte"}</button><button type="button" class="fol-btn" data-fol-tab="fans"><b data-fol-count="${esc(b.id)}">${followersOf(b.id)}</b> seguaci</button><button type="button" class="fol-btn" data-fol-tab="following">${isBot ? `<b>${agentFollowing(b.id)}</b> seguiti` : "seguiti"}</button></div>
       </div>
     </div>

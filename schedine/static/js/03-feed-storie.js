@@ -197,8 +197,9 @@ function storyLegRow(l, type) {
     const r = evalLiveLeg(l.market, l.selection, lv.h, lv.a);
     mark = r === true ? `<i class="sl-mk ok">✓</i>` : r === false ? `<i class="sl-mk ko">✗</i>` : "";
   }
+  const spIcon = l.sport === "basketball" ? "🏀 " : l.sport === "tennis" ? "🎾 " : "";
   return `<div class="sl-leg">
-      <div class="sl-m"><b>${legCrest(l, "home", "xs")}${esc(l.home)} – ${legCrest(l, "away", "xs")}${esc(l.away)}</b>${sc ? `<span class="sl-sc">${sc}</span>` : ""}<span class="sl-when">${esc(l.league || "")}</span></div>
+      <div class="sl-m"><b>${legCrest(l, "home", "xs")}${esc(l.home)} – ${legCrest(l, "away", "xs")}${esc(l.away)}</b>${sc ? `<span class="sl-sc">${sc}</span>` : ""}<span class="sl-when">${spIcon}${esc(l.league || "")}</span></div>
       ${mark}<span class="sl-pick">${esc(pickText(l))}</span><span class="sl-odd">${odd(l.odds)}</span>
     </div>`;
 }
@@ -538,7 +539,7 @@ function lbRows(periodDays = null) {
   const bots = (S?.bots || []).map(b0 => {
     const b = liveBot(b0, adj);
     return {
-      kind: "bot", id: b.id, name: b.name, nick: b.nick || "Agente IA", bio: AGENT_BIO[b.id] || "", c: col(b.id), start: b.start_bankroll,
+      kind: "bot", id: b.id, name: b.name, nick: b.nick || "Agente IA", bio: AGENT_BIO[b.id] || b.description || "", c: col(b.id), start: b.start_bankroll,
       equity: Number(b.bankroll || 0), atRisk: Number(b.at_risk || 0), profit: Number(b.profit || 0), roi: Number(b.roi || 0), won: b.won || 0, lost: b.lost || 0,
       pending: b.pending || 0, n: b.n || 0, reloads: 0, liveDelta: b.live_delta || 0, liveN: b.live_n || 0, inPlay: b.live_in_play || 0,
     };

@@ -601,7 +601,7 @@ function peopleCandidates() {
   for (const b of (S?.bots || [])) {
     byId.set(b.id, {
       kind: "bot", id: b.id, name: b.name, nick: b.nick || "Agente IA",
-      bio: AGENT_BIO[b.id] || "", equity: Number(liveBot(b).bankroll ?? b.equity ?? 0), n: b.n || 0, c: col(b.id), avatar: "",
+      bio: AGENT_BIO[b.id] || b.description || "", equity: Number(liveBot(b).bankroll ?? b.equity ?? 0), n: b.n || 0, c: col(b.id), avatar: "",
     });
   }
   for (const u of [...(USERS || []), ...(peopleRemote || [])]) {
