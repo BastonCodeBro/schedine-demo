@@ -117,6 +117,10 @@ def run_e2e():
                     page.wait_for_selector("#view-rank:not([hidden])", timeout=5000)
                     page.click('#rankModeTabs [data-rm="models"]')
                     page.wait_for_selector("#modelsView:not([hidden])", timeout=8000)
+                    # i dati di calibrazione arrivano dopo la scheda: si aspetta il contenuto, non solo la scheda
+                    page.wait_for_function(
+                        "() => /Torneo dei Modelli|Calibrazione/.test(document.getElementById('modelsView')?.innerText || '')",
+                        timeout=10000)
                     models_txt = page.locator("#modelsView").inner_text()
                     assert "Torneo dei Modelli" in models_txt or "Calibrazione" in models_txt, "modelsView non renderizzata"
                     # Toggle tema chiaro/scuro

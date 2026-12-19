@@ -64,6 +64,8 @@ SOFIA_RESERVE = (8, 4)     # richieste tenute per Sofia: modello n.1 e ciascuno 
 ENDGAME_HOURS = 3          # ultime ore prima della ricarica: la scorta di Sofia scende a 2 (n.1) e 1 (altri)
 PACE_BURST = 2             # richieste concesse subito a inizio giornata prima del dosaggio orario
 SOFT_PAUSES = ("sovraccarico", "troppo lento", "troppe richieste al minuto")
+# limiti gia' letti nei 429 di Google (dicembre 2026): valgono finche' un 429 nuovo non dice altro
+KNOWN_RPD = {"gemini-4-helium": 20, "gemini-3.8-flash": 20}
 _BAD_TEXT_TOKENS = (
     "image", "tts", "live", "audio", "embedding", "computer", "robotics",
     "thinking", "omni", "transcribe", "customtools", "banana", "nano", "decision",
@@ -145,7 +147,7 @@ def _daily_limit_from(detail):
 def _quota_allows(q, model, role, score, is_top, now=None):
     """Il compito `role` puo' usare adesso questo modello senza togliere richieste a Sofia o finire la quota
     in un'ora? I modelli con quote ampie (Flash-Lite, Gemma...) passano sempre."""
-    limit = q["limits"].get(model)
+    limit = q["limits"].get(model) or KNOWN_RPD.get(model)
     if limit is None:
         if score < SOFIA_MIN_SCORE:
             return True
@@ -677,7 +679,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                         "prio": prio})
     if dosed:
         print(f"[{label}] dosati per la quota del giorno: " + ", ".join(
-            f"{m} {quota['used'].get(m, 0)}/{quota['limits'].get(m, DEFAULT_TOP_RPD)}" for m in dosed))
+            f"{m} {quota['used'].get(m, 0)}/{quota['limits'].get(m) or KNOWN_RPD.get(m, DEFAULT_TOP_RPD)}" for m in dosed))
     if not only and allow_fallback:
         max_lat = ROLE_MAX_LATENCY.get(role, 60)
         max_prompt = db.get_meta("llm_max_prompt") or {}

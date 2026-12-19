@@ -18,9 +18,10 @@ CSP = (
     "script-src 'self'; "
     "style-src 'self' 'unsafe-inline'; "
     "font-src 'self'; "
-    f"img-src 'self' data: {SB_URL} https://a.espncdn.com https://flagcdn.com; "
+    f"img-src 'self' data: {SB_URL} https://a.espncdn.com https://flagcdn.com https://media-cdn.incrowdsports.com; "
     "media-src 'self' blob: data:; "
-    f"connect-src 'self' {SB_URL} {WORKER_ORIGIN} https://site.api.espn.com; "
+    # come la CSP di index.html: risultati live di Eurolega/EuroCup e loghi delle squadre di basket
+    f"connect-src 'self' {SB_URL} {WORKER_ORIGIN} https://site.api.espn.com https://api-live.euroleague.net; "
     "object-src 'none'; "
     "base-uri 'self'; "
     "form-action 'self'; "
