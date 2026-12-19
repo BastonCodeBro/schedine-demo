@@ -49,10 +49,10 @@ jobs:
           node scripts/check_frontend.mjs
           python -m schedine.webassets "$RUNNER_TEMP/app.js" && node --check "$RUNNER_TEMP/app.js"
           python -c "import pathlib, sys
-for p in [pathlib.Path(sys.argv[1]), pathlib.Path('schedine/static/admin.js')]:
-    txt = p.read_text(encoding='utf-8')
-    assert 'sb.from(' not in txt, f'sb.from( trovato in {p}'
-" "$RUNNER_TEMP/app.js"
+          for p in [pathlib.Path(sys.argv[1]), pathlib.Path('schedine/static/admin.js')]:
+              txt = p.read_text(encoding='utf-8')
+              assert 'sb.from(' not in txt, f'sb.from( trovato in {p}'
+          " "$RUNNER_TEMP/app.js"
           for f in schedine/static/*.css; do
             [ -f "$f" ] && npx --yes esbuild@0.24.0 "$f" --log-level=error > /dev/null && echo "ok $f"
           done
