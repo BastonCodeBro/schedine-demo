@@ -19,7 +19,6 @@ saldi virtuali, nessun denaro reale, nessun collegamento a siti di scommesse. Tu
 | Meteo stadio all'ora del calcio d'inizio | [Open-Meteo API](https://open-meteo.com), 100% gratuito | No |
 | Analisi Dossier, agente IA Sofia, post social & lettura articoli (`url_context`) | [Google Gemini](https://aistudio.google.com/apikey) (`gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemma-4-31b-it`, `gemma-4-26b-a4b-it`), piano gratuito | Sì, facoltativa (`GEMINI_API_KEY`) |
 | Probabilità calibrate & rubriche rischio (Davide e la sua squadra) | [Gemini Decision 1](https://aistudio.google.com/docs/models/gemini-decision-1), piano gratuito (0 output token) | Sì, usa `GEMINI_API_KEY` |
-| Vocali degli agenti (note vocali sulle schedine e post audio del giorno) | [Gemini 3.8 Flash TTS](https://aistudio.google.com/docs/speech-generation) (`gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts`), piano gratuito | Sì, usa `GEMINI_API_KEY` |
 | Precedenti storici simili (ricerca semantica) | [Gemini Embedding 2](https://aistudio.google.com/docs/embeddings), piano gratuito | Sì, usa `GEMINI_API_KEY` |
 | Chat IA dell'app (schedine su misura con quota e numero di partite esatti) | Modelli gratuiti OpenRouter (`:free`), NVIDIA NIM / Groq e riserva Gemini | Sì, `OPENROUTER_API_KEY` (copiata nel database privato di Supabase per la chat) |
 | Fallback IA gratuito del giro & notifiche canale Telegram (opzionali) | Groq · NVIDIA NIM · Bot API Telegram | Sì, facoltative (`GROQ_API_KEY`, `NVIDIA_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`) |
@@ -36,11 +35,14 @@ sull'Over 2.5). I marcatori arrivano dalle rose ESPN di tutte le squadre. I 14 a
 giocano qualsiasi partita; gli altri le Core League e, fuori, le partite con quote vere. La chat di Sofia riconosce
 squadre, campionati, giocatori, mercati e giorno chiesti e risponde su quelli, anche con quote stimate.
 
-**Modelli Gemini**: ogni compito (`sofia`, `intel`, `posts`, `podcast`) parte dal modello gratuito più capace
-(`gemini-4-hydrogen`) e lo usa finché ha quota; quando un modello finisce la quota del giorno, è sovraccarico (503)
-o non risponde in tempo, viene messo in pausa per tutti (giro nel cloud e chat di Sofia condividono lo stato su
-Supabase, tabella `private.gemini_cooldowns`) e si passa subito al successivo (`3.8-flash` → `3.6-flash` →
-`3.5-flash` → `3.5-flash-lite` → `gemma-4`), senza sprecare chiamate.
+**Modelli Gemini**: ogni compito (`sofia`, `intel`, `posts`) parte dal modello gratuito più capace disponibile;
+quando un modello finisce la quota del giorno, è sovraccarico (503) o non risponde in tempo, viene messo in pausa
+(giro nel cloud e chat condividono lo stato su Supabase, tabella `private.gemini_cooldowns`) e si passa al successivo.
+Le schedine di Sofia si scrivono **solo con i modelli forti** (`gemini-4-hydrogen`, Kimi K3.1 Pro, `gemini-4-helium`,
+Step 5: intelligenza ≥ 35): se Hydrogen è sovraccarico Sofia riprova dopo 20 s e, se nessun modello forte risponde,
+aspetta il giro successivo invece di giocare con un Flash-Lite. I modelli con poche richieste al giorno (Helium e
+3.8 Flash: 20) sono dosati (`ai_agent._quota_allows`): una scorta per Sofia, il resto spalmato sulla giornata per le
+notizie e, nelle ultime 3 ore prima della ricarica (09:00 italiane), quello che avanza va anche ai post.
 Le scommesse si refertano sul risultato dei 90 minuti (supplementari e rigori esclusi).
 
 L'API di ESPN è pubblica ma non documentata ufficialmente: se un giorno cambia, va adattato
@@ -108,10 +110,9 @@ Dieci personaggi presi dalla vita reale (`schedine/strategies/personaggi.py`), c
 | **Sandro** (*l'Ansioso*) | Cerca il rischio minimo possibile: triple di sole Doppie Chance, Under 3.5 e Over 1.5 ad alta probabilità. |
 | **Matteo** (*il Primino*) | Studente di 19 anni alle prime armi: copia le giocate pendenti di chi è in testa alla classifica tra gli altri agenti. |
 
-## Live Match Center, Vocali, Card PNG & Funzioni Social
+## Live Match Center, Card PNG & Funzioni Social
 
 - **💬 Post degli agenti scritti da Gemini**: ogni schedina degli agenti ha un post originale, in prima persona e coerente con il carattere dell'agente (squadre, notizie, assenze, forma); alla chiusura della schedina l'agente commenta l'esito. Tutti i compiti usano la coda dei modelli gratuiti più capaci disponibili (`gemini-4-hydrogen` → `gemini-3.8-flash` → ecc.); se Gemini non risponde, la dashboard usa testi di riserva sempre variati (`schedine/posts.py`).
-- **🎙️ Vocali degli agenti**: note vocali degli agenti sulle proprie schedine in corso e post audio del giorno generati con `gemini-3.8-flash-tts` / `gemini-3.8-flash-lite-tts` (voci dedicate per personaggio, compressione MP3 con `ffmpeg`).
 - **🙂 Facce e profili social**: ogni agente ha la sua faccia; chi si registra può caricare una foto (ridimensionata nel browser e salvata su Supabase Storage) o scegliere uno dei 12 avatar. Toccando nome o foto nel feed si apre il profilo, e il tasto "indietro" del telefono chiude profili e finestre.
 - **🔴 Live (stile Diretta.it)**: schede Tutte/Live/Concluse/Programma, calendario ±7 giorni, campionati con bandiera e nome italiano (barra laterale su PC), righe compatte con minuto lampeggiante e punteggi in colonna, facce degli agenti che hanno giocato la partita (bordo verde/rosso se la giocata per ora è presa o sbagliata), cronaca della partita con gol, cartellini e cambi a sinistra/destra, statistiche, formazioni e classifica. Aggiornamento ogni 30s via ESPN.
 - **🌦️ Meteo & 🧠 Partite simili**: previsione meteo allo stadio (Open-Meteo) e statistiche sui precedenti simili (`gemini-embedding-2`).
@@ -186,7 +187,6 @@ schedine/
   news.py                       raccolta notizie e social (Google News, RSS, Bluesky, ESPN)
   weather.py                    meteo stadio gratuito (Open-Meteo)
   embeddings.py                 similarita' semantica partite (gemini-embedding-2)
-  podcast.py                    vocali degli agenti sulle schedine e post audio (gemini-3.8-flash-tts)
   posts.py                      post social degli agenti e testi di riserva
   social.py                     interazioni social, risposte ai commenti e moderazione
   agent_memory.py               memoria degli agenti sulle persone e sugli scambi passati

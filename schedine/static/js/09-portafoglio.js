@@ -143,9 +143,6 @@ function profileTimeline(d, isBot, evm) {
       else if (it.kind === "status") out.push({ t: ts0(it.created_at), html: () => statusHTML(it) });
       else if (it.kind === "share") out.push({ t: ts0(it.created_at), html: () => shareHTML({ id, name: it.bot_name || b.name, text: it.text, key: it.post_key, t: it.created_at }) || sharedGoneHTML(id, b.name, it.text, it.created_at) });
     }
-    for (const p of PODCAST?.daily_posts || []) {
-      if (p && p.bot_id === id) out.push({ t: ts0(p.created_at) || ts0(PODCAST?.daily_date), html: () => audioPostHTML(p, evm) });
-    }
   }
   if (!isBot) {
     const seenUp = new Set();
@@ -175,8 +172,7 @@ function postKeyInfo(key) {
   const k = String(key || "");
   if (k.startsWith("audio:")) {
     const aid = k.slice(6), m = aid.match(/^daily_([a-z]+)_/i);
-    const bid = m ? m[1] : (AUDIO_POST_MAP.get(aid)?.bot_id || "");
-    return { owner: bid, what: "il post audio" };
+    return { owner: m ? m[1] : "", what: "un vecchio vocale" };
   }
   if (k.startsWith("upd:")) {
     const it = (SOCIAL || []).find(x => x.kind === "update" && Number(x.id) === Number(k.slice(4)));
@@ -432,7 +428,6 @@ function renderDrawer(d) {
   if ($("drawerWaBtn")) $("drawerWaBtn").onclick = () => openWhatsApp(formatPlayerSlipsWhatsApp(d, rows));
   if ($("drawerReloadBtn")) $("drawerReloadBtn").onclick = () => claimReload($("drawerReloadBtn"));
   wireDossierButtons($("db"));
-  wireAudioPosts($("db"));
 }
 $("overlay").onclick = () => closeDrawer();
 document.addEventListener("keydown", e => {

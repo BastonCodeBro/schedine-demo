@@ -290,37 +290,6 @@ function renderReloadNotice() {
   $("claimReloadBtn").onclick = () => claimReload($("claimReloadBtn"));
 }
 
-function stopAllAudio(exceptEl = null) {
-  if (activeVoiceAudio && activeVoiceAudio !== exceptEl && !activeVoiceAudio.paused) {
-    activeVoiceAudio.pause();
-    if (activeVoiceBtn) {
-      activeVoiceBtn.classList.remove("on");
-      activeVoiceBtn.textContent = activeVoiceBtn.dataset?.voiceLabel || "▶ Vocale";
-    }
-  }
-  document.querySelectorAll("audio.ap-aud").forEach(a => {
-    if (a !== exceptEl && !a.paused) a.pause();
-    if (a !== exceptEl && a._playBtn) a._playBtn.textContent = "▶";
-  });
-}
-function stopSofiaChatAudio() {
-  stopAllAudio();
-}
-function playVoiceUrl(url, btn) {
-  const baseLabel = btn?.dataset?.voiceLabel || "▶ Vocale";
-  if (activeVoiceAudio && activeVoiceBtn === btn && !activeVoiceAudio.paused) {
-    activeVoiceAudio.pause();
-    btn.classList.remove("on");
-    btn.textContent = baseLabel;
-    return;
-  }
-  stopAllAudio();
-  const aud = new Audio(url);
-  activeVoiceAudio = aud; activeVoiceBtn = btn;
-  btn.classList.add("on"); btn.textContent = "❚❚ Pausa vocale";
-  aud.play().catch(() => {});
-  aud.onended = () => { btn.classList.remove("on"); btn.textContent = baseLabel; };
-}
 /* ---------- Tema chiaro / scuro ---------- */
 function currentTheme() { return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light"; }
 function applyTheme(t, save) {
@@ -386,7 +355,7 @@ function renderAuthBar() {
   if (lastGuestState !== null && lastGuestState !== guest) {
     if (activeView === "chat" && typeof renderSofiaChat === "function") renderSofiaChat();
     if (typeof loadFeed === "function" && typeof FEED_LAST_MAP !== "undefined") {
-      if (feedTab === "audio") loadFeed(); else renderFeedList();
+      renderFeedList();
     }
   }
   lastGuestState = guest;

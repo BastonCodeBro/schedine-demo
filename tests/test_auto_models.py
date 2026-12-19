@@ -13,7 +13,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from schedine import ai_agent, decision_agent, learning, model_rank, podcast  # noqa: E402
+from schedine import ai_agent, decision_agent, learning, model_rank  # noqa: E402
 from schedine.db import DB  # noqa: E402
 
 
@@ -155,7 +155,7 @@ class TestDynamicModelRankingAndDiscovery(unittest.TestCase):
                 mock.patch("schedine.model_rank.external_models", return_value=[]), \
                 mock.patch("schedine.usage.gemini_cooldowns", return_value={}), \
                 mock.patch("schedine.usage.report_cooldown"):
-            data, used = ai_agent.gemini_json("p", self.db, cfg={"gemini_api_key": "k"}, role="sofia")
+            data, used = ai_agent.gemini_json("p", self.db, cfg={"gemini_api_key": "k"}, role="intel")
         self.assertEqual(data, {"ok": True})
         self.assertEqual(used, "gemini-3.8-flash")
         self.assertIn("gemini-5-ultra", self.db.get_meta("ai_paid_models") or {})
@@ -219,20 +219,6 @@ class TestDynamicModelRankingAndDiscovery(unittest.TestCase):
         self.assertIsNone(res)
         self.assertEqual(paused, [])
         self.assertEqual((self.db.get_meta("llm_max_prompt") or {}).get("groq:qwen/qwen3.8-27b"), 8000)
-
-    def test_tts_discovers_newer_models_automatically(self):
-        listed = [
-            {"name": "gemini-3.8-flash-tts", "methods": []},
-            {"name": "gemini-3.8-flash-lite-tts", "methods": []},
-            {"name": "gemini-4.0-flash-tts", "methods": []},
-            {"name": "gemini-4.0-pro-tts", "methods": []},
-        ]
-        with mock.patch("schedine.ai_agent.list_all_models", return_value=listed):
-            tts = podcast.discover_tts_models("k", db=self.db)
-        self.assertEqual(tts[0], "gemini-4.0-flash-tts")
-        self.assertEqual(tts[1], "gemini-3.8-flash-tts")
-        self.assertEqual(tts[2], "gemini-3.8-flash-lite-tts")
-        self.assertNotIn("gemini-4.0-pro-tts", tts)
 
 
 if __name__ == "__main__":

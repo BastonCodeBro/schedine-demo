@@ -32,6 +32,24 @@ from schedine.engine import Engine
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
 
+def _rimuovi_vocali(db):
+    """I vocali degli agenti non si fanno piu' (19/12/2026): una volta sola si cancellano audio, dati e post audio
+    rimasti nello stato, cosi' il sito non mostra condivisioni o commenti a vocali che non esistono piu'."""
+    if db.get_meta("vocali_rimossi"):
+        return
+    with db.lock:
+        n_audio = db.one("SELECT COUNT(*) AS n FROM assets")["n"]
+        db.x("DELETE FROM assets")
+        try:
+            n_soc = db.one("SELECT COUNT(*) AS n FROM social WHERE post_key LIKE 'audio:%' OR post_key LIKE 'podcast:%'")["n"]
+            db.x("DELETE FROM social WHERE post_key LIKE 'audio:%' OR post_key LIKE 'podcast:%'")
+        except Exception:
+            n_soc = 0  # tabella social non ancora creata
+        db.x("DELETE FROM meta WHERE key IN ('podcast_meta', 'tts_rpd_exhausted')")
+    db.set_meta("vocali_rimossi", time.time())
+    print(f"[vocali] rimossi: {n_audio} audio e {n_soc} post/commenti collegati")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--db", default=os.path.join(ROOT, "state", "schedine.db"))
@@ -63,6 +81,7 @@ def main():
         phases[name] = round(time.time() - t0, 2)
 
     engine = Engine(cfg)
+    _rimuovi_vocali(engine.db)
     if args.reset_bets or os.environ.get("RESET_BETS", "").lower() == "true":
         engine.reset_bets()
         print("[reset] schedine azzerate (risultati storici, notizie e cache quote conservati)")
@@ -74,7 +93,7 @@ def main():
             raise
     phase("gioco", gioco)
     if usage.flag("social_paused"):
-        print("[social] in pausa dalla dashboard admin: niente post, commenti e podcast")
+        print("[social] in pausa dalla dashboard admin: niente post e commenti")
     else:
         def run_module(name):
             import importlib
@@ -83,7 +102,7 @@ def main():
                 return
             mod = importlib.import_module(f"schedine.{name}")
             mod.update(engine.db, engine.cfg, deadline=deadline)
-        for name in ("posts", "social", "podcast"):
+        for name in ("posts", "social"):
             phase(name, lambda n=name: run_module(n))
     with engine.db.lock:
         # VACUUM una volta al giorno basta: lo spazio liberato in un giro da 15 minuti e' trascurabile

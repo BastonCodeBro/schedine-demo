@@ -70,19 +70,22 @@ class TestNewsCacheAndModelBudgeting(unittest.TestCase):
             all_names = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3-flash-preview"]
             with mock.patch("schedine.ai_agent._list_models", return_value=all_names):
                 self.assertIn("gemini-4-hydrogen", ai_agent._candidate_models("k", "", None, role="sofia", db=db))
-                for role in ("intel", "posts", "podcast"):
+                for role in ("intel", "posts"):
                     self.assertNotIn("gemini-4-hydrogen", ai_agent._candidate_models("k", "", None, role=role, db=db))
 
-            # Simula 2 errori 503 su gemini-4-hydrogen in sofia: nessun retry nella stessa run, cooldown progressivo
+            # Simula errori 503 su gemini-4-hydrogen in sofia: Sofia riprova dopo 20 s (le schedine valgono l'attesa),
+            # poi cooldown progressivo
             err503 = urllib.error.HTTPError("u", 503, "Service Unavailable", {}, io.BytesIO(b'{"error":{"message":"overloaded"}}'))
             with mock.patch("schedine.ai_agent._list_models", return_value=["gemini-4-hydrogen"]), \
                     mock.patch("schedine.ai_agent._call_gemini_model", side_effect=err503) as call_m, \
+                    mock.patch("schedine.ai_agent.time.sleep") as sleep_m, \
                     mock.patch("schedine.model_rank.external_models", return_value=[]), \
                     mock.patch("schedine.usage.gemini_cooldowns", return_value={}), \
                     mock.patch("schedine.usage.report_cooldown"):
                 data, _ = ai_agent.gemini_json("p", db, cfg={"gemini_api_key": "k"}, label="sofia", role="sofia")
                 self.assertIsNone(data)
-                self.assertEqual(call_m.call_count, 1)  # niente secondo tentativo immediato per gemini-4-*
+                self.assertEqual(call_m.call_count, 1 + ai_agent.SOFIA_503_RETRIES)
+                sleep_m.assert_called_with(ai_agent.SOFIA_RETRY_WAIT)
                 blocked1 = db.get_meta("ai_blocked") or {}
                 self.assertGreater(blocked1["gemini-4-hydrogen"] - time.time(), 1100)
                 self.assertEqual((db.get_meta("ai_err_strikes") or {}).get("gemini-4-hydrogen"), 1)

@@ -611,7 +611,6 @@ async function sendSofiaMsg(text) {
   renderSofiaChat();
 }
 if ($("sofiaReset")) $("sofiaReset").onclick = async () => {
-  stopSofiaChatAudio();
   SOFIA_CHAT.length = 0;
   clearSofiaChatStorage();
   renderSofiaChat();

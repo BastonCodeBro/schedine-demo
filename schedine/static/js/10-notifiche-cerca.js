@@ -489,7 +489,6 @@ function singlePostHTML(key) {
   const res = resolvePost(key);
   if (!res) return "";
   const evMap = playableEvents();
-  if (res.kind === "audio") return audioPostHTML(res.post, evMap);
   if (res.kind === "upost") return upostHTML(res.post);
   if (res.kind === "status") return statusHTML(res.it);
   if (res.kind === "update") return updateHTML(res.it);
@@ -501,7 +500,6 @@ function renderPostModal(scroll = true) {
   const h = singlePostHTML(POST_MODAL_KEY);
   box.innerHTML = h || `<div class="card empty">Questo post non è più disponibile.</div>`;
   wireDossierButtons(box);
-  wireAudioPosts(box);
   const leg = POST_MODAL_HL ? [...box.querySelectorAll(".pleg")].find(el => el.dataset.ev === POST_MODAL_HL) : null;
   if (leg) { leg.classList.add("hl-leg"); if (scroll) setTimeout(() => leg.scrollIntoView({ block: "center", behavior: "smooth" }), 80); }
   if (!scroll) return;

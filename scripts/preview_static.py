@@ -2,7 +2,7 @@
 
     python scripts/preview_static.py [porta]
 
-Serve i file di schedine/static e inoltra le richieste data/* (JSON e audio) al sito pubblicato,
+Serve i file di schedine/static e inoltra le richieste data/* (JSON) al sito pubblicato,
 cosi' si prova la grafica senza far girare il motore ne' toccare il database.
 """
 import http.server

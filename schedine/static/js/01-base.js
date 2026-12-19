@@ -36,12 +36,6 @@ function lruSet(map, key, val, max = 200) {
   map.set(key, val);
   while (map.size > max) map.delete(map.keys().next().value);
 }
-const isSafeAudioUrl = u => {
-  const s = String(u || "").trim();
-  if (!s) return false;
-  if (/^https:\/\/[^\s"'<>]+$/i.test(s)) return true;
-  return /^(?:\.\/)?data\/audio\/[A-Za-z0-9_./-]+(?:\?[A-Za-z0-9_=&.-]+)?$/i.test(s) && !s.includes("..");
-};
 const LB_USER_COLS = "id,username,color,avatar,bio,bankroll,start_bankroll,equity,profit,roi,n,won,lost,pending,at_risk,best,reloads_count,last_reload_at,created_at";
 const LB_LIST_COLS = "id,username,color,avatar,bio,bankroll,start_bankroll,equity,profit,roi,n,won,lost,pending,at_risk,reloads_count";
 const ME_CREDITS_COLS = "id,bankroll,equity,pending,at_risk,profit,roi,n,won,lost,last_reload_at";
@@ -423,7 +417,7 @@ function avatarHTML(id, name, color, { cls = "", av = null, tag = "span", attrs 
 const formBoxes = f => f ?`<span class="form-row">${String(f).slice(0, 5).split("").map(c => `<span class="fb ${c === "W" || c === "D" || c === "L" ? c : ""}" title="${c === "W" ? "Vittoria" : c === "D" ? "Pareggio" : c === "L" ? "Sconfitta" : ""}">${esc({ W: "V", D: "N", L: "P" }[c] || c)}</span>`).join("")}</span>` : "";
 
 let S = null, H = {}, INTEL = [], CATALOG = { labels: {}, events: [] }, DOSSIERS = {}, USERS = [], STATIC = null, ALLSLIPS = [];
-let PODCAST = {}, REACTIONS = {}, MY_REACT = new Map(), CONSENSUS = {}, PERIOD_LB = null;
+let REACTIONS = {}, MY_REACT = new Map(), CONSENSUS = {}, PERIOD_LB = null;
 /* Reazioni come sui social: una per persona su ogni schedina, post, condivisione o commento */
 const REACTS = [["like", "👍", "Mi piace"], ["love", "❤️", "Adoro"], ["haha", "😂", "Ahah"], ["wow", "😮", "Wow"], ["sad", "😢", "Triste"], ["angry", "😡", "Grr"]];
 const REACT_IC = { like: "👍", love: "❤️", haha: "😂", wow: "😮", sad: "😢", angry: "😡", fire: "🔥", clap: "👏", clown: "🤡" };
@@ -456,7 +450,6 @@ try { AUTH = JSON.parse(localStorage.getItem("schedine_auth") || "null"); } catc
 let drawerBot = null, drawerTab = "slips", drawerFilter = "", D = null;
 // Avvisi push veri (arrivano anche ad app chiusa): PUSH_ON = questo dispositivo e' iscritto per l'account
 let PUSH_ON = false;
-let activeVoiceAudio = null, activeVoiceBtn = null;
 const SOFIA_CHAT = [];
 
 const EVENT_LOGOS = new Map();
@@ -487,9 +480,6 @@ function indexTeamLogos() {
   for (const m of (LIVE_MATCHES || [])) regLogoPair(m.id, m.home, m.away, m.homeLogo, m.awayLogo);
   for (const s of [...(ALLSLIPS || []), ...(USER_SLIPS || [])]) {
     for (const l of (s.legs || [])) regLogoPair(l.event_id, l.home, l.away, l.home_logo, l.away_logo);
-  }
-  for (const p of (PODCAST?.daily_posts || [])) {
-    for (const pk of (p.picks || [])) regLogoPair(pk.event_id, pk.home, pk.away, pk.home_logo, pk.away_logo);
   }
 }
 
@@ -639,7 +629,6 @@ const VIEW_SCROLL = {};
 const VIEW_NAMES = new Set(["dash", "live", "play", "rank", "chat", "intel"]);
 function switchView(v, { scroll = true, fromPop = false } = {}) {
   if (!$(`view-${v}`)) v = "dash";
-  if (activeView === "chat" && v !== "chat") stopSofiaChatAudio();
   const prev = activeView;
   if (prev !== v) VIEW_SCROLL[prev] = window.scrollY;
   if (!fromPop && prev !== v) {

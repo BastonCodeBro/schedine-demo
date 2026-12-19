@@ -11,6 +11,7 @@ I modelli solo a pagamento (429 limit:0) vengono riconosciuti e messi da parte d
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -43,7 +44,26 @@ FREE_BY_CAPABILITY = [
 ]
 SOFIA_ONLY_MODELS = {"gemini-4-hydrogen"}
 TOP_GEMINI_MODELS = {"gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"}
-ROLE_PRIORITY = {role: list(FREE_BY_CAPABILITY) for role in ("sofia", "intel", "posts", "podcast")}
+ROLE_PRIORITY = {role: list(FREE_BY_CAPABILITY) for role in ("sofia", "intel", "posts")}
+
+# Sofia gioca solo con i modelli forti (Hydrogen, Kimi K3.1 Pro, Helium, Step 5...): mai con i Flash-Lite.
+# Se per 12 ore non riesce a giocare accetta anche i Flash pieni (es. 3.8 Flash), mai i Lite.
+SOFIA_MIN_SCORE = 35.0
+SOFIA_RELAX_AFTER = 12 * 3600
+SOFIA_RELAX_SCORE = 26.0
+SOFIA_503_RETRIES = 2      # Hydrogen sovraccarico (503): Sofia riprova dopo 20 s invece di scendere di modello
+SOFIA_RETRY_WAIT = 20
+
+# Quote giornaliere scarse: Google da' ad alcuni modelli gratuiti poche richieste al giorno (Helium e 3.8 Flash: 20).
+# Le contiamo per giorno del Pacifico (quando Google le ricarica), il limite si impara dal messaggio del 429 e le
+# richieste si distribuiscono: una scorta per Sofia, il resto spalmato sulla giornata per le notizie; nelle ultime
+# ore prima della ricarica quello che avanza va anche ai post, cosi' non si spreca niente.
+SCARCE_RPD = 50            # sotto questo limite giornaliero un modello va dosato
+DEFAULT_TOP_RPD = 20       # limite presunto dei modelli forti finche' Google non lo dice con un 429
+SOFIA_RESERVE = (8, 4)     # richieste tenute per Sofia: modello n.1 e ciascuno degli altri modelli forti
+ENDGAME_HOURS = 3          # ultime ore prima della ricarica: la scorta di Sofia scende a 2 (n.1) e 1 (altri)
+PACE_BURST = 2             # richieste concesse subito a inizio giornata prima del dosaggio orario
+SOFT_PAUSES = ("sovraccarico", "troppo lento", "troppe richieste al minuto")
 _BAD_TEXT_TOKENS = (
     "image", "tts", "live", "audio", "embedding", "computer", "robotics",
     "thinking", "omni", "transcribe", "customtools", "banana", "nano", "decision",
@@ -62,6 +82,106 @@ def _until_quota_reset(now=None):
         return max(600, int((nxt - t).total_seconds()) + 120)
     except Exception:
         return 12 * 3600
+
+
+def _pt_day(now=None):
+    """Giorno delle quote gratuite di Google (ora del Pacifico), es. '2026-12-19'."""
+    import datetime as _dt
+    try:
+        from zoneinfo import ZoneInfo
+        return _dt.datetime.fromtimestamp(now or time.time(), ZoneInfo("America/Los_Angeles")).strftime("%Y-%m-%d")
+    except Exception:
+        return time.strftime("%Y-%m-%d", time.gmtime((now or time.time()) - 8 * 3600))
+
+
+_quota_lock = threading.Lock()
+
+
+def _quota_state(db, now=None):
+    """{"day", "used": {modello: n}, "sofia": {modello: n}, "limits": {modello: limite al giorno}}.
+    I contatori ripartono a ogni giorno del Pacifico; i limiti imparati restano."""
+    q = db.get_meta("llm_quota") or {}
+    if not isinstance(q, dict):
+        q = {}
+    limits = {}
+    for k, v in (q.get("limits") or {}).items():
+        try:
+            limits[str(k)] = int(v)
+        except (TypeError, ValueError):
+            pass
+    day = _pt_day(now)
+    if q.get("day") != day:
+        return {"day": day, "used": {}, "sofia": {}, "limits": limits}
+    return {"day": day, "used": dict(q.get("used") or {}), "sofia": dict(q.get("sofia") or {}), "limits": limits}
+
+
+def _quota_count(db, model, role, limit=None, exhausted=False):
+    """Conta una richiesta arrivata al modello (o, con exhausted, segna la quota del giorno come finita)."""
+    if db is None or not model:
+        return
+    with _quota_lock:
+        try:
+            q = _quota_state(db)
+            if limit:
+                q["limits"][model] = int(limit)
+            if exhausted:
+                cap = int(q["limits"].get(model) or 0)
+                q["used"][model] = max(int(q["used"].get(model) or 0), cap)
+            else:
+                q["used"][model] = int(q["used"].get(model) or 0) + 1
+                if role == "sofia":
+                    q["sofia"][model] = int(q["sofia"].get(model) or 0) + 1
+            db.set_meta("llm_quota", q)
+        except Exception as e:
+            print(f"[ia] contatore quote non aggiornato: {type(e).__name__}: {e}")
+
+
+def _daily_limit_from(detail):
+    """'limit: 20 requests per day' -> 20 (None se il 429 non dice il limite giornaliero)."""
+    m = re.search(r"limit\W{0,3}\s*(\d+)\s*requests?\s*per\s*day", detail or "", re.I)
+    return int(m.group(1)) if m else None
+
+
+def _quota_allows(q, model, role, score, is_top, now=None):
+    """Il compito `role` puo' usare adesso questo modello senza togliere richieste a Sofia o finire la quota
+    in un'ora? I modelli con quote ampie (Flash-Lite, Gemma...) passano sempre."""
+    limit = q["limits"].get(model)
+    if limit is None:
+        if score < SOFIA_MIN_SCORE:
+            return True
+        limit = DEFAULT_TOP_RPD
+    if limit >= SCARCE_RPD:
+        return True
+    used = int(q["used"].get(model) or 0)
+    if used >= limit:
+        return False
+    if role == "sofia":
+        return True
+    h_left = _until_quota_reset(now) / 3600.0
+    endgame = h_left <= ENDGAME_HOURS
+    sofia_used = int(q["sofia"].get(model) or 0)
+    reserve = (SOFIA_RESERVE[0] if is_top else SOFIA_RESERVE[1]) if score >= SOFIA_MIN_SCORE else 0
+    left_for_sofia = max(0, reserve - sofia_used)
+    if endgame:
+        left_for_sofia = min(left_for_sofia, 2 if is_top else 1)
+    if used + left_for_sofia >= limit:
+        return False
+    if endgame:
+        return True  # ultime ore: quello che avanza si usa, anche per i post
+    if role != "intel":
+        return False  # post e commenti non consumano le quote scarse finche' non e' sera
+    day_frac = min(1.0, max(0.0, 1.0 - h_left / 24.0))
+    paced = int((limit - reserve) * day_frac) + PACE_BURST
+    return used - sofia_used < paced
+
+
+def quota_summary(db):
+    """Per la dashboard: richieste di oggi e limiti imparati dei modelli dosati."""
+    try:
+        q = _quota_state(db)
+        return {"day": q["day"], "used": q["used"], "sofia": q["sofia"], "limits": q["limits"]}
+    except Exception:
+        return {}
 
 
 def _post(url, headers, body, timeout=150):
@@ -198,13 +318,14 @@ def _reserved_sofia_model(ok_models, db=None):
     return None
 
 
-def _candidate_models(key, wanted, last_ok, hinted=(), role="sofia", db=None):
-    """Candidati Gemini/Gemma scoperti dinamicamente e ordinati dal piu' intelligente al meno intelligente."""
+def _candidate_models(key, wanted, last_ok, hinted=(), role="sofia", db=None, share_reserved=False):
+    """Candidati Gemini/Gemma scoperti dinamicamente e ordinati dal piu' intelligente al meno intelligente.
+    share_reserved: il modello n.1 resta in lista anche per gli altri compiti (lo dosa poi _quota_allows)."""
     from . import model_rank
     names = _list_models(key, db)
     paid = _paid_models(db)
     ok = _filter_text_gemini(names, wanted=wanted, paid=paid)
-    reserved = _reserved_sofia_model(ok, db=db)
+    reserved = None if share_reserved else _reserved_sofia_model(ok, db=db)
 
     if role != "sofia" and reserved and reserved != wanted:
         ok = [m for m in ok if m != reserved]
@@ -458,28 +579,49 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
     models = []
     if key:
         try:
-            models = _candidate_models(key, (cfg or {}).get("gemini_model", ""), db.get_meta("ai_model"), role=role, db=db)
+            models = _candidate_models(key, (cfg or {}).get("gemini_model", ""), db.get_meta("ai_model"), role=role, db=db,
+                                       share_reserved=True)
         except Exception as e:
             errors.append(f"elenco modelli non disponibile: {type(e).__name__}: {e}")
     else:
         errors.append("chiave GEMINI_API_KEY mancante")
 
     # nessuna pausa oltre la prossima ricarica della quota: dopo, Hydrogen torna subito il primo
-    reset_at = time.time() + _until_quota_reset()
-    blocked = {m: min(t, reset_at) for m, t in (db.get_meta("ai_blocked") or {}).items() if t > time.time()}
+    now0 = time.time()
+    reset_at = now0 + _until_quota_reset()
+    blocked = {m: min(t, reset_at) for m, t in (db.get_meta("ai_blocked") or {}).items() if t > now0}
+    raw_why = db.get_meta("ai_blocked_why")
+    why_map = {str(k): str(v) for k, v in raw_why.items() if str(k) in blocked} if isinstance(raw_why, dict) else {}
     # pause scoperte anche dalla chat di Sofia (stesso progetto Google, stessa quota)
     try:
-        for m, (until, _why) in usage.gemini_cooldowns().items():
-            if until > time.time():
-                blocked[m] = max(blocked.get(m, 0), min(until, reset_at))
+        for m, (until, why) in usage.gemini_cooldowns().items():
+            if until > now0 and min(until, reset_at) >= blocked.get(m, 0):
+                blocked[m] = min(until, reset_at)
+                why_map[m] = str(why or "")
     except Exception as e:
         print(f"[{label}] stato pause condiviso non letto: {type(e).__name__}")
-    models = [m for m in models if m not in blocked]
+
+    def soft_block(m):
+        return any(str(why_map.get(m) or "").startswith(w) for w in SOFT_PAUSES)
+
+    # Le schedine di Sofia: solo modelli forti. Una pausa breve (sovraccarico, lentezza) non le toglie il modello
+    # migliore: lo riprova a ogni giro; la quota del giorno finita si', ovviamente.
+    sofia_min = 0.0
+    if role == "sofia":
+        last_ok = db.get_meta("sofia_last_ok")
+        if not last_ok:
+            db.set_meta("sofia_last_ok", now0)
+            last_ok = now0
+        sofia_min = SOFIA_RELAX_SCORE if now0 - float(last_ok) > SOFIA_RELAX_AFTER else SOFIA_MIN_SCORE
+        models = [m for m in models if m not in blocked or soft_block(m)]
+    else:
+        models = [m for m in models if m not in blocked]
 
     def pause(m, seconds, why):
         """Salta il modello per un po', qui e (solo per Gemini) nella chat di Sofia."""
         until = time.time() + seconds
         blocked[m] = max(blocked.get(m, 0), until)
+        why_map[m] = why
         if ":" in str(m):
             return
         try:
@@ -492,7 +634,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
     # Coda unica dal piu' intelligente (Artificial Analysis Intelligence Index): i Gemini e i modelli gratuiti
     # di NVIDIA e Groq. A parita' di intelligenza vince il piu' veloce; i modelli troppo lenti per il compito
     # si saltano (Kimi K3.1 Pro, lentissimo, scrive solo le schedine di Sofia).
-    # Le schedine (e le notizie che le preparano) vogliono il modello piu' intelligente; post e podcast il miglior
+    # Le schedine (e le notizie che le preparano) vogliono il modello piu' intelligente; i post il miglior
     # rapporto intelligenza/tempo (model_rank.STRATEGY).
     wanted = (cfg or {}).get("gemini_model", "")
     strategy = model_rank.STRATEGY.get(role, "max")
@@ -507,25 +649,40 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
         db.set_meta("ai_err_strikes", strikes)
     entries = []
     paid_set = _paid_models(db)
+    scores = {m: model_rank.gemini_score(m, db) for m in models}
+    strong_gems = [m for m in models if m.startswith("gemini-") and scores[m][0] >= SOFIA_MIN_SCORE]
+    top_gem = max(strong_gems, key=lambda m: scores[m][0]) if strong_gems else None
+    quota = _quota_state(db)
+    dosed = []
     for i, m in enumerate(models):
-        s, tps, _src = model_rank.gemini_score(m, db)
-        # Per post e podcast usiamo prima i modelli esterni gratuiti veloci e poi i Gemini top (prio -1);
+        s, tps, _src = scores[m]
+        if role == "sofia" and s < sofia_min and m != wanted:
+            continue  # Sofia non scrive mai con i modelli deboli
+        if m != wanted and not _quota_allows(quota, m, role, s, m == top_gem):
+            dosed.append(m)
+            continue
+        # Per i post usiamo prima i modelli esterni gratuiti veloci e poi i Gemini top (prio -1);
         # i modelli molto deboli (score < 12, es. 3.1-flash-lite o gemma-4) restano sempre l'ultima spiaggia (prio -2).
         is_top_gem = m.startswith("gemini-") and "lite" not in m and s >= 22.0
         if m == wanted:
             prio = 1
         elif s < 12.0:
             prio = -2
-        elif role in ("posts", "podcast") and is_top_gem:
+        elif role == "posts" and is_top_gem:
             prio = -1
         else:
             prio = 0
         entries.append({"kind": "gemini", "model": m, "tag": m, "score": s, "tps": tps, "idx": i,
                         "lat": lat.get(m) or model_rank.aa_latency(m) or _GEMINI_LAT_DEFAULT,
                         "prio": prio})
+    if dosed:
+        print(f"[{label}] dosati per la quota del giorno: " + ", ".join(
+            f"{m} {quota['used'].get(m, 0)}/{quota['limits'].get(m, DEFAULT_TOP_RPD)}" for m in dosed))
     if not only and allow_fallback:
         max_lat = ROLE_MAX_LATENCY.get(role, 60)
         max_prompt = db.get_meta("llm_max_prompt") or {}
+        raw_skip = db.get_meta("llm_role_skip")
+        role_skip = raw_skip if isinstance(raw_skip, dict) else {}
         try:
             externals = model_rank.external_models(db)
         except Exception as e:
@@ -534,6 +691,11 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
         for j, e in enumerate(externals):
             tag = f"{e['provider']}:{e['model']}"
             if blocked.get(tag, 0) > time.time() or len(prompt) > int(max_prompt.get(tag) or 10**9):
+                continue
+            if role == "sofia" and e["score"] < sofia_min:
+                continue
+            # troppo lento per QUESTO compito di recente: si salta solo qui (Sofia aspetta di piu' e lo puo' usare)
+            if float((role_skip.get(tag) or {}).get(role) or 0) > time.time():
                 continue
             # troppo lento per questo compito: resta in fondo alla coda, come ultima riserva
             slow = lat.get(tag, 0) > max_lat
@@ -550,9 +712,15 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
     raw_sb = db.get_meta("ai_search_blocked", {})
     search_blocked = {} if isinstance(raw_sb, (int, float)) else {m: t for m, t in (raw_sb or {}).items() if t > time.time()}
 
-    thinking_level = "low" if role in ("intel", "podcast", "posts") else "medium"
+    thinking_level = "low" if role in ("intel", "posts") else "medium"
     tried, started, data, model = [], time.time(), None, None
     used_search, used_url = False, False
+
+    def share_of(rem):
+        """Tempo concesso al tentativo: fuori da Sofia, se in coda c'e' ancora qualcuno, il primo modello non puo'
+        prendersi tutto il budget (prima Helium in timeout a 75 s lasciava 15 s al successivo e le notizie saltavano)."""
+        more = any(q["tag"] not in tried for q in queue)
+        return max(25.0, rem * 0.6) if (role != "sofia" and more) else rem
 
     while queue and len(tried) < 10 and time.time() - started < budget_s:
         ent = next((q for q in queue if q["tag"] not in tried), None)
@@ -561,7 +729,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
         tried.append(ent["tag"])
         if ent["kind"] == "ext":
             cap_before = (db.get_meta("llm_max_prompt") or {}).get(ent["tag"])
-            data = _try_external(ent, prompt, role, label, budget_s - (time.time() - started), errors, pause, db)
+            data = _try_external(ent, prompt, role, label, share_of(budget_s - (time.time() - started)), errors, pause, db)
             if data is not None:
                 strikes.pop(ent["tag"], None)
                 model = ent["tag"]
@@ -569,6 +737,10 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
             cap_after = (db.get_meta("llm_max_prompt") or {}).get(ent["tag"])
             if cap_after != cap_before:
                 # Prompt troppo grande per quel modello (non e' un guasto del modello): niente strike
+                continue
+            if ent.get("timed_out") and role != "sofia":
+                # lento per un compito che ha fretta (post, notizie): saltato solo li' per un'ora, niente strike
+                # che lo metterebbe in pausa anche per Sofia, che lo puo' aspettare
                 continue
             n_st = strikes.get(ent["tag"], 0) + 1
             strikes[ent["tag"]] = n_st
@@ -587,20 +759,21 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
             rem_budget = budget_s - (t_call - started)
             if attempt > 0 and rem_budget < 12:
                 break
-            role_cap = {"posts": 55, "podcast": 55, "intel": 75, "sofia": 110}.get(role, 75)
+            role_cap = {"posts": 55, "intel": 75, "sofia": 110}.get(role, 75)
             try:
                 data = _call_gemini_model(
                     key, model, prompt,
                     use_search=use_search,
                     use_url_context=use_url,
                     thinking_level=thinking_level,
-                    temperature=0.95 if role == "posts" else (0.80 if role == "podcast" else 0.3),  # testi social e podcast piu' naturali
-                    # mai aspettare un modello lento oltre il cap del ruolo o il tempo rimasto: passa subito al successivo
-                    timeout=max(10, min(role_cap, rem_budget)),
+                    temperature=0.95 if role == "posts" else 0.3,  # testi social piu' naturali
+                    # mai aspettare un modello lento oltre il cap del ruolo o la sua parte del tempo rimasto
+                    timeout=max(10, min(role_cap, share_of(rem_budget))),
                 )
                 used_search, used_url = use_search, use_url
                 strikes.pop(model, None)
                 _note_latency(db, model, time.time() - t_call)
+                _quota_count(db, model, role)
                 break
             except urllib.error.HTTPError as e:
                 detail = e.read().decode("utf-8", "replace")
@@ -636,6 +809,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                     if _is_daily_or_unsupported_429(detail):
                         # quota del giorno finita: torna utilizzabile appena Google la ricarica
                         strikes.pop(model, None)
+                        _quota_count(db, model, role, limit=_daily_limit_from(detail), exhausted=True)
                         pause(model, _until_quota_reset(), "quota del giorno")
                         print(f"[{label}] {model}: quota giornaliera finita, passo al modello successivo")
                         break
@@ -649,6 +823,12 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                     break
                 # sovraccarico momentaneo: niente retry immediato per Gemini >= 4, pausa progressiva (20m -> 60m -> 3h)
                 if e.code in (500, 503):
+                    if (role == "sofia" and attempt < SOFIA_503_RETRIES
+                            and budget_s - (time.time() - started) > 150):
+                        # le schedine valgono l'attesa: Hydrogen sovraccarico si riprova invece di scendere di modello
+                        print(f"[{label}] {model} sovraccarico (HTTP {e.code}): riprovo tra {SOFIA_RETRY_WAIT}s")
+                        time.sleep(SOFIA_RETRY_WAIT)
+                        continue
                     if attempt < 1 and _version(model) < (4, 0) and time.time() - started < budget_s * 0.4:
                         time.sleep(5)
                         continue
@@ -664,6 +844,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
             except Exception as e:
                 errors.append(f"{model}: {type(e).__name__}: {e}")
                 is_to = "timed out" in str(e).lower() or isinstance(e, TimeoutError)
+                _quota_count(db, model, role)  # la richiesta e' arrivata a Google: conta nella quota del giorno
                 if not is_to and use_url:
                     use_url = False
                     continue
@@ -682,6 +863,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
             break
 
     db.set_meta("ai_blocked", blocked)
+    db.set_meta("ai_blocked_why", {m: why_map.get(m, "") for m in blocked if m in why_map})
     db.set_meta("ai_err_strikes", strikes)
     db.set_meta("ai_search_blocked", search_blocked)
     for e in errors:
@@ -689,18 +871,22 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
 
     if data is None:
         print(f"[{label}] modello usato: nessuno")
+        if role == "sofia" and not queue:
+            return None, f"nessun modello forte disponibile adesso (intelligenza minima {sofia_min:.0f})"
         return None, " | ".join(errors)[:900] or "nessun modello disponibile"
 
     used = model + (" + url" if used_url else "") + (" + ricerca Google" if used_search else "")
     print(f"[{label}] modello usato:", used)
-    if role == "sofia" and ":" not in model:
-        db.set_meta("ai_model", model)
+    if role == "sofia":
+        db.set_meta("sofia_last_ok", time.time())
+        if ":" not in model:
+            db.set_meta("ai_model", model)
     return data, used
 
 
 # Tempo massimo di risposta accettato per compito (secondi, misurato sulle chiamate vere): i modelli piu' lenti
 # si saltano per quel compito. Sofia aspetta di piu' perche' le schedine contano piu' dei post.
-ROLE_MAX_LATENCY = {"sofia": 200, "intel": 75, "podcast": 75, "posts": 60}
+ROLE_MAX_LATENCY = {"sofia": 200, "intel": 75, "posts": 60}
 # tempi misurati il 30/11/2026 (controllo IA di riserva), aggiornati poi da ogni chiamata
 _SEED_LATENCY = {"nvidia:moonshotai/kimi-k3.1-pro": 95, "nvidia:stepfun-ai/step-5-preview": 18,
                  "nvidia:minimaxai/minimax-m3.1-flash": 11, "nvidia:z-ai/glm-5.3-flash": 120, "groq:qwen/qwen3.8-27b": 1}
@@ -736,14 +922,14 @@ def _try_external(ent, prompt, role, label, left, errors, pause, db):
     tag = ent["tag"]
     if not key or left < 18:
         return None
-    ext_cap = {"posts": 45, "podcast": 50, "intel": 60, "sofia": 100}.get(role, 55)
+    ext_cap = EXT_CAP.get(role, 55)
     timeout = max(18, min(left - 3, ext_cap))
     headers = {"Authorization": f"Bearer {key}"}
     if ent.get("provider") == "openrouter":
         headers["HTTP-Referer"] = "https://bastoncodebro.github.io/schedine-demo/"
         headers["X-Title"] = "CombiBet"
     body = {"model": ent["model"], "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.95 if role == "posts" else (0.80 if role == "podcast" else 0.3), "max_tokens": 8192,
+            "temperature": 0.95 if role == "posts" else 0.3, "max_tokens": 8192,
             "response_format": {"type": "json_object"}}
     for attempt in range(2):
         t0 = time.time()
@@ -786,11 +972,34 @@ def _try_external(ent, prompt, role, label, left, errors, pause, db):
         except Exception as e:
             errors.append(f"{tag}: {type(e).__name__}: {str(e)[:140]}")
             if "timed out" in str(e).lower() or isinstance(e, TimeoutError):
-                # il tempo misurato lo sposta in fondo alla coda dei compiti che hanno fretta; pausa 1h
+                # il tempo misurato lo sposta in fondo alla coda dei compiti che hanno fretta
                 _note_latency(db, tag, max(timeout, time.time() - t0, 75.0))
-                pause(tag, 3600, "troppo lento")
+                ent["timed_out"] = True
+                if role == "sofia" or timeout >= EXT_CAP["sofia"]:
+                    pause(tag, 3600, "troppo lento")
+                else:
+                    # troppo lento solo per questo compito (es. Kimi nei post a 45 s): lo si salta qui per un'ora,
+                    # Sofia (100 s) lo puo' ancora usare. Prima la pausa valeva per tutti e di notte restavano
+                    # solo i Flash-Lite.
+                    _skip_for_role(db, tag, role, 3600)
             return None
     return None
+
+
+EXT_CAP = {"posts": 45, "intel": 60, "sofia": 100}
+
+
+def _skip_for_role(db, tag, role, seconds):
+    try:
+        now = time.time()
+        raw = db.get_meta("llm_role_skip")
+        cur = raw if isinstance(raw, dict) else {}
+        cur = {t: {r: u for r, u in (rs or {}).items() if float(u or 0) > now}
+               for t, rs in cur.items() if isinstance(rs, dict)}
+        cur.setdefault(tag, {})[role] = now + seconds
+        db.set_meta("llm_role_skip", {t: rs for t, rs in cur.items() if rs})
+    except Exception:
+        pass
 
 
 # --- Sofia ------------------------------------------------------------------------------
@@ -1070,8 +1279,9 @@ def ask_gemini(cands, bankroll, used, ctx):
         return []
     data, info = gemini_json(prompt, db, cfg, search=True, label="sofia", budget_s=budget_s, role="sofia")
     if data is None:
-        db.set_meta("ai_status", "Errore Gemini (riprovo al prossimo giro). " + info)
-        db.set_meta("ai_next_call", time.time() + 50 * 60)
+        # nessun modello forte ha risposto: meglio aspettare il prossimo giro (15 min) che giocare con un modello debole
+        db.set_meta("ai_status", "Sofia aspetta un modello forte (riprova al prossimo giro). " + info)
+        db.set_meta("ai_next_call", time.time() + 10 * 60)
         return []
     db.set_meta("ai_next_call", time.time() + CALL_EVERY)
     dossiers = ctx.get("dossiers") or {}

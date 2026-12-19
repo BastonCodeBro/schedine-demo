@@ -1457,8 +1457,7 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True, deadline=None):
                 n_live += 1
                 break
 
-    # 2) condivisioni: un agente condivide una schedina (o un post audio) di un altro se la pensa come lui
-    daily_posts = (db.get_meta("podcast_meta") or {}).get("daily_posts") or []
+    # 2) condivisioni: un agente condivide una schedina di un altro se la pensa come lui
     n_sh = 0
     for s in db.q("""SELECT s.*, p.post FROM slips s LEFT JOIN slip_posts p ON p.slip_id=s.id
                      WHERE datetime(s.created_at) >= datetime('now', '-8 hours') ORDER BY s.id DESC"""):
@@ -1478,34 +1477,6 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True, deadline=None):
                     f"CONDIVISIONE: {NAMES[b]} condivide la schedina di {NAMES[s['bot_id']]} perché su {match} "
                     f"la pensa come lui/lei (ha giocato {my_pk}). Schedina: {_slip_line(legs)}",
                     ref={"slip_id": s["id"], "author": s["bot_id"], "relation": rel, "match": match},
-                    done_key=key)
-                n_sh += 1
-                picked_share = True
-                break
-        if not picked_share:
-            _mark(db, key)
-    for p_aud in daily_posts:
-        if n_sh >= MAX_SHARES:
-            break
-        pid, pbot = p_aud.get("id"), p_aud.get("bot_id")
-        if not pid or pbot not in bots_set:
-            continue
-        key = f"share-check:audio:{pid}"
-        if _done(db, key):
-            continue
-        p_legs = [{"event_id": pk.get("event_id"), "market": pk.get("market"), "selection": pk.get("selection"),
-                   "odds": float(pk.get("odds") or 0), "home": pk.get("home"), "away": pk.get("away")}
-                  for pk in (p_aud.get("picks") or [])]
-        picked_share = False
-        for b in rng.sample(bots, len(bots)):
-            if b == pbot:
-                continue
-            rel, match, my_pk = _relation_detail(open_legs[b], p_legs)
-            if rel == "accordo" and rng.random() < 0.45:
-                add("share", b, f"audio:{pid}",
-                    f"CONDIVISIONE: {NAMES[b]} condivide il consiglio audio di {NAMES[pbot]} perché su {match} "
-                    f"la pensa come lui/lei (ha giocato {my_pk}). Consigli: {_slip_line(p_legs)}",
-                    ref={"audio_id": pid, "author": pbot, "relation": rel, "match": match},
                     done_key=key)
                 n_sh += 1
                 picked_share = True
@@ -1574,7 +1545,7 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True, deadline=None):
         if reacted == 0:
             _mark(db, key)
 
-    # 3) commenti degli agenti ai post nuovi: PRIMA gli utenti umani (zero starvation!), poi bot/audio/status
+    # 3) commenti degli agenti ai post nuovi: PRIMA gli utenti umani (zero starvation!), poi bot e status
     n_cm, per_bot = 0, {}
     targets = []
     for u in sb_slips[:15]:
@@ -1599,16 +1570,6 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True, deadline=None):
             targets.append({"post_key": f"{s['bot_id']}:{s['id']}", "author": s["bot_id"],
                             "author_name": NAMES[s["bot_id"]], "legs": _legs(db, s["id"]),
                             "text": s.get("post") or "", "human": False})
-    for p_aud in daily_posts:
-        pid, pbot = p_aud.get("id"), p_aud.get("bot_id")
-        if not pid or pbot not in PERSONAS:
-            continue
-        p_legs = [{"event_id": pk.get("event_id"), "market": pk.get("market"), "selection": pk.get("selection"),
-                   "odds": float(pk.get("odds") or 0), "home": pk.get("home"), "away": pk.get("away")}
-                  for pk in (p_aud.get("picks") or [])]
-        targets.append({"post_key": f"audio:{pid}", "author": pbot, "author_name": NAMES[pbot],
-                        "legs": p_legs, "text": f"{p_aud.get('title') or ''} — {p_aud.get('transcript') or ''}",
-                        "human": False})
     for st in db.q("""SELECT * FROM social WHERE kind='status' AND datetime(created_at) >= datetime('now', '-10 hours')
                       ORDER BY id DESC LIMIT 12"""):
         if st["bot_id"] in PERSONAS:

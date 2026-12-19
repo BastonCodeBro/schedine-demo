@@ -1,4 +1,4 @@
-const CACHE_NAME = "combibet-shell-v44";
+const CACHE_NAME = "combibet-shell-v45";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -35,8 +35,7 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.endsWith("/admin.html") || url.pathname.endsWith("/admin.js")) return;
 
-  const isAsset = /\.(png|svg|ico|webp)$/i.test(url.pathname)
-    || (/\.(mp3|wav)$/i.test(url.pathname) && !url.pathname.includes("/data/audio/"));
+  const isAsset = /\.(png|svg|ico|webp)$/i.test(url.pathname);
   if (isAsset) {
     event.respondWith(
       caches.match(req).then((cached) => {

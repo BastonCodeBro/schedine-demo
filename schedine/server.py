@@ -82,14 +82,6 @@ def make_handler(engine):
                     with open(os.path.join(STATIC, "sw.js"), "rb") as f:
                         return self._send(200, f.read(), "application/javascript; charset=utf-8",
                                           {"Service-Worker-Allowed": "/"})
-                if u.path.startswith("/data/audio/"):
-                    fname = u.path[len("/data/audio/"):]
-                    if not re.fullmatch(r"[a-z0-9._-]+\.(mp3|wav)", fname):
-                        return self._send(404, {"error": "not found"})
-                    row = engine.db.one("SELECT mime, data FROM assets WHERE key=?", (fname,)) if api._has(engine.db, "assets") else None
-                    if not row or not row.get("data"):
-                        return self._send(404, {"error": "not found"})
-                    return self._send(200, bytes(row["data"]), row["mime"] or "audio/mpeg")
                 if u.path.startswith("/icons/"):
                     name = u.path[len("/icons/"):]
                     if not re.fullmatch(r"[a-z0-9._-]+\.(png|svg|ico)", name):
@@ -114,7 +106,7 @@ def make_handler(engine):
                 routes = {"/api/social": api.social_feed, "/api/state": api.state, "/api/history": api.history,
                           "/api/markets": api.markets, "/api/leagues": api.leagues,
                           "/api/intel": api.intel_feed, "/api/events": api.events_catalog,
-                          "/api/dossiers": api.dossiers_map, "/api/podcast": api.podcast,
+                          "/api/dossiers": api.dossiers_map,
                           "/api/follows": api.agent_follows, "/api/calibration": api.calibration}
                 if u.path in routes:
                     return self._send(200, routes[u.path](engine))

@@ -74,9 +74,6 @@ jobs:
             echo "Primo avvio: si parte da zero"
           fi
 
-      - name: ffmpeg per l'audio dei vocali (solo se manca)
-        run: command -v ffmpeg > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
-
       - name: Gioca le schedine
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}

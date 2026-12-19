@@ -1227,7 +1227,7 @@ function renderAgents() {
       <td class="n">${num(a.agFollowers)}</td></tr>`;
   }, openAgent);
 }
-// Agenti nascosti: dal prossimo giro spariscono dal sito (classifica, feed, post, podcast) e smettono di giocare e scrivere.
+// Agenti nascosti: dal prossimo giro spariscono dal sito (classifica, feed, post) e smettono di giocare e scrivere.
 // I nomi si ricordano a parte perche' dopo l'export l'agente non compare piu' in state.json.
 async function setBotHidden(id, hide, name) {
   const set = new Set(D.settings.bots_hidden || []), names = { ...(D.settings.bots_hidden_names || {}) };
@@ -1285,7 +1285,7 @@ async function openAgent(id) {
       ${a.hidden ? '<span class="pill bad">👻 Nascosto dal sito</span>' : a.paused ? '<span class="pill warn">⏸ In pausa dalla dashboard</span>' : '<span class="pill good">▶ Gioca</span>'}
       ${a.hidden ? "" : `<button class="btn" type="button" id="agToggle">${a.paused ? "▶ Riattiva" : "⏸ Metti in pausa"}</button>`}
       <button class="btn${a.hidden ? "" : " danger"}" type="button" id="agHide">${a.hidden ? "👁 Mostra di nuovo" : "👻 Nascondi dal sito"}</button>
-      <span class="sub">Valgono dal prossimo giro. Pausa: niente nuove schedine, quelle in corso vengono refertate. Nascosto: sparisce da classifica, feed, post e podcast e non gioca né scrive più; non si cancella niente.</span></div>
+      <span class="sub">Valgono dal prossimo giro. Pausa: niente nuove schedine, quelle in corso vengono refertate. Nascosto: sparisce da classifica, feed e post e non gioca né scrive più; non si cancella niente.</span></div>
       <p class="sub" style="margin:10px 0 0">${esc(b.description || "")}</p></div>
     <div class="grid g2">
       ${card("Rendimento", kv([
@@ -1327,7 +1327,7 @@ async function openAgent(id) {
       <span class="dim">${esc(ago(tsU(p.created_at)))}</span><div>${esc(String(p.text || "").replace(/\uFFFD/g, "·"))}</div></div>`).join("")}</div>` : `<div class="empty">Nessuna attività social</div>`}</div>`;
   if ($("agToggle")) $("agToggle").onclick = async () => { if (await setBotPaused(id, !a.paused)) { renderAgents(); renderSettings(); openAgent(id); } };
   $("agHide").onclick = async () => {
-    if (!a.hidden && !confirm(`Nascondere ${a.name} dal sito? Dal prossimo giro sparisce da classifica, feed, post e podcast e smette di giocare e scrivere. Puoi rimetterlo visibile quando vuoi.`)) return;
+    if (!a.hidden && !confirm(`Nascondere ${a.name} dal sito? Dal prossimo giro sparisce da classifica, feed e post e smette di giocare e scrivere. Puoi rimetterlo visibile quando vuoi.`)) return;
     if (await setBotHidden(id, !a.hidden, a.name)) { renderAgents(); renderSettings(); openAgent(id); }
   };
 }
@@ -1412,7 +1412,7 @@ function renderApi() {
             <td><span class="pill ${run ? "warn" : okk ? "good" : "bad"}">${run ? "⏳ " + esc(r.status) : okk ? "✓ ok" : "⛔ " + esc(r.conclusion || "?")}</span></td>
             <td class="n">${run ? "—" : esc(dur(d))}</td></tr>`;
         }).join("")}</tbody></table></div>` : `<div class="empty">Elenco non disponibile</div>`)}
-      ${card("Fasi dell'ultimo giro", hbars(Object.entries(phases).map(([k, v]) => ({ k: { gioco: "Partite, quote e giocate", posts: "Post degli agenti", social: "Commenti e social", podcast: "Podcast" }[k] || k, n: Math.round(v) })), { label: r => r.k + " (s)" }), "secondi")}
+      ${card("Fasi dell'ultimo giro", hbars(Object.entries(phases).map(([k, v]) => ({ k: { gioco: "Partite, quote e giocate", posts: "Post degli agenti", social: "Commenti e social" }[k] || k, n: Math.round(v) })), { label: r => r.k + " (s)" }), "secondi")}
     </div>
     <h2>Uso delle API <small>giro nel cloud + funzioni Supabase, ultimi ${days.length} giorni registrati</small></h2>
     <div class="grid g2">
@@ -1444,9 +1444,9 @@ function renderApi() {
       const PROV = { gemini: "Google Gemini", nvidia: "NVIDIA", groq: "Groq", openrouter: "OpenRouter (:free)" };
       const rows = [...(rk.gemini || []), ...(rk.external || [])].filter(r => r.score != null)
         .sort((a, b) => b.score - a.score || (b.tps || 0) - (a.tps || 0));
-      const roles = sec => Object.entries(lim).filter(([, max]) => sec == null || sec <= max).map(([r]) => ({ sofia: "schedine", intel: "notizie", podcast: "podcast", posts: "post" }[r] || r));
+      const roles = sec => Object.entries(lim).filter(([, max]) => sec == null || sec <= max).map(([r]) => ({ sofia: "schedine", intel: "notizie", posts: "post" }[r] || r));
       const srcTxt = rk.source === "aa" ? `aggiornati ogni giorno dall'API di Artificial Analysis (indice v${esc(rk.version)})` : `letti dalla classifica il ${esc(rk.static_date)} (con la chiave ARTIFICIAL_ANALYSIS_API_KEY si aggiornano da soli)`;
-      const RN = { sofia: "schedine", intel: "notizie", podcast: "podcast", posts: "post" };
+      const RN = { sofia: "schedine", intel: "notizie", posts: "post" };
       const st = rk.strategy || {};
       const byMax = Object.keys(st).filter(r => st[r] === "max").map(r => RN[r] || r), byEff = Object.keys(st).filter(r => st[r] !== "max").map(r => RN[r] || r);
       const how = byMax.length ? `Per <b>${esc(byMax.join(" e "))}</b> scrive il più intelligente disponibile, anche se lento. Per <b>${esc(byEff.join(" e "))}</b> conta il rapporto intelligenza/tempo: un modello molto più veloce può passare davanti a uno appena più intelligente.` : "Ogni testo prova i modelli dall'alto in basso: il più intelligente disponibile scrive.";
@@ -1576,8 +1576,8 @@ function renderSettings() {
         ${sw("slips_enabled", "Giocate delle persone", "Se spento, nessuno può giocare nuove schedine.")}
         ${sw("comments_enabled", "Commenti e condivisioni", "Se spento, le persone non possono commentare né condividere.")}
         ${sw("maintenance", "Manutenzione", "Blocca giocate, commenti, follow e iscrizioni e mostra un avviso in cima all'app.", false, false)}
-        ${sw("ai_paused", "IA attiva (Gemini)", "Se spento, il giro nel cloud non chiama Gemini (Sofia, notizie, post, podcast).", true)}
-        ${sw("social_paused", "Post, commenti e podcast degli agenti", "Se spento, gli agenti giocano ma non scrivono sui social.", true)}
+        ${sw("ai_paused", "IA attiva (Gemini)", "Se spento, il giro nel cloud non chiama Gemini (Sofia, notizie, post).", true)}
+        ${sw("social_paused", "Post e commenti degli agenti", "Se spento, gli agenti giocano ma non scrivono sui social.", true)}
       </div>
       <div class="card"><h3>Annuncio in cima all'app</h3>
         <form class="form" id="annForm">

@@ -71,15 +71,13 @@ async function refresh(full) {
     if (full === "auto") full = !LAST_FULL || (st.updated_at || "") !== LAST_GEN || Date.now() - LAST_FULL > 5 * 60000;
     if (full) {
       LAST_FULL = Date.now(); LAST_GEN = st.updated_at || "";
-      const [intel, cat, pod, slips] = await Promise.all([
+      const [intel, cat, slips] = await Promise.all([
         api("api/intel").catch(() => []),
         api("api/events").catch(() => ({ labels: {}, events: [] })),
-        api("api/podcast").catch(() => ({})),
         STATIC ? api("api/slips").catch(() => []) : api("api/slips?limit=150").catch(() => []),
       ]);
       INTEL = Array.isArray(intel) ? intel : [];
       if (cat && Array.isArray(cat.events)) CATALOG = cat;
-      PODCAST = (pod && typeof pod === "object") ? pod : {};
       ALLSLIPS = Array.isArray(slips) ? slips : [];
       SLIPS_GEN = st.updated_at || "";
       indexTeamLogos();

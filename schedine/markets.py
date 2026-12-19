@@ -822,7 +822,7 @@ OPPOSITE_SIDE = {"1": "2", "2": "1", "over": "under", "under": "over"}
 
 
 def pick_side(market, sel):
-    """Direzione semantica di una giocata ('1', '2', 'over', 'under' o None), condivisa da social e podcast."""
+    """Direzione semantica di una giocata ('1', '2', 'over', 'under' o None), usata dal social."""
     m, s = str(market or ""), str(sel or "")
     if m in ("1X2", "ML", "DNB", "HT1X2") or m.startswith("AH"):
         return s if s in ("1", "2") else None

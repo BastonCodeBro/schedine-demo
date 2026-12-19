@@ -1,6 +1,6 @@
 """Classifica dinamica dei modelli IA per intelligenza, dall'Artificial Analysis Intelligence Index.
 
-Ogni compito del giro (Sofia, notizie, post, podcast) e la chat di Leo scelgono automaticamente i modelli
+Ogni compito del giro (Sofia, notizie, post) e la chat di Leo scelgono automaticamente i modelli
 gratuiti dal piu' intelligente al meno intelligente, mescolando Google Gemini, NVIDIA, Groq e OpenRouter (:free):
   - con la chiave ARTIFICIAL_ANALYSIS_API_KEY i punteggi si leggono dall'API gratuita di Artificial Analysis
     una volta al giorno (100 richieste/giorno sul piano free: ne bastano 1-3);
@@ -279,9 +279,9 @@ def aa_latency(model_id):
 # Come si sceglie il modello per ogni compito:
 #  - "max": le schedine di Sofia e le notizie che le preparano usano il modello piu' intelligente disponibile,
 #    anche se lento (entro ROLE_MAX_LATENCY);
-#  - "efficienza": post e podcast badano al rapporto intelligenza/tempo: ogni raddoppio del tempo di risposta
+#  - "efficienza": post e commenti badano al rapporto intelligenza/tempo: ogni raddoppio del tempo di risposta
 #    oltre i 20 secondi costa EFF_PER_DOUBLING punti (e ogni dimezzamento sotto ne fa guadagnare, fino a 5 s).
-STRATEGY = {"sofia": "max", "intel": "max", "posts": "efficienza", "podcast": "efficienza"}
+STRATEGY = {"sofia": "max", "intel": "max", "posts": "efficienza"}
 EFF_PER_DOUBLING = 3.5
 EFF_REF_S = 20
 
@@ -460,7 +460,7 @@ def decision_score(model_id, db=None):
 def summary(db=None):
     """Per la dashboard: da dove vengono i punteggi, i Gemini scoperti, il Decision attivo e i modelli esterni."""
     from . import decision_agent
-    from .ai_agent import ROLE_MAX_LATENCY
+    from .ai_agent import ROLE_MAX_LATENCY, quota_summary
     data = _aa_rows(db)
     gem = []
     for m in _discovered_gemini_models(db):
@@ -475,4 +475,5 @@ def summary(db=None):
         "decision_model": dec_m, "decision_score": dec_sc, "decision_source": dec_src,
         "external": [{k: e[k] for k in ("provider", "model", "score", "tps", "source")} for e in external_models(db)],
         "gemini": gem,
+        "quota": quota_summary(db) if db is not None else {},
     }

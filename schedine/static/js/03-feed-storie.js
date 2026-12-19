@@ -364,7 +364,6 @@ function renderAgents(s) {
 }
 function renderFeedTabs() {
   const nf = FOLLOW.size;
-  const na = (PODCAST?.daily_posts || []).length;
   const nb = BOOKMARKS.size;
   $("feedTabs").innerHTML = [
     ["all", "Tutti"],
@@ -375,7 +374,6 @@ function renderFeedTabs() {
     ["saved", nb ? `🔖 Salvati (${nb})` : "🔖 Salvati"],
     ["pending", "In corso"],
     ["done", "Concluse"],
-    ["audio", na ? `🎙️ Audio (${na})` : "🎙️ Audio"],
   ].map(([v, l]) => `<button type="button" role="tab" aria-selected="${feedTab === v}" class="${feedTab === v ? "on" : ""}" data-ft="${v}">${l}</button>`).join("");
   $("feedTabs").querySelectorAll("[data-ft]").forEach(b => b.onclick = () => {
     feedTab = b.dataset.ft;

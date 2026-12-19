@@ -490,12 +490,6 @@ function slipHTML(s, compact, evMap) {
   else sum = `<span>Quota <b>${odd(s.total_odds)}</b></span><span>${eur(s.stake)} diventano <b class="pos">${eur(s.stake * s.total_odds)}</b></span>`;
   const nCopy = copyableLegs(s, evMap).length, canCopy = nCopy > 0;
   const copyLbl = nCopy === s.legs.length ? "Copia schedina" : `Copia ${nCopy} di ${s.legs.length}`;
-  const vMeta = isBot && stKey === "pending"
-    ? (PODCAST?.voices?.[s.bot_id] || (s.bot_id === "ia" && PODCAST?.sofia_slip_id === s.id ? { slip_id: s.id, audio_url: PODCAST.sofia_audio_url } : null))
-    : null;
-  const botVoice = vMeta && vMeta.slip_id === s.id && isSafeAudioUrl(vMeta.audio_url)
-    ? `<button type="button" class="voice-btn" data-voice="${esc(vMeta.audio_url)}" data-voice-label="▶ Vocale di ${esc(s.bot_name)}">▶ Vocale di ${esc(s.bot_name)}</button>`
-    : "";
   // Ovunque (feed, profili, notifiche) la schedina ha la stessa intestazione di un post: foto, nome, quando, tipo
   const who = s.bot_name || authorName(s.bot_id);
   const head = `${avatarHTML(s.bot_id, who, c, { tag: "button", attrs: `type="button" data-open-bot="${esc(s.bot_id)}" data-kind="${isBot ? "bot" : "user"}" aria-label="Profilo di ${esc(who)}"` })}
@@ -505,7 +499,6 @@ function slipHTML(s, compact, evMap) {
   return `<article class="post" style="--c:${c}" data-slip-key="${esc(shareKey)}">
     <div class="post-hd">${head}<div class="post-hd-r"><span class="st ${live ? "live" : stKey}">${live ? "Live" : ST[stKey]}</span><button type="button" class="icon-btn bmk-btn ${saved ? "on" : ""}" data-bmk="${esc(shareKey)}" aria-pressed="${saved}" aria-label="${saved ? "Rimuovi dai salvati" : "Salva nei preferiti"}" title="${saved ? "Salvato nei preferiti" : "Salva nei preferiti"}">${saved ? IC_BMK_ON : IC_BMK}</button></div></div>
     ${story ? `<p class="post-text">${richText(story)}</p>` : ""}
-    ${botVoice}
     ${slipKindChip(s)}
     ${systemBoxHTML(s)}
     <div class="post-legs">${legs}</div>

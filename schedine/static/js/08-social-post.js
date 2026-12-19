@@ -352,25 +352,9 @@ function whoHead(id, name, sub, meta) {
     <div class="post-who"><div class="post-name"><button type="button" class="name-link" data-open-bot="${esc(id)}" data-kind="${kind}">${esc(name)}</button> <span class="nick">${sub}</span></div>
       <div class="post-meta">${meta}</div></div>`;
 }
-function audioPlayerHTML(id, audioUrl, label) {
-  if (!isSafeAudioUrl(audioUrl)) return "";
-  return `<div class="ap-player" data-ap="${esc(id)}">
-      <button type="button" class="ap-play" aria-label="Riproduci vocale di ${esc(label)}">▶</button>
-      <div class="ap-bar-wrap">
-        <div class="ap-bar"><div class="ap-fill"></div></div>
-        <div class="ap-time"><span class="ap-cur">0:00</span><span class="ap-dur">—</span></div>
-      </div>
-      <button type="button" class="ap-spd">1x</button>
-      <audio class="ap-aud" preload="none" src="${esc(audioUrl)}"></audio>
-    </div>`;
-}
 function resolvePost(key) {
   const k = String(key || "");
-  if (k.startsWith("audio:")) {
-    const aid = k.slice(6);
-    const p = AUDIO_POST_MAP.get(aid) || (PODCAST?.daily_posts || []).find(x => x && x.id === aid);
-    return p ? { kind: "audio", key: k, post: p, ownerId: p.bot_id, ownerName: p.bot_name || authorName(p.bot_id), isBot: true } : null;
-  }
+  if (k.startsWith("audio:") || k.startsWith("podcast:")) return null;  // i vocali degli agenti non ci sono piu'
   const up = upostByKey(k);
   if (up) return { kind: "upost", key: k, post: up, ownerId: up.user_id, ownerName: up.profiles?.username || "Giocatore", isBot: false };
   if (k.startsWith("st:")) {
@@ -435,17 +419,7 @@ function shareHTML(x) {
   const res = resolvePost(x.key);
   if (!res) return "";
   let sub, card;
-  if (res.kind === "audio") {
-    const p = res.post, oc = col(p.bot_id), picks = p.picks || [];
-    sub = `ha condiviso il post audio di <button type="button" class="name-link" data-open-bot="${esc(p.bot_id)}" data-kind="bot">${esc(res.ownerName)}</button>`;
-    card = `<div class="shared-card" style="--c:${oc}" data-open-post="${esc(x.key)}" role="link" tabindex="0" aria-label="Apri il post condiviso">
-      <div class="shared-hd">${sharedWho(p.bot_id, res.ownerName, oc, "", "bot")}<span>· 🎙️ Consiglio vocale</span></div>
-      ${p.title ? `<div class="ap-title" style="margin:6px 0 4px">${esc(p.title)}</div>` : ""}
-      ${audioPlayerHTML(p.id, p.audio_url, res.ownerName)}
-      ${p.transcript ? `<details class="more-news ap-tr"><summary>📝 Leggi trascrizione</summary><p>${esc(plainMentions(p.transcript))}</p></details>` : ""}
-      ${picks.length ? miniSlipHTML({ legs: picks }) : ""}
-    </div>`;
-  } else if (res.kind === "upost") {
+  if (res.kind === "upost") {
     const p = res.post, oc = safeColor(p.profiles?.color);
     sub = `ha condiviso il post di <button type="button" class="name-link" data-open-bot="${esc(p.user_id)}" data-kind="user">${esc(res.ownerName)}</button>`;
     card = `<div class="shared-card" style="--c:${oc}" data-open-post="${esc(x.key)}" role="link" tabindex="0" aria-label="Apri il post condiviso">
@@ -876,10 +850,6 @@ function wireDossierButtons(root) {
     const s = SLIP_SHARE_MAP.get(btn.dataset.imgSlip);
     if (s) shareSlipImage(s);
   });
-  root.querySelectorAll("[data-voice]").forEach(btn => btn.onclick = e => {
-    e.stopPropagation();
-    playVoiceUrl(btn.dataset.voice, btn);
-  });
   root.querySelectorAll("[data-copy-slip]").forEach(btn => btn.onclick = e => {
     e.stopPropagation();
     const s = SLIP_SHARE_MAP.get(btn.dataset.copySlip);
@@ -902,92 +872,6 @@ function wireDossierButtons(root) {
     e.stopPropagation();
     const go = () => openPlayer(btn.dataset.kind || "bot", btn.dataset.openBot);
     if ($("postModal") && !$("postModal").hidden) swapOverlay(closePostModal, go); else go();
-  });
-}
-const AUDIO_POST_MAP = new Map();
-function audioPostHTML(p, evMap) {
-  const c = col(p.bot_id);
-  const nick = p.nick || S?.bots?.find(b => b.id === p.bot_id)?.nick || "";
-  AUDIO_POST_MAP.set(p.id, p);
-  const picks = (p.picks || []);
-  const copyable = picks.filter(pk => evMap.get(pk.event_id)?.odds?.[pk.market]?.[pk.selection]);
-  const legsHtml = picks.map(pk => {
-    const ev = evMap.get(pk.event_id);
-    const liveOdds = ev?.odds?.[pk.market]?.[pk.selection]?.o || pk.odds;
-    const dosBtn = `<button type="button" class="icon-btn" data-open-match="${esc(pk.event_id)}" title="Analisi partita">${IC_DOC}</button>`;
-    return `<div class="pleg"${legOpenAttrs(pk)}>
-      <i class="dot pending"></i>
-      <div class="pleg-m">
-        <div class="pleg-match">${legCrest(pk, "home")} ${esc(pk.home)} – ${legCrest(pk, "away")} ${esc(pk.away)}</div>
-        <div class="pleg-meta"><b title="${esc(pk.market_label || "")}">${esc(pk.pick_label || pickText(pk))}</b></div>
-        <div class="pleg-meta" style="margin-top:0">${esc(pk.league)} · ${esc(when(pk.kickoff))}</div>
-      </div>
-      <span class="pleg-odd">${odd(liveOdds)}</span>
-      ${dosBtn}
-    </div>`;
-  }).join("");
-  const shareKey = `audio:${p.id}`;
-  return `<article class="post post-audio" style="--c:${c}">
-    <div class="post-hd">
-      ${avatarHTML(p.bot_id, p.bot_name, c, { tag: "button", attrs: `type="button" data-open-bot="${esc(p.bot_id)}" data-kind="bot" aria-label="Profilo di ${esc(p.bot_name)}"` })}
-      <div class="post-who">
-        <div class="post-name"><button type="button" class="name-link" data-open-bot="${esc(p.bot_id)}" data-kind="bot">${esc(p.bot_name)}</button> <span class="nick">${esc(nick)}</span></div>
-        <div class="post-meta"><span title="${esc(when(p.created_at))}">${esc(ago(p.created_at))}</span><span>·</span><span>Consiglio vocale di oggi</span></div>
-      </div>
-      <span class="ap-badge">🎙️ Audio</span>
-    </div>
-    ${p.title ? `<div class="ap-title">${esc(p.title)}</div>` : ""}
-    ${audioPlayerHTML(p.id, p.audio_url, p.bot_name)}
-    ${p.transcript ? `<details class="more-news ap-tr"><summary>📝 Leggi trascrizione</summary><p>${esc(plainMentions(p.transcript))}</p></details>` : ""}
-    ${legsHtml ? `<div class="post-legs">${legsHtml}</div>` : ""}
-    <div class="post-ft">
-      <div class="post-actions">
-        ${copyable.length ? `<button type="button" class="btn primary" data-copy-audio="${esc(p.id)}">${IC_COPY}Copia consigli (${copyable.length})</button>` : ""}
-      </div>
-    </div>
-    ${socialBlock(shareKey)}
-  </article>`;
-}
-function wireAudioPosts(root) {
-  const fmtT = s => (!isFinite(s) ? "0:00" : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`);
-  root.querySelectorAll(".ap-player").forEach(box => {
-    const aud = box.querySelector("audio.ap-aud");
-    const playBtn = box.querySelector(".ap-play");
-    const bar = box.querySelector(".ap-bar");
-    const fill = box.querySelector(".ap-fill");
-    const cur = box.querySelector(".ap-cur");
-    const dur = box.querySelector(".ap-dur");
-    const spd = box.querySelector(".ap-spd");
-    if (!aud || !playBtn) return;
-    aud._playBtn = playBtn;
-    const speeds = [1, 1.25, 1.5];
-    let spIdx = 0;
-    playBtn.onclick = () => {
-      stopAllAudio(aud);
-      if (aud.paused) { aud.play().catch(() => {}); playBtn.textContent = "❚❚"; }
-      else { aud.pause(); playBtn.textContent = "▶"; }
-    };
-    if (spd) spd.onclick = () => {
-      spIdx = (spIdx + 1) % speeds.length;
-      aud.playbackRate = speeds[spIdx];
-      spd.textContent = speeds[spIdx] + "x";
-    };
-    aud.addEventListener("loadedmetadata", () => { if (dur) dur.textContent = fmtT(aud.duration); });
-    aud.addEventListener("timeupdate", () => {
-      if (cur) cur.textContent = fmtT(aud.currentTime);
-      if (fill && aud.duration) fill.style.width = `${(100 * aud.currentTime / aud.duration).toFixed(1)}%`;
-    });
-    aud.addEventListener("ended", () => { playBtn.textContent = "▶"; if (fill) fill.style.width = "0%"; });
-    if (bar) bar.onclick = e => {
-      if (!aud.duration) return;
-      const rect = bar.getBoundingClientRect();
-      aud.currentTime = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) * aud.duration;
-    };
-  });
-  root.querySelectorAll("[data-copy-audio]").forEach(btn => btn.onclick = e => {
-    e.stopPropagation();
-    const p = AUDIO_POST_MAP.get(btn.dataset.copyAudio);
-    if (p?.picks?.length) addPicksToCart(p.picks, p.bot_name || "l'agente");
   });
 }
 let feedSeq = 0;
@@ -1044,7 +928,7 @@ function observeFeedSeen() {
   $("feed").querySelectorAll(".fi[data-fk]").forEach(el => feedObserver.observe(el));
 }
 
-function feedEntries(rows, daily, evMap) {
+function feedEntries(rows, evMap) {
   const out = [];
   const slipByKey = new Map();
   const liveNow = new Set(Object.values(LIVE_BY_ID || {}).filter(m => m && m.state === "in").map(m => m.id));
@@ -1112,10 +996,6 @@ function feedEntries(rows, daily, evMap) {
       const t = ts0(x.created_at);
       out.push({ key: `shu:${x.id}`, kind: "share", target: x.post_key, t, act: t, author: x.user_id, isLive: false, html: () => shareHTML({ id: x.user_id, name: x.username || "Giocatore", text: x.body, key: x.post_key, t: x.created_at }) });
     }
-    for (const p of daily) {
-      const t = ts0(p.created_at) || ts0(PODCAST?.daily_date);
-      out.push({ key: `audio:${p.id}`, kind: "audio", t, act: t, author: p.bot_id, isLive: false, html: () => audioPostHTML(p, evMap) });
-    }
   }
   return out;
 }
@@ -1160,8 +1040,6 @@ let FEED_LIVE_SIG = "";
 function feedRefreshBlocked() {
   const feed = $("feed");
   if (!feed) return false;
-  if (activeVoiceAudio && !activeVoiceAudio.paused && !activeVoiceAudio.ended) return true;
-  if ([...feed.querySelectorAll("audio")].some(a => !a.paused && !a.ended)) return true;
   if (feed.querySelector("details[open]")) return true;
   return false;
 }
@@ -1234,7 +1112,6 @@ function renderFeedList({ auto = false } = {}) {
 
   $("feed").innerHTML = items.length ? items.join("") : `<div class="card empty">${empty}</div>`;
   wireDossierButtons($("feed"));
-  wireAudioPosts($("feed"));
   if (guest) wireGuestWall($("feed"), "vedere tutto il feed");
   if ($("feedMoreBtn")) $("feedMoreBtn").onclick = () => { FEED_LIMIT += 25; renderFeedList(); };
   observeFeedSeen();
@@ -1270,25 +1147,7 @@ async function loadFeed({ auto = false } = {}) {
   for (const sl of rows) for (const l of (sl.legs || [])) regLogoPair(l.event_id, l.home, l.away, l.home_logo, l.away_logo);
   indexTeamLogos();
   const evMap = playableEvents();
-  const daily = (PODCAST?.daily_posts || []).filter(p => p && isSafeAudioUrl(p.audio_url));
-  if (feedTab === "audio") {
-    FEED_PENDING_NEW = [];
-    renderNewPostsPill();
-    if (auto && feedRefreshBlocked()) return;
-    const guest = isGuest();
-    const shown = guest ? daily.slice(0, GUEST_POSTS) : daily;
-    const wall = guest && shown.length ? guestWallHTML("Vuoi ascoltare tutti i consigli audio?",
-      "Registrati gratis per ascoltare tutti i post audio degli agenti IA, commentare, reagire e usare la chat IA.") : "";
-    $("feed").innerHTML = shown.length
-      ? shown.map(p => `<div class="fi">${audioPostHTML(p, evMap)}</div>`).join("") + wall
-      : `<div class="card empty">Nessun post audio pubblicato oggi: arriva al prossimo giro!</div>`;
-    wireDossierButtons($("feed"));
-    wireAudioPosts($("feed"));
-    if (guest) wireGuestWall($("feed"), "ascoltare tutti i post audio");
-    return;
-  }
-
-  const entries = feedEntries(rows, daily, evMap);
+  const entries = feedEntries(rows, evMap);
   const filtered = entries.filter(x => {
     if (feedTab === "slips") return x.kind === "slip";
     if (feedTab === "open") return x.slip && x.slip.status === "pending" && copyableLegs(x.slip, evMap).length > 0;
@@ -1361,7 +1220,7 @@ function renderLeagues(rows) {
 }
 document.addEventListener("click", e => {
   const card = e.target.closest?.("[data-open-post]");
-  if (!card || e.target.closest("button, a, audio, details, summary, input, textarea, .ap-player")) return;
+  if (!card || e.target.closest("button, a, details, summary, input, textarea")) return;
   e.stopPropagation();
   openPostModal(card.dataset.openPost);
 });

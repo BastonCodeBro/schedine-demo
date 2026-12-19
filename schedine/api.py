@@ -635,12 +635,6 @@ def chat_context(engine, st=None, sl=None, intl=None, cat=None, dos_map=None):
     }
 
 
-def podcast(engine):
-    if not _has(engine.db, "meta"):
-        return {}
-    return engine.db.get_meta("podcast_meta") or {}
-
-
 def social_feed(engine):
     """Post di aggiornamento, commenti, risposte e condivisioni degli agenti."""
     from . import social
@@ -780,7 +774,7 @@ def export_static(engine, out_dir, slips_limit=140):
              "dossiers.json": dos_data,
              "calibration.json": cal_data,
              "chat_context.json": chat_context(engine, st=st, sl=sl_data, intl=intl_data, cat=cat_data, dos_map=dos_data),
-             "podcast.json": podcast(engine), "social.json": social_feed(engine),
+             "social.json": social_feed(engine),
              "follows.json": agent_follows(engine)}
     if sl_archive:
         files["slips_archive.json"] = sl_archive
@@ -805,11 +799,3 @@ def export_static(engine, out_dir, slips_limit=140):
     for name, data in files.items():
         with open(os.path.join(out_dir, name), "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
-    if _has(engine.db, "assets"):
-        audio_dir = os.path.join(out_dir, "audio")
-        os.makedirs(audio_dir, exist_ok=True)
-        for row in engine.db.q("SELECT key, data FROM assets"):
-            safe_name = os.path.basename(str(row["key"] or ""))
-            if safe_name and row.get("data"):
-                with open(os.path.join(audio_dir, safe_name), "wb") as f:
-                    f.write(bytes(row["data"]))

@@ -1,4 +1,4 @@
-"""Test di regressione per i fix agli agenti IA, filtri, podcast, social e provider."""
+"""Test di regressione per i fix agli agenti IA, filtri, social e provider."""
 import json
 import os
 import random
@@ -14,7 +14,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from schedine import ai_agent, intel, news, podcast, posts, social  # noqa: E402
+from schedine import ai_agent, intel, news, posts, social  # noqa: E402
 from schedine.db import DB  # noqa: E402
 from schedine.engine import Engine  # noqa: E402
 
@@ -96,35 +96,7 @@ class TestIntelAndPostsFixes(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
-class TestPodcastAndAiModelsFixes(unittest.TestCase):
-    def test_podcast_purges_refusal_voice_and_transcript(self):
-        tmp = tempfile.mkdtemp()
-        try:
-            db = DB(os.path.join(tmp, "pod.db"))
-            db.x("INSERT INTO assets(key, mime, data, at) VALUES('voice_goal.mp3', 'audio/mpeg', ?, ?)", (b"mp3", time.time()))
-            db.set_meta("podcast_meta", {
-                "voices": {
-                    "goal": {
-                        "slip_id": 456,
-                        "audio_url": "data/audio/voice_goal.mp3",
-                        "text": "Gentile amministratore, il testo generato viola le restrizioni di sicurezza relative alla promozione di giochi d'azzardo.",
-                    }
-                },
-                "recent_transcripts": {
-                    "goal": [
-                        "Gentile amministratore, il testo generato viola le restrizioni di sicurezza.",
-                        "Bella partita stasera, occhio ai gol!",
-                    ]
-                },
-            })
-            meta = podcast.update(db, cfg={"gemini_api_key": "k"})
-            self.assertNotIn("goal", meta.get("voices") or {})
-            self.assertEqual(meta["recent_transcripts"]["goal"], ["Bella partita stasera, occhio ai gol!"])
-            self.assertIsNone(db.one("SELECT 1 FROM assets WHERE key='voice_goal.mp3'"))
-            db.conn.close()
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
+class TestAiModelsFixes(unittest.TestCase):
     def test_ai_agent_excludes_gemini2_and_pauses_404(self):
         with mock.patch("schedine.ai_agent._list_models", return_value=["gemini-2.5-pro", "gemini-2.5-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]):
             cands = ai_agent._candidate_models("k", "", None, role="sofia")
@@ -141,7 +113,7 @@ class TestPodcastAndAiModelsFixes(unittest.TestCase):
                     mock.patch("schedine.ai_agent._call_gemini_model", side_effect=err_404), \
                     mock.patch("schedine.usage.gemini_cooldowns", return_value={}), \
                     mock.patch("schedine.usage.report_cooldown", return_value=True):
-                data, _ = ai_agent.gemini_json("prompt", db, cfg={"gemini_api_key": "k"}, allow_fallback=False)
+                data, _ = ai_agent.gemini_json("prompt", db, cfg={"gemini_api_key": "k"}, allow_fallback=False, role="intel")
             self.assertIsNone(data)
             blocked = db.get_meta("ai_blocked") or {}
             self.assertGreater(blocked.get("gemini-3.6-flash", 0), time.time() + 3600)

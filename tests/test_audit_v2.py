@@ -16,7 +16,6 @@ from schedine import (
     embeddings,
     intel,
     markets,
-    podcast,
     usage,
     webassets,
 )
@@ -85,7 +84,7 @@ class TestMarketsAuditV2(unittest.TestCase):
         self.assertEqual(markets.settle_leg("HTOU0.5", "Over", {"h": 2, "a": 0, "hth": 0, "hta": None}), "void")
 
 
-class TestAiDecisionUsagePodcastAuditV2(unittest.TestCase):
+class TestAiDecisionUsageAuditV2(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db = DB(pathlib.Path(self.tmp.name) / "test.db")
@@ -127,7 +126,7 @@ class TestAiDecisionUsagePodcastAuditV2(unittest.TestCase):
              patch.object(usage, "gemini_cooldowns", return_value={}), \
              patch.object(usage, "settings", return_value={}), \
              patch.dict("os.environ", {"GEMINI_API_KEY": "dummy", "OPENROUTER_API_KEY": "", "GROQ_API_KEY": ""}):
-            ai_agent.gemini_json("test", self.db, budget_s=10, allow_fallback=False)
+            ai_agent.gemini_json("test", self.db, budget_s=10, allow_fallback=False, role="intel")
         reported = [c.args[0] for c in mock_rc.call_args_list]
         self.assertTrue(all(":" not in m for m in reported))
         self.assertIn("gemini-2.5-flash", reported)
@@ -145,8 +144,8 @@ class TestAiDecisionUsagePodcastAuditV2(unittest.TestCase):
         finally:
             usage._settings_cache, usage._settings_at, usage._settings_ok = old_cache, old_at, old_ok
 
-    def test_podcast_pt_day_and_bots_hidden(self):
-        d = podcast._pt_day()
+    def test_quota_pt_day_and_bots_hidden(self):
+        d = ai_agent._pt_day()
         self.assertRegex(d, r"^\d{4}-\d{2}-\d{2}$")
         with patch.object(usage, "bots_hidden", return_value={"ia", "value"}):
             hidden = usage.bots_hidden()
