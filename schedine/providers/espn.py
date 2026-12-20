@@ -280,6 +280,39 @@ def parse_score(comp, status_name):
     return {"h": ft["home"], "a": ft["away"], "hth": ht["home"], "hta": ht["away"], "scorers": scorers_upto(90)}
 
 
+def _kick_dt(raw):
+    try:
+        return datetime.strptime(str(raw)[:16], "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+def _provisional_nil(comp, status_name):
+    """0-0 dato per finale senza nessun dettaglio ne' statistica: e' spesso un segnaposto che ESPN corregge
+    ore dopo (es. Montedio-Vegalta del 29/11, salvata 0-0 e finita 0-3)."""
+    if status_name not in FINAL:
+        return False
+    teams = comp.get("competitors") or []
+    if any(int(t.get("score") or 0) for t in teams):
+        return False
+    if comp.get("details"):
+        return False
+    return not any(t.get("statistics") for t in teams)
+
+
+def _placeholder_team(name):
+    n = str(name or "").strip().lower()
+    return (not n or n.startswith(("tbd", "tba", "winner ", "loser ", "vincente ")) or n in ("to be determined", "?")
+            or n.endswith((" tbd", " tba")))
+
+
+def _same_score(old, new):
+    for k in ("h", "a", "hth", "hta"):
+        if old.get(k) != new.get(k):
+            return False
+    return (old.get("scorers") or None) == (new.get("scorers") or None)
+
+
 class EspnProvider:
     name = "real"
     label = "Partite reali (ESPN)"
@@ -384,6 +417,8 @@ class EspnProvider:
         hc = next(t for t in comp["competitors"] if t["homeAway"] == "home")
         ac = next(t for t in comp["competitors"] if t["homeAway"] == "away")
         home, away = hc["team"]["displayName"], ac["team"]["displayName"]
+        if _placeholder_team(home) or _placeholder_team(away):
+            return None  # squadre ancora da decidere (es. "TBD Home"): niente giocate su partite fantasma
 
         def _rec(c):
             return ((c.get("records") or [{}])[0] or {}).get("summary", "")
@@ -761,6 +796,7 @@ class EspnProvider:
         return len(updates)
 
     def resolve(self):
+        self.corrected = set()  # eventi gia' refertati il cui risultato e' cambiato: l'engine riapre le schedine
         try:
             self.collect_results()
         except Exception as ex:
@@ -769,53 +805,132 @@ class EspnProvider:
         due = {}
         due_days = set()
         ms_due = []
+        stale = set()  # partite vecchie di 4+ giorni: si cerca comunque il risultato, si annullano solo se non c'e'
         for ev in self.db.open_events():
             if ev["provider"] != "real":
                 continue
             sp = ev.get("sport") or (ev.get("extra") or {}).get("sport") or "soccer"
             kick = datetime.strptime(ev["kickoff"][:16], "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
             if kick + timedelta(days=4) < now:
-                self.db.finish_event(ev["id"], None, status="cancelled", commit=False)
-            elif sp in ("basketball", "tennis"):
+                stale.add(ev["id"])
+            if sp in ("basketball", "tennis"):
                 if kick + timedelta(minutes=135) < now:
                     ms_due.append(ev)
             elif kick + timedelta(minutes=110) < now:
                 due[ev["extra"].get("espn_id") or ev["id"].replace("espn-", "")] = ev["id"]
                 k = datetime.strptime(ev["kickoff"][:10], "%Y-%m-%d")
                 due_days.update({k - timedelta(days=1), k, k + timedelta(days=1)})
-        self.db.commit()
         if ms_due:
             try:
                 from . import multisport
                 multisport.resolve_events(self.db, ms_due)
             except Exception as ex:
                 print(f"[espn] refertazione multisport saltata: {type(ex).__name__}: {ex}")
-        if not due:
-            return
-        ordered_days = sorted(due_days)
+        done = 0
+        if due:
+            day_events = self._days_events(due_days, now)
+            for events in day_events:
+                for e in events or []:
+                    if e["id"] not in due:
+                        continue
+                    st = e["status"]["type"]
+                    name = st.get("name", "")
+                    if name in DEAD:
+                        self.db.finish_event(due[e["id"]], None, status="cancelled", commit=False)
+                    elif st.get("completed") and (name in FINAL or name in EXTRA):
+                        comp = e["competitions"][0]
+                        kick = _kick_dt(e.get("date"))
+                        if _provisional_nil(comp, name) and kick and kick + timedelta(hours=8) > now:
+                            continue  # 0-0 "vuoto" appena finita: ESPN spesso lo corregge dopo, si aspetta
+                        score = parse_score(comp, name)
+                        self.db.finish_event(due[e["id"]], score, status="finished" if score else "cancelled",
+                                             commit=False)
+                        done += 1
+        if stale:
+            # solo quelle ancora aperte dopo la ricerca: senza risultato dopo 4 giorni si rimborsano
+            marks = ",".join("?" * len(stale))
+            left = [r["id"] for r in self.db.q(f"SELECT id FROM events WHERE status='open' AND id IN ({marks})",
+                                               list(stale))]
+            for eid in left:
+                self.db.finish_event(eid, None, status="cancelled", commit=False)
+            if left:
+                print(f"[espn] {len(left)} partite senza risultato dopo 4 giorni: annullate")
+        self.db.commit()
+        print(f"[espn] partite refertate: {done}")
+        try:
+            self.recheck(now)
+        except Exception as ex:
+            print(f"[espn] rettifica risultati saltata: {type(ex).__name__}: {ex}")
+
+    def _days_events(self, days, now):
+        ordered_days = sorted(days)
         today_key = f"{now:%Y%m%d}"
         yest_key = f"{(now - timedelta(days=1)):%Y%m%d}"
         with self._sb_lock:
             self._sb_cache.pop(today_key, None)
             self._sb_cache.pop(yest_key, None)
         with ThreadPoolExecutor(max_workers=4) as pool:
-            day_events = list(pool.map(self._scoreboard, ordered_days))
-        done = 0
-        for events in day_events:
+            return list(pool.map(self._scoreboard, ordered_days))
+
+    def recheck(self, now, days=3):
+        """Rettifica: ESPN a volte corregge un risultato dopo averlo dato per finale (0-0 provvisori, partite
+        annullate per errore e poi refertate). Le partite di calcio con giocate degli ultimi giorni si ricontrollano
+        e se il punteggio e' cambiato si aggiornano: l'engine poi ricalcola schedine e saldi.
+        La prima volta si guarda indietro di 30 giorni per sistemare gli errori gia' fatti."""
+        if not self.db.get_meta("rettifica_risultati_v1"):
+            days = 30
+        since = (now - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M")
+        until = (now - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M")
+        rows = self.db.q(
+            """SELECT e.id, e.kickoff, e.status, e.score_json, e.extra_json FROM events e
+               WHERE e.status IN ('finished', 'cancelled') AND e.provider='real'
+                 AND e.id LIKE 'espn-4%' AND e.kickoff >= ? AND e.kickoff <= ?
+                 AND EXISTS (SELECT 1 FROM legs l WHERE l.event_id=e.id)""", (since, until))
+        if not rows:
+            self.db.set_meta("rettifica_risultati_v1", now.isoformat())
+            return set()
+        want, days_set = {}, set()
+        for r in rows:
+            extra = json.loads(r["extra_json"] or "{}")
+            want[str(extra.get("espn_id") or r["id"].replace("espn-", ""))] = r
+            k = datetime.strptime(r["kickoff"][:10], "%Y-%m-%d")
+            days_set.update({k - timedelta(days=1), k, k + timedelta(days=1)})
+        fetched = self._days_events(days_set, now)
+        if any(ev is None for ev in fetched):
+            print("[espn] rettifica rimandata: calendario ESPN non scaricato per intero")
+            return set()
+        changed = []
+        for events in fetched:
             for e in events or []:
-                if e["id"] not in due:
+                r = want.get(e["id"])
+                if not r:
                     continue
                 st = e["status"]["type"]
                 name = st.get("name", "")
-                if name in DEAD:
-                    self.db.finish_event(due[e["id"]], None, status="cancelled", commit=False)
-                elif st.get("completed") and (name in FINAL or name in EXTRA):
-                    score = parse_score(e["competitions"][0], name)
-                    self.db.finish_event(due[e["id"]], score, status="finished" if score else "cancelled",
-                                         commit=False)
-                    done += 1
+                if not (st.get("completed") and (name in FINAL or name in EXTRA)):
+                    continue  # rinviata o ancora in corso: resta com'e'
+                comp = e["competitions"][0]
+                if _provisional_nil(comp, name) and r["status"] == "finished":
+                    continue  # un 0-0 vuoto non smentisce un risultato con i gol
+                score = parse_score(comp, name)
+                if not score:
+                    continue
+                old = json.loads(r["score_json"] or "null")
+                if old and (old.get("h"), old.get("a")) == (score["h"], score["a"]):
+                    # stesso risultato: si tengono primo tempo e marcatori gia' noti se ESPN ora non li da'
+                    for k in ("hth", "hta", "scorers"):
+                        if score.get(k) is None and old.get(k) is not None:
+                            score[k] = old[k]
+                if r["status"] == "finished" and old and _same_score(old, score):
+                    continue
+                self.db.finish_event(r["id"], score, status="finished", commit=False)
+                changed.append(r["id"])
+                print(f"[espn] rettifica {r['id']}: {r['status']} {old and (old.get('h'), old.get('a'))} -> "
+                      f"{score['h']}-{score['a']}")
         self.db.commit()
-        print(f"[espn] partite refertate: {done}")
+        self.db.set_meta("rettifica_risultati_v1", now.isoformat())
+        self.corrected.update(changed)
+        return set(changed)
 
     def status(self):
         return {"leagues": len(self.db.get_meta("espn_leagues", {}).get("map", {})) if self.db.get_meta("espn_leagues") else 0,

@@ -74,8 +74,9 @@ class Engine:
                 self._update_closing_lines(open_evs)
                 changed |= self._place_bets(open_evs, deadline=deadline)
             self.provider.resolve()
+            corrected = self._resettle(getattr(self.provider, "corrected", None))
             self._sync_decision_scores()
-            settled = self._settle()
+            settled = self._settle() or corrected
             changed |= settled
             if settled and self.provider.name == "real":
                 try:
@@ -573,6 +574,66 @@ class Engine:
             self.db.conn.commit()
         # anche senza selezioni nuove si chiudono le multiple gia' perse rimaste aperte
         return bool(legs or slips)
+
+    def _resettle(self, event_ids):
+        """Ricalcola le giocate su partite il cui risultato e' stato rettificato dopo la refertazione:
+        aggiorna esito delle selezioni, stato e vincita delle schedine gia' chiuse e il saldo degli agenti
+        (la differenza tra la vincita nuova e quella gia' pagata). Le schedine che tornano in gioco
+        (una multipla chiusa persa la cui selezione persa ora e' vinta, con altre ancora da giocare) si riaprono."""
+        if not event_ids:
+            return False
+        ids = sorted(event_ids)
+        marks = ",".join("?" * len(ids))
+        legs = self.db.q(
+            f"""SELECT l.id, l.slip_id, l.market, l.selection, l.status, e.status AS est, e.score_json
+                FROM legs l JOIN events e ON e.id=l.event_id WHERE l.event_id IN ({marks})""", ids)
+        now = self._now()
+        touched = set()
+        with self.db.lock:
+            for l in legs:
+                if l["est"] == "open":
+                    new = "pending"
+                elif l["est"] == "cancelled":
+                    new = "void"
+                else:
+                    new = settle_leg(l["market"], l["selection"], json.loads(l["score_json"] or "null"))
+                if new != l["status"]:
+                    self.db.conn.execute("UPDATE legs SET status=? WHERE id=?", (new, l["id"]))
+                    touched.add(l["slip_id"])
+            fixed = 0
+            for sid in sorted(touched):
+                s = self.db.conn.execute(
+                    "SELECT id, bot_id, stake, status, payout, system_json FROM slips WHERE id=?", (sid,)).fetchone()
+                if not s or s["status"] == "pending":
+                    continue  # ancora in gioco: la chiude _settle con le selezioni aggiornate
+                rows = [dict(r) for r in self.db.conn.execute(
+                    "SELECT id, odds, status FROM legs WHERE slip_id=? ORDER BY id ASC", (sid,)).fetchall()]
+                spec = json.loads(s["system_json"]) if s["system_json"] else None
+                still_open = any(r["status"] == "pending" for r in rows)
+                lost_combo = not spec and any(r["status"] == "lost" for r in rows)
+                new_sys = s["system_json"]
+                if still_open and not lost_combo:
+                    status, payout, settled_at = "pending", 0.0, None
+                else:
+                    status, payout, meta = systems.settle_slip(s["stake"], rows, spec)
+                    settled_at = now
+                    if spec and meta:
+                        spec.update(meta)
+                        new_sys = json.dumps(spec, ensure_ascii=False, separators=(",", ":"))
+                old_pay = float(s["payout"] or 0)
+                delta = round(payout - old_pay, 2)
+                if status == s["status"] and abs(delta) < 0.005:
+                    continue
+                self.db.conn.execute("UPDATE slips SET status=?, payout=?, settled_at=?, system_json=? WHERE id=?",
+                                     (status, payout, settled_at, new_sys, sid))
+                if delta:
+                    self.db.conn.execute("UPDATE bots SET bankroll=bankroll+? WHERE id=?", (delta, s["bot_id"]))
+                fixed += 1
+                print(f"[rettifica] schedina {sid} ({s['bot_id']}): {s['status']} {old_pay:.2f} -> "
+                      f"{status} {payout:.2f} (saldo {delta:+.2f})")
+            self.db.conn.commit()
+        print(f"[rettifica] {len(ids)} risultati corretti, {len(touched)} schedine toccate, {fixed} ricalcolate")
+        return bool(touched)
 
     def _snapshot(self):
         now = self._now()
