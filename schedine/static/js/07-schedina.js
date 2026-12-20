@@ -336,7 +336,7 @@ function formatSlipWhatsApp(s) {
   const kind = s.legs.length === 1 ? "Singola" : `Multipla x${s.legs.length}`;
   const lines = [
     `⚽ *CombiBet* · Schedina ${ticketNo(s.id)}`,
-    `👤 *${whoLabel}* · ${kind} · ${ST_EMOJI[stKey] || ""} ${ST[stKey]}`,
+    `👤 *${whoLabel}* · ${kind} · ${stEmoji(s) || ""} ${stLabel(s)}`,
     "",
   ];
   for (const l of s.legs || []) {
@@ -348,7 +348,7 @@ function formatSlipWhatsApp(s) {
     lines.push(`  ${pickText(l)} · quota *${odd(l.odds)}*${l.kickoff ? " · " + hm(l.kickoff) : ""}`);
   }
   lines.push("");
-  if (s.status === "won") lines.push(`💶 Importo: ${eur(s.stake)} · Quota tot: *${odd(s.total_odds)}* · ✅ Vinta: *${eur(s.payout)}*`);
+  if (s.status === "won") lines.push(`💶 Importo: ${eur(s.stake)} · Quota tot: *${odd(s.total_odds)}* · ${stEmoji(s)} ${stLabel(s)}: incassati *${eur(s.payout)}* (netto ${netEur(slipNet(s))})`);
   else if (s.status === "lost") lines.push(`💶 Importo: ${eur(s.stake)} · Quota tot: *${odd(s.total_odds)}* · ❌ Persa`);
   else if (s.status === "void") lines.push(`💶 Importo: ${eur(s.stake)} · Quota tot: *${odd(s.total_odds)}* · ↩️ Rimborsata: ${eur(s.payout)}`);
   else lines.push(`💶 Importo: ${eur(s.stake)} · Quota tot: *${odd(s.total_odds)}* · Vincita pot: *${eur(s.stake * s.total_odds)}*`);
@@ -382,8 +382,8 @@ function formatPlayerSlipsWhatsApp(d, rows) {
   for (const s of ordered.slice(0, 5)) {
     const stKey = safeStatus(s.status);
     const legsTxt = (s.legs || []).map(l => `${l.home}-${l.away}: ${pickText(l)}`).join(" + ");
-    const outTxt = s.status === "won" ? `Vinta ${eur(s.payout)}` : s.status === "lost" ? "Persa" : s.status === "void" ? "Rimborsata" : `Pot. ${eur(s.stake * s.total_odds)}`;
-    const entry = `${ST_EMOJI[stKey] || ""} *${ticketNo(s.id)}* · ${eur(s.stake)} @ ${odd(s.total_odds)} → ${outTxt}\n  ${legsTxt}`;
+    const outTxt = s.status === "won" ? `${stLabel(s)} ${eur(s.payout)} (netto ${netEur(slipNet(s))})` : s.status === "lost" ? "Persa" : s.status === "void" ? "Rimborsata" : `Pot. ${eur(s.stake * s.total_odds)}`;
+    const entry = `${stEmoji(s) || ""} *${ticketNo(s.id)}* · ${eur(s.stake)} @ ${odd(s.total_odds)} → ${outTxt}\n  ${legsTxt}`;
     const testLen = [...header, ...body, entry, ...footer].join("\n").length;
     if (testLen > 2050 && shown > 0) break;
     body.push(entry);
@@ -483,8 +483,9 @@ function slipHTML(s, compact, evMap) {
   const live = stKey === "pending" && anyLive;
   const nick = isBot ? (S.bots.find(b => b.id === s.bot_id)?.nick || "") : "Giocatore";
   let sum;
-  if (stKey === "won" && s.system?.ks) sum = `<span>Sistema vinto: <b class="pos">${eur(s.payout)}</b></span><span>giocati ${eur(s.stake)}</span>`;
-  else if (stKey === "won") sum = `<span>Vinta: <b class="pos">${eur(s.payout)}</b></span><span>giocati ${eur(s.stake)} a quota ${odd(s.total_odds)}</span>`;
+  if (stKey === "won" && partialWin(s)) sum = `<span>Vinto in parte: incassati <b>${eur(s.payout)}</b> su ${eur(s.stake)}</span><span>netto ${netHTML(s)}</span>`;
+  else if (stKey === "won" && s.system?.ks) sum = `<span>Sistema vinto: <b class="pos">${eur(s.payout)}</b></span><span>giocati ${eur(s.stake)} · netto ${netHTML(s)}</span>`;
+  else if (stKey === "won") sum = `<span>Vinta: <b class="pos">${eur(s.payout)}</b></span><span>giocati ${eur(s.stake)} a quota ${odd(s.total_odds)} · netto ${netHTML(s)}</span>`;
   else if (stKey === "lost") sum = `<span>Persa: <b class="neg">${eur(-s.stake)}</b></span><span>quota ${odd(s.total_odds)}</span>`;
   else if (stKey === "void") sum = `<span>Rimborsata: <b>${eur(s.payout)}</b></span><span>quota ${odd(s.total_odds)}</span>`;
   else sum = `<span>Quota <b>${odd(s.total_odds)}</b></span><span>${eur(s.stake)} diventano <b class="pos">${eur(s.stake * s.total_odds)}</b></span>`;
@@ -497,7 +498,7 @@ function slipHTML(s, compact, evMap) {
          <div class="post-meta"><span title="${esc(when(s.created_at))}">${esc(ago(s.created_at))}</span><span>·</span><span>${esc(kind)}</span>${compact ? `<span>·</span><span class="tno">${ticketNo(s.id)}</span>` : ""}${sure}</div></div>`;
   const saved = isBookmarked(shareKey);
   return `<article class="post" style="--c:${c}" data-slip-key="${esc(shareKey)}">
-    <div class="post-hd">${head}<div class="post-hd-r"><span class="st ${live ? "live" : stKey}">${live ? "Live" : ST[stKey]}</span><button type="button" class="icon-btn bmk-btn ${saved ? "on" : ""}" data-bmk="${esc(shareKey)}" aria-pressed="${saved}" aria-label="${saved ? "Rimuovi dai salvati" : "Salva nei preferiti"}" title="${saved ? "Salvato nei preferiti" : "Salva nei preferiti"}">${saved ? IC_BMK_ON : IC_BMK}</button></div></div>
+    <div class="post-hd">${head}<div class="post-hd-r"><span class="st ${live ? "live" : partialWin(s) ? "part" : stKey}">${live ? "Live" : stLabel(s)}</span><button type="button" class="icon-btn bmk-btn ${saved ? "on" : ""}" data-bmk="${esc(shareKey)}" aria-pressed="${saved}" aria-label="${saved ? "Rimuovi dai salvati" : "Salva nei preferiti"}" title="${saved ? "Salvato nei preferiti" : "Salva nei preferiti"}">${saved ? IC_BMK_ON : IC_BMK}</button></div></div>
     ${story ? `<p class="post-text">${richText(story)}</p>` : ""}
     ${slipKindChip(s)}
     ${systemBoxHTML(s)}

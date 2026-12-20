@@ -232,15 +232,32 @@ async function followPeople(id, tab) {
   }
   return out.sort((a, b) => (parseTS(b.at) || 0) - (parseTS(a.at) || 0));
 }
+/** Soldi delle schedine chiuse: quanto giocato, quanto incassato e il netto. I sistemi "vinti in parte"
+ *  (almeno una colonna giusta ma incasso sotto la puntata) si contano a parte, cosi' si vede che sono in perdita. */
+function moneyRows(slips) {
+  let staked = 0, paid = 0, part = 0, partLoss = 0;
+  for (const s of slips || []) {
+    const st = safeStatus(s.status);
+    if (st === "pending" || st === "void") continue;
+    staked += Number(s.stake || 0); paid += Number(s.payout || 0);
+    if (partialWin(s)) { part += 1; partLoss += -slipNet(s); }
+  }
+  if (!staked) return [];
+  const net = Math.round((paid - staked) * 100) / 100;
+  const out = [["Giocati (schedine chiuse)", eur(staked)], ["Incassati", eur(paid)],
+               ["Netto delle schedine", `<span class="${sgn(net)}">${netEur(net)}</span>`]];
+  if (part) out.push(["Vinte in parte (in perdita)", `${part} · <span class="neg">${eur(-partLoss)}</span>`]);
+  return out;
+}
 // Riga dell'elenco schedine nel profilo: tipo, data, esito e quanto ha reso
 function slipListRowHTML(sl) {
   const st = safeStatus(sl.status), n = (sl.legs || []).length;
   const kind = sl.system?.short || (n === 1 ? "Singola" : `Multipla da ${n}`);
   const b = sl.system?.ks ? systemBreakdown(sl) : null;
-  const res = st === "won" ? `<b class="pos">+${eur(Number(sl.payout || 0) - Number(sl.stake || 0))}</b>`
+  const res = st === "won" ? netHTML(sl)
     : st === "lost" ? `<b class="neg">${eur(-Number(sl.stake || 0))}</b>`
     : st === "void" ? `<b>rimborsata</b>` : `<b>${eur(Number(sl.stake || 0))}</b> in gioco`;
-  const sysTxt = b ? (st === "won" ? ` · ${b.won} colonne giuste su ${b.n}, incassati ${eur(sl.payout)}` : st === "pending" ? ` · ${b.alive} colonne vive su ${b.n}` : "") : "";
+  const sysTxt = b ? (st === "won" ? ` · ${b.won} colonne giuste su ${b.n}, giocati ${eur(sl.stake)}, incassati ${eur(sl.payout)}${partialWin(sl) ? " (vinto in parte: in perdita)" : ""}` : st === "pending" ? ` · ${b.alive} colonne vive su ${b.n}` : "") : "";
   const teams = (sl.legs || []).slice(0, 3).map(l => `${l.home} – ${l.away}`).join(" · ") + (n > 3 ? ` · +${n - 3}` : "");
   return `<button type="button" class="fol-row sl-row" data-slkey="${esc(`${sl.bot_id}:${sl.id}`)}" data-slst="${st}">
     <span class="dot ${st}"></span>
@@ -347,6 +364,7 @@ function renderDrawer(d) {
   const streak = d.streak && d.streak.n ? `${d.streak.n} ${d.streak.kind === "won" ? (d.streak.n > 1 ? "vinte" : "vinta") : (d.streak.n > 1 ? "perse" : "persa")} di fila` : "—";
   const kp = [["Saldo disponibile", eur(b.bankroll ?? b.equity)], ["Profitto", `<span class="${b.profit > 0 ? "pos" : b.profit < 0 ? "neg" : ""}">${eur(b.profit)}</span>`],
               ["Schedine giocate", b.n], ["Vinte", done ? `${b.won} su ${done}` : "—"],
+              ...moneyRows(d.slips),
               ["In gioco ora", eur(b.at_risk)], ["Vincita più alta", eur(b.best)], ["Serie", streak]];
   if (b.clv != null && Number(b.clv_n || 0) >= 3) {
     const cv = Number(b.clv);

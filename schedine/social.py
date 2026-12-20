@@ -1295,6 +1295,10 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True, deadline=None):
         legs = _legs(db, s["id"])
         esito = {"won": f"VINTA (incassati {s['payout']:.2f}€ con {s['stake']:.2f}€)", "lost": "PERSA",
                  "void": "RIMBORSATA"}[s["status"]]
+        if s["status"] == "won" and float(s["payout"] or 0) < float(s["stake"] or 0):
+            # sistema con qualche colonna giusta ma incasso sotto la puntata: non e' una vittoria da festeggiare
+            esito = (f"VINTA SOLO IN PARTE: un sistema che ha incassato {s['payout']:.2f}€ con {s['stake']:.2f}€ giocati, "
+                     f"quindi IN PERDITA di {float(s['stake']) - float(s['payout']):.2f}€ (non vantarti di aver vinto)")
         add("update", s["bot_id"], f"{s['bot_id']}:{s['id']}",
             f"POST di {NAMES[s['bot_id']]}: la sua schedina, {_slip_kind(db, s['id'])}, (quota {s['total_odds']:.2f}) è {esito}. "
             f"Esito reale partite: {_slip_line(legs, with_outcome=True)}",
@@ -1508,8 +1512,8 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True, deadline=None):
                         "legs": _legs(db, s["id"])})
     for w in won:
         key = f"won:{w['post_key']}"
-        if _done(db, key) or n_win >= MAX_WIN or not w["legs"]:
-            continue
+        if _done(db, key) or n_win >= MAX_WIN or not w["legs"] or w["payout"] <= w["stake"]:
+            continue  # niente complimenti a un sistema vinto in parte che ha perso soldi
         reacted, shared = 0, False
         for b in rng.sample(bots, len(bots)):
             if b == w["author"] or reacted >= 2 or n_win >= MAX_WIN:

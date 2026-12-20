@@ -9,6 +9,9 @@ const json = jsonFor("x-cron-secret");
 
 const FINAL = new Set(["STATUS_FULL_TIME", "STATUS_FINAL", "STATUS_FINAL_OT"]);
 const EXTRA = new Set(["STATUS_FINAL_AET", "STATUS_FINAL_PEN", "STATUS_END_OF_EXTRATIME"]);
+// nel calcio "FINAL_OT" e' una partita finita ai supplementari: le giocate valgono sui 90', come per AET
+const SOCCER_FINAL = new Set(["STATUS_FULL_TIME", "STATUS_FINAL"]);
+const SOCCER_EXTRA = new Set([...EXTRA, "STATUS_FINAL_OT"]);
 const DEAD = new Set(["STATUS_POSTPONED", "STATUS_CANCELED", "STATUS_CANCELLED", "STATUS_ABANDONED", "STATUS_FORFEIT", "STATUS_SUSPENDED", "STATUS_WALKOVER", "STATUS_RETIRED"]);
 const ESPN = "https://site.api.espn.com/apis/site/v2/sports/soccer/all";
 const ESPN_BASKET_SLUGS: Record<string, string> = {
@@ -41,13 +44,13 @@ function parseMinute(disp: unknown): number | null {
   return m ? Number(m[1]) : null;
 }
 
-function parseEspnSummary(d: any): { dead?: boolean; score?: Score | null } | null {
+function parseEspnSummary(d: any, kickMs = NaN): { dead?: boolean; score?: Score | null } | null {
   const comp = d?.header?.competitions?.[0];
   const st = comp?.status?.type;
   if (!st) return null;
   const stName = String(st.name || "");
   if (DEAD.has(stName)) return { dead: true };
-  if (!st.completed || (!FINAL.has(stName) && !EXTRA.has(stName))) return null;
+  if (!st.completed || (!SOCCER_FINAL.has(stName) && !SOCCER_EXTRA.has(stName))) return null;
 
   const comps = comp.competitors || [];
   const hc = comps.find((c: any) => c.homeAway === "home");
@@ -66,6 +69,11 @@ function parseEspnSummary(d: any): { dead?: boolean; score?: Score | null } | nu
   if (!Number.isInteger(hNum) || !Number.isInteger(aNum) || hNum < 0 || aNum < 0) return null;
   const finalScore = { home: hNum, away: aNum };
   const details = [d?.keyEvents, d?.scoringPlays, comp?.details].find((a) => Array.isArray(a) && a.length > 0) || [];
+  // 0-0 finale senza gol ne' statistiche appena finita: spesso e' un segnaposto che ESPN corregge ore dopo
+  // (Montedio-Vegalta del 29/11 data 0-0, finita 0-3): si aspetta 8 ore prima di refertarla
+  if (SOCCER_FINAL.has(stName) && hNum === 0 && aNum === 0 && !details.length
+      && !(d?.boxscore?.teams || []).some((t: any) => (t?.statistics || []).length)
+      && Number.isFinite(kickMs) && Date.now() - kickMs < 8 * 3600_000) return null;
   const goals: Array<{ side: "home" | "away"; min: number; own: boolean; scorer: string }> = [];
 
   for (const item of details) {
@@ -111,7 +119,7 @@ function parseEspnSummary(d: any): { dead?: boolean; score?: Score | null } | nu
   if (consistent(false)) flip = false;
   else if (consistent(true)) flip = true;
 
-  if (FINAL.has(stName)) {
+  if (SOCCER_FINAL.has(stName)) {
     const ht = flip !== null ? count(flip, 45) : null;
     return {
       score: {
@@ -367,16 +375,7 @@ Deno.serve(async (req: Request) => {
       if (Date.now() > deadline) return;
       eventsChecked += 1;
       const kickMs = Date.parse(legs[0].kickoff);
-      if (Number.isFinite(kickMs) && kickMs < staleCutoff) {
-        const ids = legs.map((l) => l.id);
-        const { error: uErr } = await admin.from("user_legs")
-          .update({ status: "void", score_json: null })
-          .in("id", ids)
-          .eq("status", "pending");
-        if (uErr) console.error("settle-slips stale update error:", eventId, uErr.message);
-        else legsSettled += ids.length;
-        return;
-      }
+      const stale = Number.isFinite(kickMs) && kickMs < staleCutoff;
       let parsed: { dead?: boolean; score?: Score | null } | null = null;
       try {
         const bMatch = /^espn-(nba|ncaab|wnba|ncaaw|gleague|nbl|fiba)-(.+)$/.exec(eventId);
@@ -433,14 +432,16 @@ Deno.serve(async (req: Request) => {
           });
           if (r.ok) {
             const d = await r.json();
-            parsed = parseEspnSummary(d);
+            parsed = parseEspnSummary(d, kickMs);
             if (!parsed && diag.length < 5) diag.push(`${espnId}:${d?.header?.competitions?.[0]?.status?.type?.name || "?"}`);
           } else if (diag.length < 5) diag.push(`${espnId}:http${r.status}`);
         }
       } catch (e) {
         if (diag.length < 5) diag.push(`${eventId}:err ${String(e).slice(0, 60)}`);
-        return;
+        if (!stale) return;
       }
+      // dopo 4 giorni senza un risultato valido si rimborsa (prima lo si cerca comunque: niente annulli alla cieca)
+      if (!parsed && stale) parsed = { dead: true };
       if (!parsed) return;
 
       // Raggruppa gli aggiornamenti per stato (won/lost/void): al massimo 3 query per evento invece di N

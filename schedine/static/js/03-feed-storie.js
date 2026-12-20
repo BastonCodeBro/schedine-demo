@@ -209,12 +209,12 @@ function storyItemHTML(it) {
   const sh = sl.system?.short || "";
   const kind = sh ? (/^sistema/i.test(sh) ? sh : `Sistema ${sh}`) : legs.length === 1 ? "Singola" : `Multipla da ${legs.length}`;
   const st = safeStatus(sl.status), li = st === "pending" ? slipLiveInfo(sl) : { live: 0 };
-  const badge = st === "won" ? `<div class="st-badge won">✅ Vinta · ${esc(kind)}</div>`
+  const badge = st === "won" ? (partialWin(sl) ? `<div class="st-badge part">🟠 Vinta in parte · ${esc(kind)}</div>` : `<div class="st-badge won">✅ Vinta · ${esc(kind)}</div>`)
     : st === "lost" ? `<div class="st-badge lost">❌ Persa · ${esc(kind)}</div>`
     : st === "void" ? `<div class="st-badge">↩️ Rimborsata · ${esc(kind)}</div>`
     : li.live ? `<div class="st-badge live"><span class="st-dot"></span>In diretta · ${esc(kind)}</div>`
     : `<div class="st-badge">🎟️ ${esc(kind)}</div>`;
-  const sub = st === "won" ? `Vinti ${eur(sl.payout)} con ${eur(sl.stake)}`
+  const sub = st === "won" ? `Incassati ${eur(sl.payout)} con ${eur(sl.stake)} giocati · netto ${netEur(slipNet(sl))}`
     : st === "lost" ? `${eur(sl.stake)} giocati`
     : `${eur(sl.stake)} giocati · possibile vincita ${eur(sl.stake * sl.total_odds)}`;
   return `${badge}

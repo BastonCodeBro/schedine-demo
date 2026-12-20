@@ -392,7 +392,9 @@ function updateHTML(it) {
   let banner;
   if (r.what === "live") banner = `<span class="upd-live">LIVE</span>${st === "won" ? "⚡ Già presa" : "💨 Già sfumata"} ${esc(r.minute || "")} · <b>${esc(r.match || "")}</b> ${esc(r.score || "")} <span class="mini-pick">${esc(r.pick || "")}</span>`;
   else if (r.what === "leg") banner = `${st === "won" ? "✅ Presa" : "❌ Sbagliata"} · <b>${esc(r.match || "")}</b> <span class="mini-pick">${esc(r.pick || "")}</span>`;
-  else if (st === "won") banner = `✅ Schedina vinta${sl ? ` · <b>+${eur(sl.payout - sl.stake)}</b>` : ""}`;
+  else if (st === "won") banner = sl && partialWin(sl)
+    ? `🟠 Sistema vinto in parte · incassati ${eur(sl.payout)} su ${eur(sl.stake)} · ${netHTML(sl)}`
+    : `✅ Schedina vinta${sl ? ` · ${netHTML(sl)}` : ""}`;
   else if (st === "lost") banner = `❌ Schedina persa${sl ? ` · ${eur(-sl.stake)}` : ""}`;
   else banner = "↩️ Schedina rimborsata";
   const postKey = `upd:${it.id}`;
@@ -449,7 +451,7 @@ function shareHTML(x) {
     const story = slipStory(o, res.isBot), stKey = safeStatus(o.status);
     sub = `ha condiviso la schedina di <button type="button" class="name-link" data-open-bot="${esc(o.bot_id)}" data-kind="${ok}">${esc(o.bot_name)}</button>`;
     card = `<div class="shared-card" style="--c:${oc}" data-open-post="${esc(x.key)}" role="link" tabindex="0" aria-label="Apri il post condiviso">
-      <div class="shared-hd">${sharedWho(o.bot_id, o.bot_name, oc, undefined, ok)}<span>· ${esc(kind)} · quota <b>${odd(o.total_odds)}</b></span><span class="st ${stKey}">${ST[stKey]}</span></div>
+      <div class="shared-hd">${sharedWho(o.bot_id, o.bot_name, oc, undefined, ok)}<span>· ${esc(kind)} · quota <b>${odd(o.total_odds)}</b></span><span class="st ${partialWin(o) ? "part" : stKey}">${stLabel(o)}</span></div>
       ${story ? `<p class="shared-txt">${(t => esc(t.length > 200 ? t.slice(0, 197) + "…" : t))(plainMentions(story))}</p>` : ""}
       ${miniSlipHTML(o)}
     </div>`;
@@ -783,12 +785,12 @@ async function shareSlipImage(s) {
     g.fillStyle = "#94a3b8"; g.font = "600 20px system-ui, sans-serif";
     g.fillText("IMPORTO", 92, y + 44);
     g.fillText("QUOTA TOT.", 420, y + 44);
-    g.fillText(stKey === "won" ? "VINCITA" : "VINCITA POT.", 730, y + 44);
+    g.fillText(stKey === "won" ? (partialWin(s) ? "INCASSATI" : "VINCITA") : "VINCITA POT.", 730, y + 44);
     g.fillStyle = "#ffffff"; g.font = "800 32px system-ui, sans-serif";
     const stakeN = Number(s.stake || 0), oddsN = Number(s.total_odds || 1);
     g.fillText(eur(stakeN), 92, y + 88);
     g.fillText(odd(oddsN), 420, y + 88);
-    g.fillStyle = stKey === "lost" ? "#f87171" : "#34d399";
+    g.fillStyle = stKey === "lost" ? "#f87171" : partialWin(s) ? "#f59e0b" : "#34d399";
     g.fillText(stKey === "won" ? eur(s.payout || 0) : stKey === "lost" ? "€ 0,00" : eur(stakeN * oddsN), 730, y + 88);
 
     g.fillStyle = "#64748b"; g.font = "600 20px system-ui, sans-serif"; g.textAlign = "center";
