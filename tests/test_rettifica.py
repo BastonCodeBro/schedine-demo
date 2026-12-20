@@ -143,3 +143,20 @@ class TestRettifica(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestEsitoNetto(unittest.TestCase):
+    """Vinta solo se il netto e' positivo: un sistema vinto in parte conta come persa."""
+
+    def test_esito_sql(self):
+        from schedine.db import ESITO_SQL
+        tmp = tempfile.TemporaryDirectory()
+        db = DB(pathlib.Path(tmp.name) / "e.db")
+        rows = [("won", 10, 25.0), ("won", 20, 7.86), ("won", 10, 10.0), ("lost", 10, 0.0),
+                ("void", 10, 10.0), ("pending", 10, 0.0)]
+        for st, stake, pay in rows:
+            db.x("INSERT INTO slips(bot_id, stake, total_odds, status, payout) VALUES('b',?,1,?,?)", (stake, st, pay))
+        got = [r["e"] for r in db.q(f"SELECT {ESITO_SQL} AS e FROM slips ORDER BY id")]
+        self.assertEqual(got, ["won", "lost", "void", "lost", "void", "pending"])
+        db.conn.close()
+        tmp.cleanup()

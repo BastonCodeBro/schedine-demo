@@ -15,6 +15,7 @@ import time
 import urllib.request
 
 from . import agent_memory
+from .db import ESITO_SQL
 from .ai_agent import gemini_json
 import re
 
@@ -336,7 +337,7 @@ def _standings(db, bots, followers):
     streak = {}
     for b in bots:
         rows_st = db.q(
-            """SELECT status FROM slips WHERE bot_id=? AND status IN ('won','lost')
+            f"""SELECT {ESITO_SQL} AS status FROM slips WHERE bot_id=? AND {ESITO_SQL} IN ('won','lost')
                ORDER BY settled_at DESC LIMIT 5""",
             (b,),
         )

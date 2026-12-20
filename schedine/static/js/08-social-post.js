@@ -756,8 +756,8 @@ async function shareSlipImage(s) {
     g.fillText(who, 92, 156);
 
     const stKey = safeStatus(s.status);
-    const stLbl = stKey === "won" ? "VINTA" : stKey === "lost" ? "PERSA" : stKey === "void" ? "RIMBORSATA" : "IN CORSO";
-    g.fillStyle = stKey === "won" ? "#059669" : stKey === "lost" ? "#dc2626" : "#111827";
+    const stLbl = stKey === "won" ? (partialWin(s) ? "VINTA IN PARTE" : "VINTA") : stKey === "lost" ? "PERSA" : stKey === "void" ? "RIMBORSATA" : "IN CORSO";
+    g.fillStyle = stKey === "won" ? (partialWin(s) ? "#d97706" : "#059669") : stKey === "lost" ? "#dc2626" : "#111827";
     _rrect(g, W - 280, 86, 188, 56, 28); g.fill();
     g.fillStyle = "#ffffff"; g.font = "800 24px system-ui, sans-serif"; g.textAlign = "center";
     g.fillText(stLbl, W - 186, 122); g.textAlign = "left";

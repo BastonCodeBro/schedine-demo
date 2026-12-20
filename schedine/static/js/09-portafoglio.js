@@ -30,7 +30,7 @@ async function openUserDrawer(id) {
     const [uRows, sRows, hRows] = await Promise.all([
       getArr(`${SB_URL}/rest/v1/leaderboard_users?id=eq.${encodeURIComponent(id)}&select=${LB_USER_COLS}`),
       getArr(`${SB_URL}/rest/v1/user_slips?user_id=eq.${encodeURIComponent(id)}&select=id,user_id,created_at,stake,total_odds,status,payout,settled_at,note,system_json,user_legs(*)&order=id.desc&limit=200`),
-      getArr(`${SB_URL}/rest/v1/user_history?user_id=eq.${encodeURIComponent(id)}&select=ts,equity&order=ts.asc&limit=600`),
+      getArr(`${SB_URL}/rest/v1/user_history?user_id=eq.${encodeURIComponent(id)}&select=ts,equity&order=ts.desc,id.desc&limit=600`),
     ]);
     if (seq !== drawerSeq || drawerBot !== id) return;
     const u = uRows[0];
@@ -52,9 +52,10 @@ async function openUserDrawer(id) {
         const day = (s.settled_at || s.created_at || "").slice(0, 10);
         if (day) dailyMap[day] = (dailyMap[day] || 0) + (s.payout - s.stake);
       }
-      if (s.status === "won" || s.status === "lost") {
-        if (!streakKind) { streakKind = s.status; streakN = 1; }
-        else if (s.status === streakKind && streakN >= 0) streakN += 1;
+      const es = slipEsito(s);
+      if (es === "won" || es === "lost") {
+        if (!streakKind) { streakKind = es; streakN = 1; }
+        else if (es === streakKind && streakN >= 0) streakN += 1;
         else streakN = -Math.abs(streakN);
       }
       for (const l of s.legs) {
@@ -71,7 +72,7 @@ async function openUserDrawer(id) {
              at_risk: u.at_risk, equity: u.equity, profit: u.profit, roi: u.roi, best: u.best,
              reloads_count: u.reloads_count || 0, last_reload_at: u.last_reload_at || null, created_at: u.created_at,
              clv: null, clv_n: 0 },
-      equity: (hRows || []).map(r => [r.ts, Number(r.equity)]),
+      equity: (hRows || []).slice().reverse().map(r => [r.ts, Number(r.equity)]),
       daily, markets, streak: { n: Math.abs(streakN), kind: streakKind },
       avg_odds: closedN ? Math.round(100 * oddSum / closedN) / 100 : 0, learning: null, slips: normSlips,
       ucomments: Array.isArray(uc) ? uc : [], ushares: Array.isArray(ush) ? ush : [],
@@ -99,7 +100,7 @@ function computeBadges(d, isBot) {
   const b = d.bot, out = [];
   const done = (b.won || 0) + (b.lost || 0);
   if (done >= 5 && (b.won / done) >= 0.6) out.push("🎯 Cecchino");
-  if ((d.slips || []).some(s => s.status === "won" && Number(s.total_odds) >= 5)) out.push("💣 Quota Pazza");
+  if ((d.slips || []).some(s => slipEsito(s) === "won" && Number(s.total_odds) >= 5)) out.push("💣 Quota Pazza");
   if (d.streak?.kind === "won" && d.streak.n >= 3) out.push(`🔥 ${d.streak.n} di fila`);
   const top3 = lbRows().slice(0, 3).some(r => r.id === b.id);
   if (top3) out.push("🏆 Podio");
@@ -277,7 +278,7 @@ async function openFollowList(id, tab) {
   const bind = () => panel.querySelectorAll("[data-ft]").forEach(x => x.onclick = () => { panel.dataset.tab = ""; openFollowList(id, x.dataset.ft); });
   if (tab === "slips" || tab === "won") {
     const all = (D && D.bot?.id === id ? D.slips : []) || [];
-    const list = tab === "won" ? all.filter(x => safeStatus(x.status) === "won") : all;
+    const list = tab === "won" ? all.filter(x => slipEsito(x) === "won") : all;
     panel.innerHTML = head + (list.length ? `<div class="fol-list">${list.map(slipListRowHTML).join("")}</div>`
       : `<div class="fol-empty">${tab === "won" ? "Ancora nessuna schedina vinta." : "Ancora nessuna schedina."}</div>`);
     bind();
@@ -318,7 +319,7 @@ function renderDrawer(d) {
   D = d; const b = S?.bots?.some(x => x.id === d.bot.id) ? liveBot(d.bot) : d.bot, c = col(b.id);
   $("drawer").style.setProperty("--c", c); $("drawer").scrollTop = 0;
   const done = b.won + b.lost;
-  const rows = d.slips.filter(s => !drawerFilter || s.status === drawerFilter);
+  const rows = d.slips.filter(s => !drawerFilter || slipEsito(s) === drawerFilter);
   const isBot = Boolean(S?.bots?.some(x => x.id === b.id)), fol = FOLLOW.has(b.id);
   const isMe = Boolean(ME && b.id === ME.id);
   const av = isBot ? null : (isMe ? (ME.avatar || "") : (USER_AV.get(b.id) || ""));

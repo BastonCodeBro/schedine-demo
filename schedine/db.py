@@ -3,6 +3,12 @@ import json
 import sqlite3
 import threading
 
+# Esito "in soldi" di una schedina chiusa: vinta solo se incassa piu' di quanto giocato; un sistema con qualche
+# colonna giusta ma incasso sotto la puntata e' persa; incasso pari alla puntata conta come rimborsata.
+ESITO_SQL = ("(CASE WHEN status='won' AND payout > stake + 0.004 THEN 'won' "
+             "WHEN status='lost' OR (status='won' AND payout < stake - 0.004) THEN 'lost' "
+             "WHEN status='pending' THEN 'pending' ELSE 'void' END)")
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS bots (

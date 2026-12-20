@@ -11,6 +11,8 @@ import re
 import time
 from collections import defaultdict
 
+from .db import ESITO_SQL
+
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS agent_memory (
     bot_id TEXT PRIMARY KEY,
@@ -341,8 +343,8 @@ def sync_factual_memory(db, force=False):
 
         # 1) Ultime schedine chiuse -> umore + ricordi episodici automatici (grosse vincite / beffe / strisce)
         recent = db.q(
-            """SELECT id, stake, payout, total_odds, status, settled_at
-               FROM slips WHERE bot_id=? AND status IN ('won','lost')
+            f"""SELECT id, stake, payout, total_odds, {ESITO_SQL} AS status, settled_at
+               FROM slips WHERE bot_id=? AND {ESITO_SQL} IN ('won','lost')
                ORDER BY settled_at DESC, id DESC LIMIT 12""",
             (bid,),
         )
@@ -484,11 +486,11 @@ def sync_factual_memory(db, force=False):
         if not mem.get("bio_diary") or (now_ts - float(d_info.get("at") or 0.0)) >= 3 * 86400:
             w7_row = db.one(
                 """SELECT
-                       COALESCE(SUM(CASE WHEN status='won' THEN 1 ELSE 0 END), 0) AS w,
-                       COALESCE(SUM(CASE WHEN status='lost' THEN 1 ELSE 0 END), 0) AS l,
+                       COALESCE(SUM(CASE WHEN {e}='won' THEN 1 ELSE 0 END), 0) AS w,
+                       COALESCE(SUM(CASE WHEN {e}='lost' THEN 1 ELSE 0 END), 0) AS l,
                        COALESCE(SUM(CASE WHEN status='won' THEN payout-stake WHEN status='lost' THEN -stake ELSE 0 END), 0) AS p
                    FROM slips WHERE bot_id=? AND status IN ('won','lost')
-                     AND datetime(settled_at) >= datetime('now', '-7 days')""",
+                     AND datetime(settled_at) >= datetime('now', '-7 days')""".format(e=ESITO_SQL),
                 (bid,),
             ) or {}
             w7, l7, p7 = int(w7_row.get("w") or 0), int(w7_row.get("l") or 0), float(w7_row.get("p") or 0.0)

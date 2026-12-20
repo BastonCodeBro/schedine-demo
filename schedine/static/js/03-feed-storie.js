@@ -394,9 +394,10 @@ async function loadUserHist(id) {
   if (USER_HIST.has(id)) return;
   USER_HIST.set(id, null);
   try {
-    const r = await fetch(`${SB_URL}/rest/v1/user_history?user_id=eq.${encodeURIComponent(id)}&select=ts,equity&order=ts.asc&limit=600`, { headers: sbHeaders(), cache: "no-store" });
+    const r = await fetch(`${SB_URL}/rest/v1/user_history?user_id=eq.${encodeURIComponent(id)}&select=ts,equity&order=ts.desc,id.desc&limit=600`, { headers: sbHeaders(), cache: "no-store" });
     const rows = r.ok ? await r.json() : [];
-    USER_HIST.set(id, (rows || []).map(x => [x.ts, Number(x.equity)]));
+    // gli ultimi 600 punti, poi in ordine: a parita' di orario (schedine chiuse insieme) vale l'ordine di inserimento
+    USER_HIST.set(id, (rows || []).reverse().map(x => [x.ts, Number(x.equity)]));
   } catch (e) { USER_HIST.set(id, []); }
   renderChart(H);
 }
@@ -518,7 +519,7 @@ function lbRows(periodDays = null) {
       if (isNaN(ts) || ts < cutoff) continue;
       const g = botAgg.get(s.bot_id);
       if (!g) continue;
-      g.n += 1; if (s.status === "won") g.won += 1; if (s.status === "lost") g.lost += 1;
+      g.n += 1; const es = slipEsito(s); if (es === "won") g.won += 1; if (es === "lost") g.lost += 1;
       g.staked += Number(s.stake || 0); g.returned += Number(s.payout || 0);
     }
     const bots = [...botAgg.values()].map(g => {

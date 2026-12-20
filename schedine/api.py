@@ -6,6 +6,7 @@ import time
 import unicodedata
 
 from . import learning
+from .db import ESITO_SQL
 from .dossier import CORE_LEAGUES
 from .markets import EST_BOOK, market_label
 
@@ -53,14 +54,14 @@ def state(engine):
         for r in db.q(
             """SELECT bot_id,
                       COUNT(*) AS n,
-                      SUM(CASE WHEN status='won' THEN 1 ELSE 0 END) AS won,
-                      SUM(CASE WHEN status='lost' THEN 1 ELSE 0 END) AS lost,
+                      SUM(CASE WHEN {e}='won' THEN 1 ELSE 0 END) AS won,
+                      SUM(CASE WHEN {e}='lost' THEN 1 ELSE 0 END) AS lost,
                       SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) AS pending,
                       COALESCE(SUM(CASE WHEN status='pending' THEN stake ELSE 0 END), 0) AS at_risk,
                       COALESCE(SUM(CASE WHEN status!='pending' THEN stake ELSE 0 END), 0) AS staked,
                       COALESCE(SUM(CASE WHEN status!='pending' THEN payout ELSE 0 END), 0) AS returned,
                       COALESCE(MAX(payout), 0) AS best
-               FROM slips GROUP BY bot_id"""
+               FROM slips GROUP BY bot_id""".format(e=ESITO_SQL)
         )
     }
     clv_agg = {
@@ -219,7 +220,7 @@ def bot_detail(engine, bot_id, bot_state=None, logos_map=None):
     eq = rows[::step]
     if rows and eq[-1] is not rows[-1]:
         eq.append(rows[-1])
-    daily = db.q("""SELECT substr(settled_at,1,10) AS day, COUNT(*) AS n, SUM(status='won') AS won,
+    daily = db.q(f"""SELECT substr(settled_at,1,10) AS day, COUNT(*) AS n, SUM({ESITO_SQL}='won') AS won,
                            SUM(stake) AS staked, SUM(payout) AS returned, SUM(payout)-SUM(stake) AS profit
                     FROM slips WHERE bot_id=? AND status!='pending' GROUP BY day ORDER BY day DESC LIMIT 120""",
                  (bot_id,))
@@ -230,7 +231,8 @@ def bot_detail(engine, bot_id, bot_state=None, logos_map=None):
         r["label"] = market_label(r["market"])
         r["hit"] = round(100 * r["won"] / r["n"], 1)
         r["avg_odds"] = round(r["avg_odds"], 2)
-    done = db.q("SELECT status FROM slips WHERE bot_id=? AND status IN ('won','lost') ORDER BY id DESC", (bot_id,))
+    done = db.q(f"SELECT {ESITO_SQL} AS status FROM slips WHERE bot_id=? AND {ESITO_SQL} IN ('won','lost') "
+                "ORDER BY id DESC", (bot_id,))
     streak, kind = 0, None
     for r in done:
         if kind is None:
