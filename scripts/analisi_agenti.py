@@ -6,7 +6,8 @@ Stampa solo numeri aggregati (mai testi, ricordi o commenti delle persone): si p
   1. letture del Decision Model: peso ottimale contro il mercato, per lettura e per mercato (fuori campione);
   2. vantaggio reale (esito - probabilita' di mercato) per ampiezza dello scarto, trappola e chiarezza;
   3. rendimento vero delle selezioni giocate: per agente, mercato, quota, bookmaker, con CLV;
-  4. rendimento delle schedine per agente e per numero di partite."""
+  4. rendimento delle schedine per agente e per numero di partite;
+  5. prova a vuoto: che cosa giocherebbero adesso gli agenti con questo codice (senza salvare nulla, senza IA)."""
 import json
 import math
 import os
@@ -152,11 +153,72 @@ def giocate(db):
                   f"ROI {100 * sum(p - s for s, p in rows) / st if st else 0:+6.1f}%")
 
 
+def prova(db):
+    import random
+    import time
+    from datetime import datetime, timedelta, timezone
+
+    from schedine import decision_agent, dossier, intel
+    from schedine.model import Ratings
+    from schedine.strategies import ALL_BOTS, build_candidates
+    now = datetime.now(timezone.utc)
+    lo, hi = now + timedelta(minutes=20), now + timedelta(hours=72)
+    evs = [e for e in db.open_events()
+           if lo < datetime.strptime(e["kickoff"][:16], "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc) < hi]
+    cands = build_candidates(evs)
+    real = [c for c in cands if c.real]
+    val = [(c.sharp or c.prob) * c.odds - 1 for c in real]
+    print(f"\n== prova a vuoto: {len(evs)} partite, {len(real)} selezioni con quote vere; valore >= 0: "
+          f"{sum(v >= 0 for v in val)}, >= -1%: {sum(v >= -.01 for v in val)}, >= -3%: {sum(v >= -.03 for v in val)}")
+    t0 = time.time()
+    dcal = L.decision_calibration(db)
+    t1 = time.time()
+    tour = L.model_tournament(db)
+    t2 = time.time()
+    L._dec_cache.clear()
+    L._tourney_cache.clear()
+    L.decision_calibration(db)
+    L.model_tournament(db)
+    print(f"calibrazione {t1 - t0:.1f}s, torneo {t2 - t1:.1f}s, giro dopo {time.time() - t2:.2f}s; "
+          f"pesi {dcal.get('blend_weight')} {dcal.get('blend_by_market')}; torneo: {tour.get('best')}")
+    cache = db.get_meta("oa_cache") or {}
+    by_event = {}
+    for c in cands:
+        by_event.setdefault(c.event["id"], []).append(c)
+    shared = {"db": db, "cfg": {}, "ratings": Ratings(db), "intel": intel.load(db), "dossiers": dossier.load_dossiers(db),
+              "decisions": decision_agent.calibrate_all(decision_agent.load(db), dcal), "has_gemini": False,
+              "oa_age_h": (time.time() - cache["t"]) / 3600 if cache.get("t") else 99.0, "news_cache": {}, "_real_odds": {},
+              "_view_cache": {}, "deadline": None, "intel_cal": L.intel_calibration(db), "decision_cal": dcal,
+              "profiles": {b.id: L.BotProfile(db, b.id) for b in ALL_BOTS}, "by_event": by_event}
+    tot = []
+    for bot in ALL_BOTS:
+        if bot.id == "ia":
+            continue  # Sofia chiede ai modelli: qui non si chiama nessuno
+        sports = set(getattr(bot, "sports", ("soccer",)))
+        mine = [c for c in cands if (c.event.get("sport") or (c.event.get("extra") or {}).get("sport") or "soccer") in sports]
+        try:
+            slips = bot.make_slips(mine, 1000.0, random.Random(1), set(), dict(shared, left=bot.daily_max))[:bot.daily_max]
+        except Exception as e:
+            print(f"   {bot.id:14s} ERRORE {type(e).__name__}: {e}")
+            continue
+        legs = [c for sl in slips for c in sl[1]]
+        vals = [(c.sharp or c.prob) * c.odds - 1 for c in legs]
+        tot += vals
+        print(f"   {bot.id:14s} schedine {len(slips)}  selezioni {len(legs):2d}  stimate {sum(not c.real for c in legs):2d}  valore medio "
+              + (f"{100 * sum(vals) / len(vals):+5.1f}%" if vals else "-"))
+    if tot:
+        print(f"   TOTALE selezioni {len(tot)}, valore medio {100 * sum(tot) / len(tot):+.2f}%")
+
+
 def main():
     db = DB(sys.argv[1])
+    if len(sys.argv) > 2 and sys.argv[2] == "prova":
+        prova(db)
+        return
     print("schedine:", db.one("SELECT COUNT(*) n, MIN(created_at) da, MAX(created_at) a FROM slips"))
     letture(db)
     giocate(db)
+    prova(db)
 
 
 if __name__ == "__main__":

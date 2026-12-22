@@ -7,7 +7,7 @@ try:
 except Exception:
     _ROME_TZ = timezone.utc
 
-from .base import Bot, _build_combo_slip, _multi_label, _unique_by_event
+from .base import Bot, _build_combo_slip, _multi_label, _unique_by_event, price_value
 
 
 # Tutti i portafogli: la lista la crea schedine/strategies/__init__.py e la collega qui
@@ -17,6 +17,9 @@ ALL_BOTS: list = []
 # --- Gli stravaganti -----------------------------------------------------------------------
 # Portafogli che giocano col carattere invece che coi numeri: le loro schedine sono strane quanto loro,
 # su qualsiasi partita di qualsiasi campionato (anche con quote stimate, marcatori compresi). Puntate piccole.
+
+QUIRKY_PRICE = -0.03
+
 
 def _quirky_pool(cands, used, ctx, odds=(1.30, 13.0), markets=None, prefer_real=True):
     pool = []
@@ -29,6 +32,10 @@ def _quirky_pool(cands, used, ctx, odds=(1.30, 13.0), markets=None, prefer_real=
             pool.append(c)
     if prefer_real:
         real_pool = [c for c in pool if c.real]
+        # anche chi gioca col carattere sceglie tra le quote decenti, se ce ne sono abbastanza
+        fair_pool = [c for c in real_pool if price_value(c) >= QUIRKY_PRICE]
+        if len({c.event["id"] for c in fair_pool}) >= 8:
+            return fair_pool
         if len(real_pool) >= 4:
             return real_pool
     return pool

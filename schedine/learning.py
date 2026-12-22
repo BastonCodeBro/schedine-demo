@@ -398,6 +398,26 @@ _DEC_BIN = {"OU1.5": "Over", "OU2.5": "Over", "OU3.5": "Over", "GGNG": "GG",
 _DEC_MIN_FIT = 30      # partite refertate necessarie per stimare una correzione
 _DEC_SHRINK = 60       # piu' partite = piu' fiducia nella correzione stimata (n / (n + 60))
 _dec_cache = {}
+_CAL_VERSION = 2       # aumentarlo quando cambia il calcolo: i risultati salvati nel database si rifanno
+_CAL_REFRESH = 6 * 3600
+
+
+def _saved_calc(db, key, scored, last_at, active=""):
+    """Risultato gia' calcolato in un giro precedente (ogni giro nel cloud e' un processo nuovo). Con molte partite
+    refertate poche in piu' non cambiano la calibrazione: si rifa' ogni 1% di partite nuove o dopo 6 ore."""
+    c = db.get_meta(key)
+    if not isinstance(c, dict) or c.get("v") != _CAL_VERSION or c.get("active") != active or not c.get("out"):
+        return None
+    if c.get("scored") == scored and c.get("last_at") == last_at:
+        return c["out"]
+    new = scored - int(c.get("scored") or 0)
+    if scored >= 300 and 0 <= new < scored * 0.01 and time.time() - float(c.get("t") or 0) < _CAL_REFRESH:
+        return c["out"]
+    return None
+
+
+def _save_calc(db, key, scored, last_at, out, active=""):
+    db.set_meta(key, {"v": _CAL_VERSION, "t": time.time(), "scored": scored, "last_at": last_at, "active": active, "out": out})
 
 
 def _dec_outcomes(sc):
@@ -412,28 +432,65 @@ def _ll_bin(p, y):
     return -math.log(p if y else 1.0 - p)
 
 
+def _fit_bin(rows):
+    """(a, b) migliori per logit(p) -> a*logit(p)+b su una griglia a = 0.3..1.6, b = -0.8..0.8 (passo 0.1).
+    La log-loss e' convessa in (a, b): si scende dai vicini (raggio 2) invece di provare tutti i 238 punti."""
+    xs = []
+    for p, y in rows:
+        p = min(0.99, max(0.01, p))
+        xs.append((math.log(p / (1.0 - p)), y))
+    lo, hi = -math.log(0.01), -math.log(0.99)  # stessi limiti di _ll_bin
+    seen = {}
+
+    def loss(i, j):
+        if (i, j) not in seen:
+            a, b, tot = i / 10, j / 10, 0.0
+            for x, y in xs:
+                z = a * x + b
+                tot += min(lo, max(hi, math.log1p(math.exp(-z if y else z))))
+            seen[(i, j)] = tot
+        return seen[(i, j)]
+
+    cur = (10, 0)
+    while True:
+        near = [(i, j) for i in range(max(3, cur[0] - 2), min(16, cur[0] + 2) + 1)
+                for j in range(max(-8, cur[1] - 2), min(8, cur[1] + 2) + 1)]
+        best = min(near, key=lambda k: (loss(*k), k))
+        if loss(*best) >= loss(*cur) - 1e-12:
+            return cur[0] / 10, cur[1] / 10
+        cur = best
+
+
 def _fit_decision(samples):
     """Correzioni per una serie di letture: temperatura + bias di classe regolarizzato sull'1X2,
     retta sul logit dei binari. Le correzioni sono 'ristrette' verso l'identita' con pochi dati."""
-    from .decision_agent import _t_bin, _t_multi
     params = {}
-    rows = [(p["1X2"], o["1X2"]) for p, o in samples
-            if p.get("1X2") and all(k in p["1X2"] for k in ("1", "X", "2"))]
+    rows = []
+    for p, o in samples:
+        one = p.get("1X2")
+        if one and all(k in one for k in ("1", "X", "2")):
+            rows.append((math.log(max(1e-4, float(one["1"]))), math.log(max(1e-4, float(one["X"]))),
+                         math.log(max(1e-4, float(one["2"]))), ("1", "X", "2").index(o["1X2"])))
     if len(rows) >= _DEC_MIN_FIT:
+        cap = -math.log(0.01)
+
+        def nll(a, b1=0.0, bx=0.0):
+            tot = 0.0
+            for l1, lx, l2, r in rows:
+                z = (a * l1 + b1, a * lx + bx, a * l2)
+                tot += min(cap, math.log(math.exp(z[0]) + math.exp(z[1]) + math.exp(z[2])) - z[r])
+            return tot
+
         # 1) Temperatura ottimale
-        best_a = min((sum(-math.log(max(0.01, _t_multi(p, a / 100)[r])) for p, r in rows), a / 100)
-                     for a in range(35, 166, 5))[1]
+        best_a = min((nll(a / 100), a / 100) for a in range(35, 166, 5))[1]
         w = len(rows) / (len(rows) + _DEC_SHRINK)
         a_shrunk = round(1 + w * (best_a - 1), 3)
         # 2) Piccolo bias regolarizzato (L2) su 1 e X (con b2 = 0 per identificabilita') se n >= 50
         bias_out = None
         if len(rows) >= 50:
             reg = 3.0
-            best_b = min(
-                (sum(-math.log(max(0.01, _t_multi(p, a_shrunk, {"1": b1 / 20, "X": bx / 20})[r])) for p, r in rows)
-                 + reg * ((b1 / 20) ** 2 + (bx / 20) ** 2), b1 / 20, bx / 20)
-                for b1 in range(-6, 7, 2) for bx in range(-6, 7, 2)
-            )
+            best_b = min((nll(a_shrunk, b1 / 20, bx / 20) + reg * ((b1 / 20) ** 2 + (bx / 20) ** 2), b1 / 20, bx / 20)
+                         for b1 in range(-6, 7, 2) for bx in range(-6, 7, 2))
             wb = len(rows) / (len(rows) + 100)
             b1_s = round(wb * best_b[1], 3)
             bx_s = round(wb * best_b[2], 3)
@@ -444,14 +501,13 @@ def _fit_decision(samples):
             entry["b"] = bias_out
         params["1X2"] = entry
     for mkt, yes in _DEC_BIN.items():
-        rows = [(float(p[mkt][yes]), bool(o[mkt])) for p, o in samples
-                if mkt in o and (p.get(mkt) or {}).get(yes) is not None]
-        if len(rows) < _DEC_MIN_FIT:
+        rows_b = [(float(p[mkt][yes]), bool(o[mkt])) for p, o in samples
+                  if mkt in o and (p.get(mkt) or {}).get(yes) is not None]
+        if len(rows_b) < _DEC_MIN_FIT:
             continue
-        best = min((sum(_ll_bin(_t_bin(p, a / 10, b / 10), y) for p, y in rows), a / 10, b / 10)
-                   for a in range(3, 17) for b in range(-8, 9))
-        w = len(rows) / (len(rows) + _DEC_SHRINK)
-        params[mkt] = {"a": round(1 + w * (best[1] - 1), 3), "b": round(w * best[2], 3), "n": len(rows)}
+        a, b = _fit_bin(rows_b)
+        w = len(rows_b) / (len(rows_b) + _DEC_SHRINK)
+        params[mkt] = {"a": round(1 + w * (a - 1), 3), "b": round(w * b, 3), "n": len(rows_b)}
     return params
 
 
@@ -493,6 +549,34 @@ def _walk_forward_oos(samples, include_views=False):
     return (oos_ens, oos_views) if include_views else oos_ens
 
 
+BLEND_PRIOR = 0.10      # peso di partenza del Decision Model accanto al mercato (1.701 partite refertate al 22/12/2026)
+BLEND_PRIOR_N = 300     # quante partite "vale" il peso di partenza
+BLEND_MAX = 0.40
+
+
+def _blend_weights(samples, oos):
+    """Peso da dare al Decision Model accanto alle quote, per mercato: quello che avrebbe minimizzato l'errore
+    (Brier) sulle partite refertate con probabilita' calibrate fuori campione, ristretto verso BLEND_PRIOR."""
+    out = {}
+    for mkt, sels in {"1X2": ("1", "X", "2"), "OU1.5": ("Over", "Under"), "OU2.5": ("Over", "Under"),
+                      "OU3.5": ("Over", "Under"), "GGNG": ("GG", "NG")}.items():
+        num = den = 0.0
+        n = 0
+        for (d, o), p in zip(samples, oos):
+            m, q = (d.get("market_snap") or {}).get(mkt) or {}, (p or {}).get(mkt) or {}
+            if mkt not in o or not all(s in m and s in q for s in sels):
+                continue
+            hit = o["1X2"] if mkt == "1X2" else (sels[0] if o[mkt] else sels[1])
+            n += 1
+            for s in sels:
+                diff = float(q[s]) - float(m[s])
+                num += ((1.0 if s == hit else 0.0) - float(m[s])) * diff
+                den += diff * diff
+        best = min(1.0, max(0.0, num / den)) if den > 0 else BLEND_PRIOR
+        out[mkt] = round(min(BLEND_MAX, (n * best + BLEND_PRIOR_N * BLEND_PRIOR) / (n + BLEND_PRIOR_N)), 3)
+    return out
+
+
 def decision_calibration(db):
     """Benchmark out-of-sample (walk-forward temporale) del Decision Model attivo su tutte le partite
     valutate e refertate, con calibrazione separata per ciascuna versione del modello (v1, v2, ...)."""
@@ -505,7 +589,7 @@ def decision_calibration(db):
         "logloss_decision": None, "logloss_market": None, "logloss_calibrated": None,
         "ou25_brier_decision": None, "ou25_brier_market": None,
         "btts_brier_decision": None, "btts_brier_market": None,
-        "beats_market_pct": None, "blend_weight": 0.32, "bins": [], "views": {}, "calibration": {},
+        "beats_market_pct": None, "blend_weight": BLEND_PRIOR, "blend_by_market": {}, "bins": [], "views": {}, "calibration": {},
         "note": f"Nessuna partita valutata da {active} ancora.",
     }
     has = db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='decisions'")
@@ -526,6 +610,13 @@ def decision_calibration(db):
             updated = dict(cached, evaluated_total=sig["n"])
             _dec_cache[ck] = updated
             return updated
+    saved = _saved_calc(db, "dec_calibration", sig["s"], sig["ms"], active) if sig["s"] else None
+    if saved:
+        out = dict(saved, evaluated_total=sig["n"])
+        with _cache_lock:
+            _dec_cache.clear()
+            _dec_cache[ck] = out
+        return out
     total_eval = sig["n"]
     rows = db.q("SELECT model, data, score_json FROM decisions WHERE score_json IS NOT NULL ORDER BY at")
 
@@ -549,12 +640,22 @@ def decision_calibration(db):
                 by_model_views[m_name][v].append((vd["probs"], o))
 
     # Calibrazione separata per ogni versione del Decision Model (evita di applicare i parametri di v1 a v2)
+    # Le versioni non piu' in servizio non ricevono partite nuove: la loro correzione si calcola una volta sola
     by_model_cal = {}
+    frozen = db.get_meta("dec_cal_frozen")
+    frozen = frozen if isinstance(frozen, dict) and frozen.get("v") == _CAL_VERSION else {"v": _CAL_VERSION, "models": {}}
     for m_name, m_samps in by_model_samples.items():
+        old = frozen["models"].get(m_name)
+        if m_name != active and old and old.get("n") == len(m_samps):
+            by_model_cal[m_name] = old["cal"]
+            continue
         p_ens_m = _fit_decision([(d.get("probs") or {}, o) for d, o in m_samps])
         p_views_m = {v: _fit_decision(s) for v, s in by_model_views[m_name].items() if len(s) >= 40}
         p_views_m = {v: p for v, p in p_views_m.items() if p}
         by_model_cal[m_name] = {"ens": p_ens_m, "views": p_views_m}
+        if m_name != active and len(m_samps) >= _DEC_MIN_FIT:
+            frozen["models"][m_name] = {"n": len(m_samps), "cal": by_model_cal[m_name]}
+            db.set_meta("dec_cal_frozen", frozen)
 
     bench_model = active if by_model_samples.get(active) else (last_scored_model or active)
     samples = by_model_samples.get(bench_model) or []
@@ -651,8 +752,9 @@ def decision_calibration(db):
     avg_b_dec = b_dec / n
     avg_b_mkt = b_mkt / n
     avg_b_cal = b_cal / n
-    # Il peso adattivo si muove solo con n >= 30 del modello attivo (nella transizione v1->v2 resta 0.32 prudente)
-    blend_w = 0.32 if (bench_model != active or n < 30) else round(max(0.0, min(0.48, 0.32 + (avg_b_mkt - avg_b_cal) * 3.0)), 3)
+    # Il peso si impara solo dalle partite del modello attivo (una versione nuova riparte dal peso prudente)
+    blend_by_market = _blend_weights(samples, oos_ens) if bench_model == active and n >= 30 else {}
+    blend_w = blend_by_market.get("1X2", BLEND_PRIOR)
     # brier_blend calcolato sul vero blend calibrato con blend_w
     b_bl = sum(
         _brier_1x2({k: blend_w * float(pc[k]) + (1.0 - blend_w) * float(pm[k]) for k in ("1", "X", "2")}, res)
@@ -676,7 +778,7 @@ def decision_calibration(db):
     note = (f"Calibrazione {bench_model} su {n} partite refertate ({total_eval} valutate totali){transition}: "
             f"Brier 1X2 grezzo {avg_b_dec:.3f}, calibrato {avg_b_cal:.3f} ({status_txt} mercato {avg_b_mkt:.3f})"
             + (f", temperatura 1X2 {t1:.2f}" if t1 else "")
-            + f", peso blend adattivo {round(blend_w * 100)}%.")
+            + f", peso accanto al mercato {round(blend_w * 100)}%.")
     out = {
         "model": active,
         "bench_model": bench_model,
@@ -696,6 +798,7 @@ def decision_calibration(db):
         "btts_brier_market": round(gg_mkt / gg_n, 4) if gg_n else None,
         "beats_market_pct": round(100.0 * beats / n, 1),
         "blend_weight": blend_w,
+        "blend_by_market": blend_by_market,
         "bins": bins_out,
         "views": views_out,
         "calibration": calibration,
@@ -704,6 +807,7 @@ def decision_calibration(db):
     with _cache_lock:
         _dec_cache.clear()
         _dec_cache[ck] = out
+    _save_calc(db, "dec_calibration", sig["s"], sig["ms"], out, active)
     return out
 
 
@@ -754,6 +858,13 @@ def model_tournament(db):
     with _cache_lock:
         if ck in _tourney_cache:
             return _tourney_cache[ck]
+    saved = _saved_calc(db, "model_tournament", sig["s"], sig["ms"]) if sig["s"] else None
+    if saved:
+        out = dict(saved, weights=tuple(saved["weights"]))
+        with _cache_lock:
+            _tourney_cache.clear()
+            _tourney_cache[ck] = out
+        return out
     samples = []
     for r in db.q("SELECT data, score_json FROM decisions WHERE score_json IS NOT NULL ORDER BY at"):
         try:
@@ -827,4 +938,5 @@ def model_tournament(db):
     with _cache_lock:
         _tourney_cache.clear()
         _tourney_cache[ck] = out
+    _save_calc(db, "model_tournament", sig["s"], sig["ms"], out)
     return out

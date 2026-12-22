@@ -74,6 +74,20 @@ def _dec_checks(dec):
     return (_check_val(ch, "trap_prob", 0.5), _check_val(ch, "data_clarity", 0.0))
 
 
+MIN_EV = 0.0             # col peso vero del Decision Model il valore non e' piu' gonfiato: basta che non sia negativo
+PEN_SCALE = 0.3          # le penalita' di apprendimento e guardrail erano tarate sul valore gonfiato
+
+
+def dec_weight(ctx, market):
+    """Quanto pesa davvero il Decision Model accanto al mercato, imparato dai risultati (learning._blend_weights)."""
+    from ..learning import BLEND_PRIOR
+    dcal = ctx.get("decision_cal") or {}
+    w = (dcal.get("blend_by_market") or {}).get(_conf_key(market))
+    if w is None:
+        w = dcal.get("blend_weight")
+    return BLEND_PRIOR if w is None else float(w)
+
+
 def _dec_compose(bankroll, picks, ctx, *, pct, label, reason, cap=0.03, sys_min_odds=1.90):
     """Schedina corta e pulita dai migliori esiti (uno per partita): doppia o tripla / 2-3 (max 3 gambe)
     passata dal Gatekeeper Gemini Decision 2.
@@ -106,8 +120,6 @@ class Davide(Bot):
         decisions = ctx.get("decisions") or {}
         if not decisions:
             return []
-        dcal = ctx.get("decision_cal") or {}
-        w_dec = float(dcal["blend_weight"]) if dcal.get("blend_weight") is not None else 0.34
         dossiers = ctx.get("dossiers") or {}
         mcache = {}
         pool = []
@@ -177,9 +189,8 @@ class Davide(Bot):
                 continue
 
             mp = _model_prob(c, ctx, mcache) if sp == "soccer" else None
-            w_eff = w_dec * (1.0 - 0.35 * trap_prob)
-            p_prior = (0.82 * p_mkt + 0.18 * mp) if mp is not None else p_mkt
-            p_final = (1.0 - w_eff) * p_prior + w_eff * p_dec
+            w_eff = dec_weight(ctx, c.market) * (1.0 - 0.35 * trap_prob)
+            p_final = (1.0 - w_eff) * p_mkt + w_eff * p_dec
 
             ok, ev_pen, sm = _learn(ctx, self.id, c)
             if not ok:
@@ -190,7 +201,7 @@ class Davide(Bot):
                 continue
 
             ev = p_final * c.odds - 1
-            min_ev = (0.032 if c.real else 0.048) + ev_pen + g_pen
+            min_ev = MIN_EV + PEN_SCALE * (ev_pen + g_pen)
             if ev >= min_ev and p_final >= 0.40:
                 is_banker = trap_prob <= 0.35 and data_clarity >= 1.9 and p_final >= 0.55
                 pool.append((ev, data_clarity, p_final, trap_prob, is_banker, sm, c))
@@ -203,8 +214,8 @@ class Davide(Bot):
 
         out = []
         rest = picks
-        # 1) Se c'e' una singola eccellente (alta chiarezza, bassa trappola, EV >= 4.5%): giocala secca senza aggio composto
-        if picks[0][0] >= 0.045 and picks[0][3] <= 0.38 and picks[0][1] >= 1.8:
+        # 1) Se c'e' una singola eccellente (alta chiarezza, bassa trappola, EV >= 2%): giocala secca senza aggio composto
+        if picks[0][0] >= 0.02 and picks[0][3] <= 0.38 and picks[0][1] >= 1.8:
             top = picks[0]
             c = top[6]
             kelly = max(0.0, top[0] / max(0.25, c.odds - 1.0))

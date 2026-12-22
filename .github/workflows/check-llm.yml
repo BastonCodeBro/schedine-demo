@@ -41,7 +41,14 @@ jobs:
           rm -f s.enc
 
       - name: Analisi
-        run: python3 scripts/analisi_agenti.py state/schedine.db
+        run: |
+          cp state/schedine.db state/copia.db
+          python3 scripts/analisi_agenti.py state/schedine.db
+          # la stessa prova a vuoto col codice pubblicato (main), per confronto
+          git fetch -q --depth=1 origin main && mkdir ../main && git archive FETCH_HEAD | tar -x -C ../main
+          cp scripts/analisi_agenti.py ../main/scripts/analisi_agenti.py
+          echo "---- codice di main ----"
+          python3 ../main/scripts/analisi_agenti.py state/copia.db prova
 
   check:
     if: inputs.cosa != 'agenti'

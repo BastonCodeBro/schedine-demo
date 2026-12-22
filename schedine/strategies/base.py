@@ -165,7 +165,29 @@ def news_adj(c, ctx):
     return d, item
 
 
+# Prezzo minimo per gli agenti che ragionano sui numeri: quanto la quota puo' stare sotto il prezzo giusto (bookmaker
+# sharp o media senza margine). Sulle 3.346 selezioni refertate al 22/12/2026 solo chi pretendeva un prezzo giusto
+# (Marco, Bruno, Vera) ha battuto la quota di chiusura; gli altri pagavano il margine del bookmaker a ogni giocata
+# (valore medio -2/-7%) e sulle quote stimate anche di piu'. I personaggi giocano col carattere: per loro il limite
+# e' largo e sta in stravaganti._quirky_pool.
+PRICE_FLOOR = {"favoriti": -0.010, "goal": -0.010, "caos": -0.015, "ia": -0.020, "decision": -0.005,
+               "ingegnere": -0.010, "cronista": -0.010, "ritardatario": -0.010, "giudice": -0.010, "eretica": -0.010,
+               "basket": -0.025, "tennis": -0.025, "multisport": -0.020}
+
+
+def price_value(c):
+    """Valore della quota rispetto al prezzo giusto di mercato: 0 = quota giusta, -0.05 = si paga il 5% di margine."""
+    return (c.sharp or c.prob) * c.odds - 1.0
+
+
+def price_ok(bot_id, c):
+    floor = PRICE_FLOOR.get(bot_id)
+    return floor is None or c.event.get("provider") == "sim" or price_value(c) >= floor
+
+
 def _learn(ctx, bot_id, c):
+    if not price_ok(bot_id, c):
+        return False, 0.0, 1.0
     prof = (ctx.get("profiles") or {}).get(bot_id)
     if not prof:
         return True, 0.0, 1.0

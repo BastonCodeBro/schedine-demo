@@ -10,7 +10,7 @@ from .base import (
     _round_stake,
     _unique_by_event,
 )
-from .decision import _dec_checks
+from .decision import MIN_EV, PEN_SCALE, _dec_checks, dec_weight
 
 
 def _is_basket_mkt(mkt):
@@ -265,7 +265,8 @@ class Fabio(Bot):
                 gap = p_dec - p_mkt
                 if not 0.022 <= gap <= 0.16:
                     continue
-                w = 0.34 * (1.0 - 0.30 * trap)
+                # sul calcio il peso di Decision 2 e' quello misurato sui risultati; basket e tennis non hanno ancora dati
+                w = dec_weight(ctx, c.market) if sp == "soccer" else 0.34 * (1.0 - 0.30 * trap)
                 p_final = (1.0 - w) * p_mkt + w * p_dec
             else:
                 p_final = c.sharp
@@ -279,7 +280,8 @@ class Fabio(Bot):
             if not g_ok:
                 continue
             ev = p_final * c.odds - 1.0
-            min_ev = (0.028 if c.real else 0.045) + ev_pen + g_pen
+            min_ev = (MIN_EV + PEN_SCALE * (ev_pen + g_pen) if sp == "soccer" and dec
+                      else (0.028 if c.real else 0.045) + ev_pen + g_pen)
             if ev >= min_ev and p_final >= 0.42:
                 by_sport[sp].append((ev, clarity, p_final, sm, sp, c))
 

@@ -8,14 +8,24 @@ from .base import (
     Bot,
     _avg_sm,
     _build_combo_slip,
-    _express,
     _gatekeep,
     _learn,
     _model_prob,
     _multi_label,
     _unique_by_event,
 )
-from .decision import _conf_key, _dec_checks, _dec_compose, _dec_extra_clarity, _dec_p, _dec_p_raw, _decision_ok
+from .decision import (
+    MIN_EV,
+    PEN_SCALE,
+    _conf_key,
+    _dec_checks,
+    _dec_compose,
+    _dec_extra_clarity,
+    _dec_p,
+    _dec_p_raw,
+    _decision_ok,
+    dec_weight,
+)
 
 
 # --- La squadra del Decision Model: cinque modi diversi di leggere le stesse valutazioni ----------
@@ -44,10 +54,12 @@ def _dec_scan(cands, used, ctx, markets, odds_rng):
         yield c, dec, trap, clarity
 
 
-def _dec_value(bot_id, c, p_view, w, ctx, mcache, *, min_ev, item=None, express=None):
-    """Valore atteso di un esito con la lettura p_view mescolata al mercato (peso w), filtri condivisi inclusi.
-    Restituisce (ev, prob, moltiplicatore, Candidate) oppure None."""
+def _dec_value(bot_id, c, p_view, trust, ctx, mcache, *, item=None):
+    """Valore atteso di un esito con la lettura p_view: accanto al mercato pesa solo quanto si e' guadagnata sui
+    risultati (dec_weight). `trust` e' la fiducia del personaggio nella sua lettura: decide l'ordine delle scelte,
+    non gonfia il valore. Restituisce (punteggio, prob, moltiplicatore, Candidate) oppure None."""
     p_mkt = c.sharp or c.prob
+    w = dec_weight(ctx, c.market)
     p_final = (1.0 - w) * p_mkt + w * p_view
     ok, ev_pen, sm = _learn(ctx, bot_id, c)
     if not ok:
@@ -58,11 +70,9 @@ def _dec_value(bot_id, c, p_view, w, ctx, mcache, *, min_ev, item=None, express=
     if not g_ok:
         return None
     ev = p_final * c.odds - 1
-    if ev < min_ev + ev_pen + g_pen:
+    if ev < MIN_EV + PEN_SCALE * (ev_pen + g_pen):
         return None
-    if express:
-        c, p_final, ev, sm = _express(bot_id, c, p_final, ev, sm, ctx, mcache, min_ev=min_ev, **express)
-    return ev, p_final, sm, c
+    return ev + 0.25 * trust * (p_view - p_mkt), p_final, sm, c
 
 
 class Ugo(Bot):
@@ -98,8 +108,7 @@ class Ugo(Bot):
             gap = p_s - (c.sharp or c.prob)
             if not 0.032 <= gap <= 0.14:
                 continue
-            res = _dec_value(self.id, c, p_s, 0.30, ctx, mcache, min_ev=0.030,
-                             express={"odds_rng": (1.40, 2.95), "p_rng": (0.35, 0.90)})
+            res = _dec_value(self.id, c, p_s, 0.30, ctx, mcache)
             if res:
                 pool.append(res)
         pool.sort(key=lambda x: x[0], reverse=True)
@@ -136,7 +145,7 @@ class Lorenza(Bot):
             if not 0.028 <= gap <= 0.15:
                 continue
             item = (ctx.get("intel") or {}).get(c.event["id"])
-            res = _dec_value(self.id, c, p_view, 0.35, ctx, mcache, min_ev=0.028, item=item)
+            res = _dec_value(self.id, c, p_view, 0.35, ctx, mcache, item=item)
             if res:
                 pool.append((res[0] + shift, res[1], res[2], res[3]))
         pool.sort(key=lambda x: x[0], reverse=True)
@@ -170,7 +179,7 @@ class Nicola(Bot):
             gap = p_e - (c.sharp or c.prob)
             if not 0.028 <= gap <= 0.15:
                 continue
-            res = _dec_value(self.id, c, p_e, 0.28, ctx, mcache, min_ev=0.028,
+            res = _dec_value(self.id, c, p_e, 0.28, ctx, mcache,
                              item=(ctx.get("intel") or {}).get(c.event["id"]))
             if res:
                 pool.append((res[0] + (0.02 if dec.get("has_lineups") else 0.0), res[1], res[2], res[3]))
@@ -200,7 +209,7 @@ class Gianna(Bot):
             p_e = _dec_p(dec, "ens", c.market, c.sel)
             if any(p is None for p in ps) or p_e is None or min(ps) < p_mkt + 0.022 or min(ps) < 0.52:
                 continue
-            res = _dec_value(self.id, c, p_e, 0.36, ctx, mcache, min_ev=0.022,
+            res = _dec_value(self.id, c, p_e, 0.36, ctx, mcache,
                              item=(ctx.get("intel") or {}).get(c.event["id"]))
             if res:
                 pool.append((res[0] + 0.5 * (min(ps) - p_mkt), res[1], res[2], res[3]))
@@ -235,7 +244,7 @@ class Irene(Bot):
             gap = p_e - (c.sharp or c.prob)
             if not 0.10 <= gap <= 0.25:
                 continue
-            res = _dec_value(self.id, c, p_e, 0.22, ctx, mcache, min_ev=0.045,
+            res = _dec_value(self.id, c, p_e, 0.22, ctx, mcache,
                              item=(ctx.get("intel") or {}).get(c.event["id"]))
             if res:
                 pool.append((res[0] + gap, res[1], res[2], res[3]))
