@@ -44,8 +44,9 @@ classifica di Artificial Analysis (`schedine/model_rank.py`, aggiornata ogni gio
 quando un modello finisce la quota del giorno, è sovraccarico (503) o non risponde in tempo, viene messo in pausa
 (giro nel cloud e chat condividono lo stato su Supabase, tabella `private.gemini_cooldowns`) e si passa al successivo.
 Le schedine di Sofia si scrivono **solo con i modelli forti** (`gemini-helium`, `gemini-4-hydrogen`, Kimi K3.1 Pro,
-Step 5: intelligenza ≥ 35): se il primo è sovraccarico Sofia riprova dopo 20 s e, se nessun modello forte risponde,
-aspetta il giro successivo; solo dopo 12 ore senza risposte accetta un Flash pieno, mai un Flash-Lite. I modelli con
+Step 5: intelligenza ≥ 35): se il primo è sovraccarico Sofia riprova una volta dopo 20 s con un ragionamento più
+leggero (Google scala dalla quota anche le richieste rifiutate) e, se nessun modello forte risponde, aspetta 15, 30 e poi
+60 minuti; un modello che non risponde da un giorno e mezzo si prova solo ogni 3 ore; solo dopo 12 ore senza risposte accetta un Flash pieno, mai un Flash-Lite. I modelli con
 poche richieste al giorno (Helium, Hydrogen e 3.8 Flash: 20) sono dosati (`ai_agent._quota_allows`): una scorta per Sofia
 e per l'Esperto, il resto spalmato sulla giornata per le notizie e, nelle ultime 3 ore prima della ricarica (09:00
 italiane), quello che avanza va anche ai post. Un modello esterno lento o che ha già fallito va in fondo alla coda.
