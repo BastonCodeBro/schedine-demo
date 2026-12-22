@@ -20,7 +20,7 @@ from .silenzio import ignored
 
 API_V1 = "https://generativelanguage.googleapis.com/v1"
 API_BETA = "https://generativelanguage.googleapis.com/v1beta"
-CALL_EVERY = 2 * 3600
+CALL_EVERY = 3 * 3600      # otto richieste al giorno, quante ne tiene la scorta di Sofia (SOFIA_RESERVE)
 PAID_TTL = 7 * 86400  # modelli con quota gratuita = 0 (limit:0): ricontrollati ogni 7 giorni
 
 # Seed iniziale di modelli noti come solo-paid (quelli nuovi vengono imparati automaticamente in `ai_paid_models`)
@@ -58,7 +58,12 @@ STRONG_ROLES = ("sofia", "esperto")   # compiti che decidono le giocate: solo mo
 SOFIA_MIN_SCORE = 35.0
 SOFIA_RELAX_AFTER = 12 * 3600
 SOFIA_RELAX_SCORE = 26.0
-SOFIA_503_RETRIES = 1      # modello sovraccarico (503): Sofia riprova una volta dopo 20 s, poi passa al forte successivo
+# Modello sovraccarico (503): Sofia e l'Esperto riprovano una volta sola dopo 20 s, col ragionamento "medium". Sui 420
+# giri dal 18 al 22/12/2026 il primo ritentativo e' riuscito 4 volte su 8, il secondo mai; e Google conta nella quota
+# del giorno anche le richieste rifiutate, quindi insistere brucia le risposte buone di dopo.
+SOFIA_503_RETRIES = 1
+DEAD_AFTER = 36 * 3600     # un modello che non risponde da tanto (Hydrogen: 1 risposta su 59) si prova ogni 3 ore e basta
+SOFIA_BACKOFF_MIN = (10, 25, 55)  # minuti prima di riprovare dopo 1, 2, 3+ giri senza risposta
 SOFIA_RETRY_WAIT = 20
 
 # Quote giornaliere scarse: Google da' ad alcuni modelli gratuiti poche richieste al giorno (Helium e 3.8 Flash: 20).
@@ -128,8 +133,10 @@ def _quota_state(db, now=None):
             "esperto": dict(q.get("esperto") or {}), "limits": limits}
 
 
-def _quota_count(db, model, role, limit=None, exhausted=False):
-    """Conta una richiesta arrivata al modello (o, con exhausted, segna la quota del giorno come finita)."""
+def _quota_count(db, model, role, limit=None, exhausted=False, refused=False):
+    """Conta una richiesta arrivata al modello (o, con exhausted, segna la quota del giorno come finita).
+    refused: rifiutata per sovraccarico. Google la scala lo stesso dalla quota, ma non vale come risposta avuta da
+    Sofia o dall'Esperto: la loro scorta resta intera."""
     if db is None or not model:
         return
     with _quota_lock:
@@ -142,7 +149,7 @@ def _quota_count(db, model, role, limit=None, exhausted=False):
                 q["used"][model] = max(int(q["used"].get(model) or 0), cap)
             else:
                 q["used"][model] = int(q["used"].get(model) or 0) + 1
-                if role in STRONG_ROLES:
+                if role in STRONG_ROLES and not refused:
                     q[role][model] = int(q[role].get(model) or 0) + 1
             db.set_meta("llm_quota", q)
         except Exception as e:
@@ -673,8 +680,21 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
     except Exception as e:
         print(f"[{label}] stato pause condiviso non letto: {type(e).__name__}")
 
+    raw_ok = db.get_meta("ai_model_ok")
+    last_good = {str(k): float(v) for k, v in raw_ok.items()} if isinstance(raw_ok, dict) else {}
+    raw_strikes = db.get_meta("ai_err_strikes")
+    strikes = {str(k): int(v) for k, v in raw_strikes.items()} if isinstance(raw_strikes, dict) else {}
+
+    for m in models:
+        if m not in last_good and not strikes.get(m):
+            last_good[m] = now0  # modello nuovo: gli si da' fiducia per DEAD_AFTER
+
+    def dead(m):
+        """Non risponde da tanto: le sue pause valgono anche per Sofia e non si riprova subito."""
+        return strikes.get(m, 0) >= 2 and now0 - last_good.get(m, 0) > DEAD_AFTER
+
     def soft_block(m):
-        return any(str(why_map.get(m) or "").startswith(w) for w in SOFT_PAUSES)
+        return not dead(m) and any(str(why_map.get(m) or "").startswith(w) for w in SOFT_PAUSES)
 
     # Le schedine di Sofia: solo modelli forti. Una pausa breve (sovraccarico, lentezza) non le toglie il modello
     # migliore: lo riprova a ogni giro; la quota del giorno finita si', ovviamente.
@@ -711,8 +731,6 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
     wanted = (cfg or {}).get("gemini_model", "")
     strategy = model_rank.STRATEGY.get(role, "max")
     lat = _latency(db)
-    raw_strikes = db.get_meta("ai_err_strikes")
-    strikes = {str(k): int(v) for k, v in raw_strikes.items()} if isinstance(raw_strikes, dict) else {}
     today_utc = time.strftime("%Y-%m-%d", time.gmtime())
     if db.get_meta("ai_strikes_day") != today_utc:
         # Decadimento giornaliero: un modello tornato sano recupera gradualmente senza dimenticare subito i cronici
@@ -828,25 +846,29 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
         use_search = bool(search and paid_search and not model.startswith("gemma") and time.time() >= search_blocked.get(model, 0))
         use_url = bool(url_context and not model.startswith("gemma"))
         rpm_retried = False
+        # il ragionamento lungo solo ai modelli forti: 3.8 Flash con "high" non finisce mai in tempo
+        strong = full.get(model, SOFIA_MIN_SCORE) >= SOFIA_MIN_SCORE
+        level = thinking_level if strong or role not in STRONG_ROLES else "medium"
 
         for attempt in range(4):
             t_call = time.time()
             rem_budget = budget_s - (t_call - started)
             if attempt > 0 and rem_budget < 12:
                 break
-            role_cap = GEMINI_CAP.get(role, 75)
+            role_cap = GEMINI_CAP.get(role, 75) if strong or role not in STRONG_ROLES else 100
             try:
                 data = _call_gemini_model(
                     key, model, prompt,
                     use_search=use_search,
                     use_url_context=use_url,
-                    thinking_level=thinking_level,
+                    thinking_level=level,
                     temperature=0.95 if role == "posts" else 0.3,  # testi social piu' naturali
                     # mai aspettare un modello lento oltre il cap del ruolo o la sua parte del tempo rimasto
                     timeout=max(10, min(role_cap, share_of(rem_budget))),
                 )
                 used_search, used_url = use_search, use_url
                 strikes.pop(model, None)
+                last_good[model] = time.time()
                 _note_latency(db, model, time.time() - t_call)
                 _quota_count(db, model, role)
                 break
@@ -883,7 +905,8 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                         break
                     if _is_daily_or_unsupported_429(detail):
                         # quota del giorno finita: torna utilizzabile appena Google la ricarica
-                        strikes.pop(model, None)
+                        if not dead(model):
+                            strikes.pop(model, None)
                         _quota_count(db, model, role, limit=_daily_limit_from(detail), exhausted=True)
                         pause(model, _until_quota_reset(), "quota del giorno")
                         print(f"[{label}] {model}: quota giornaliera finita, passo al modello successivo")
@@ -898,17 +921,20 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                     break
                 # sovraccarico momentaneo: niente retry immediato per Gemini >= 4, pausa progressiva (20m -> 60m -> 3h)
                 if e.code in (500, 503):
-                    if (role in STRONG_ROLES and attempt < SOFIA_503_RETRIES
+                    _quota_count(db, model, role, refused=True)
+                    if (role in STRONG_ROLES and attempt < SOFIA_503_RETRIES and strong and not dead(model)
                             and budget_s - (time.time() - started) > 150):
                         # le schedine valgono l'attesa: un modello forte sovraccarico si riprova prima di scendere
                         print(f"[{label}] {model} sovraccarico (HTTP {e.code}): riprovo tra {SOFIA_RETRY_WAIT}s")
                         time.sleep(SOFIA_RETRY_WAIT)
+                        level = "medium"
                         continue
                     if attempt < 1 and _version(model) < (4, 0) and time.time() - started < budget_s * 0.4:
                         time.sleep(5)
                         continue
                     n_st = strikes.get(model, 0) + 1
                     strikes[model] = n_st
+                    last_good.setdefault(model, 0.0)
                     dur_s = 1200 if n_st == 1 else (3600 if n_st == 2 else 3 * 3600)
                     pause(model, dur_s, f"sovraccarico ({n_st}x)")
                 if e.code in (400, 403, 404):
@@ -928,6 +954,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                     continue
                 n_st = strikes.get(model, 0) + 1
                 strikes[model] = n_st
+                last_good.setdefault(model, 0.0)
                 if is_to:
                     _note_latency(db, model, max(time.time() - t_call, 60.0))
                     pause(model, 1200 if n_st < 2 else 3600, "troppo lento")  # non risponde in tempo: passa subito al successivo
@@ -940,6 +967,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
     db.set_meta("ai_blocked", blocked)
     db.set_meta("ai_blocked_why", {m: why_map.get(m, "") for m in blocked if m in why_map})
     db.set_meta("ai_err_strikes", strikes)
+    db.set_meta("ai_model_ok", last_good)
     db.set_meta("ai_search_blocked", search_blocked)
     for e in errors:
         print(f"[{label}] scartato:", e[:200])
@@ -1038,6 +1066,9 @@ def _try_external(ent, prompt, role, label, left, errors, pause, db):
                     db.set_meta("llm_max_prompt", cap)
                 except Exception as _ign:
                     ignored("ai_agent._try_external", _ign)
+            elif e.code == 429 and "upstream" in low_d and role in STRONG_ROLES and attempt == 0 and left > 60:
+                time.sleep(12)  # coda del fornitore piena per un attimo: per le schedine vale un secondo tentativo
+                continue
             elif e.code == 429:
                 daily = _is_daily_or_unsupported_429(detail) or "quota" in low_d or "free-models-per-day" in low_d
                 pause(tag, _until_quota_reset() if daily else 180, "quota del giorno" if daily else "troppe richieste al minuto")
@@ -1382,10 +1413,14 @@ def ask_gemini(cands, bankroll, used, ctx):
     data, info = gemini_json(prompt, db, cfg, search=True, label="sofia", budget_s=budget_s, role="sofia")
     if data is None:
         # nessun modello forte ha risposto: meglio aspettare il prossimo giro (15 min) che giocare con un modello debole
-        db.set_meta("ai_status", "Sofia aspetta un modello forte (riprova al prossimo giro). " + info)
-        db.set_meta("ai_next_call", time.time() + 10 * 60)
+        miss = int(db.get_meta("sofia_miss") or 0)
+        wait = SOFIA_BACKOFF_MIN[min(miss, len(SOFIA_BACKOFF_MIN) - 1)]
+        db.set_meta("sofia_miss", miss + 1)
+        db.set_meta("ai_status", f"Sofia aspetta un modello forte (riprova tra circa {wait + 5} minuti). " + info)
+        db.set_meta("ai_next_call", time.time() + wait * 60)
         return []
     db.set_meta("ai_next_call", time.time() + CALL_EVERY)
+    db.set_meta("sofia_miss", 0)
     dossiers = ctx.get("dossiers") or {}
     intel = ctx.get("intel") or {}
     ratings = ctx.get("ratings")

@@ -1,5 +1,6 @@
 """Modelli forti col ragionamento giusto, lettura dell'Esperto, prezzo minimo delle giocate, dati compatti del sito."""
 import datetime as dt
+import io
 import json
 import os
 import random
@@ -8,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 from unittest import mock
 from zoneinfo import ZoneInfo
 
@@ -105,6 +107,55 @@ class TestClassificaModelli(_WithDB):
         q = {"used": {"gemini-3.8-flash": 17}, "sofia": {}, "limits": {}}
         self.assertFalse(ai_agent._quota_allows(q, "gemini-3.8-flash", "intel", 28.0, False, now=noon))
         self.assertTrue(ai_agent._quota_allows(q, "gemini-3.8-flash", "sofia", 28.0, False, now=noon))
+
+    def _overload(self, outcomes, role="sofia", names=("gemini-helium", "gemini-4-hydrogen")):
+        """Chiama gemini_json con esiti finti: True = risponde, False = 503. Restituisce (modello, [(modello, livello)])."""
+        calls = []
+
+        def fake(key, model, prompt, **kw):
+            calls.append((model, kw["thinking_level"]))
+            if outcomes.get(model, [False]).pop(0) if outcomes.get(model) else False:
+                return {"ok": 1}
+            raise urllib.error.HTTPError("u", 503, "x", {}, io.BytesIO(b'{"error":{"message":"high demand"}}'))
+
+        with mock.patch("schedine.ai_agent._list_models", return_value=list(names)), \
+                mock.patch("schedine.ai_agent._call_gemini_model", side_effect=fake), \
+                mock.patch("schedine.model_rank.external_models", return_value=[]), \
+                mock.patch("schedine.ai_agent.time.sleep"), \
+                mock.patch("schedine.usage.report_cooldown"), \
+                mock.patch("schedine.usage.gemini_cooldowns", return_value={}):
+            data, used = ai_agent.gemini_json("p", self.db, cfg={"gemini_api_key": "k"}, role=role)
+        return (used if data else None), calls
+
+    def test_sovraccarico_secondo_tentativo_piu_leggero_e_quota_scalata(self):
+        self.rank()
+        used, calls = self._overload({"gemini-helium": [False, True]})
+        self.assertEqual((used, calls), ("gemini-helium", [("gemini-helium", "high"), ("gemini-helium", "medium")]))
+        q = self.db.get_meta("llm_quota")
+        self.assertEqual((q["used"], q["sofia"]), ({"gemini-helium": 2}, {"gemini-helium": 1}))  # il rifiuto scala la quota
+
+    def test_modello_che_non_risponde_mai_si_prova_di_rado(self):
+        self.rank()
+        day = time.strftime("%Y-%m-%d", time.gmtime())
+        self.db.set_meta("ai_strikes_day", day)
+        self.db.set_meta("ai_err_strikes", {"gemini-4-hydrogen": 5})
+        used, calls = self._overload({})
+        self.assertIsNone(used)
+        # Helium si riprova subito, Hydrogen (nessuna risposta da giorni) una volta sola
+        self.assertEqual([m for m, _ in calls], ["gemini-helium"] * 2 + ["gemini-4-hydrogen"])
+        # al giro dopo la pausa vale per Hydrogen anche con Sofia, per Helium no
+        _, calls = self._overload({"gemini-helium": [False, False]})
+        self.assertEqual({m for m, _ in calls}, {"gemini-helium"})
+
+    def test_attese_di_sofia_sempre_piu_lunghe(self):
+        cands = [_cand(_event(f"e{i}"), odds=2.0, prob=0.5) for i in range(3)]
+        waits = []
+        for _ in range(4):
+            self.db.set_meta("ai_next_call", 0)
+            with mock.patch("schedine.ai_agent.gemini_json", return_value=(None, "503")):
+                ai_agent.ask_gemini(cands, 1000.0, set(), {"db": self.db, "left": 3, "cfg": {"gemini_api_key": "k"}, "profiles": {}})
+            waits.append(round((self.db.get_meta("ai_next_call") - time.time()) / 60))
+        self.assertEqual(waits, [10, 25, 55, 55])
 
     def test_modello_esterno_che_non_risponde_va_in_fondo(self):
         self.rank()
