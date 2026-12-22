@@ -2,12 +2,49 @@ name: Controllo IA di riserva
 
 on:
   workflow_dispatch:
+    inputs:
+      cosa:
+        description: "Che cosa controllare"
+        type: choice
+        options: [modelli, agenti]
+        default: modelli
 
 permissions:
   contents: read
 
 jobs:
+  # Quali regole degli agenti battono il mercato, sulle partite gia' refertate (stampa solo numeri aggregati)
+  agenti:
+    if: inputs.cosa == 'agenti'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Recupera lo stato
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+        run: |
+          mkdir -p state
+          git fetch -q --depth=1 origin data
+          git show origin/data:schedine.db.gz.enc > s.enc
+          expected=$(git show origin/data:schedine.db.gz.enc.hmac | awk '{print $1}')
+          actual=$(openssl dgst -sha256 -hmac "$STATE_KEY" -r s.enc | awk '{print $1}')
+          test -n "$expected" && test "$expected" = "$actual"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:STATE_KEY -in s.enc | gunzip > state/schedine.db
+          rm -f s.enc
+
+      - name: Analisi
+        run: python3 scripts/analisi_agenti.py state/schedine.db
+
   check:
+    if: inputs.cosa != 'agenti'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
