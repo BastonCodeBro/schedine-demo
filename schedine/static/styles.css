@@ -146,7 +146,9 @@ h2 small { font-size: 13px; color: var(--muted); font-weight: 500; }
 .players .agc-main:hover .agc-ring { transform: scale(1.04); }
 .players .agc-ring { transition: transform .15s; }
 @media (max-width: 1180px) { .top .live { display: none; } }
-@media (max-width: 940px) { .top .app-btn { display: none; } .nav-tab { padding: 0 11px; } }
+@media (max-width: 1080px) { .top .app-btn { display: none; } }
+@media (max-width: 960px) { .nav-tab { padding: 0 10px; } .top .search-lbl { display: none; } }
+@media (min-width: 761px) and (max-width: 890px) { .top #openAuth { display: none; } }  /* da "Accedi" si puo' anche registrarsi */
 .agc { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 14px; display: grid; gap: 10px; align-content: space-between; }
 .agc-main { border: 0; background: none; padding: 0; text-align: left; cursor: pointer; display: grid; gap: 10px; color: inherit; }
 .agc-top { display: flex; align-items: center; gap: 10px; min-width: 0; }

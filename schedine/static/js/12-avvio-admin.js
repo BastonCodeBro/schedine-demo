@@ -21,6 +21,23 @@ async function ensureCalibration() {
   return calPromise;
 }
 
+/* slips_compact.json: i dati di ogni partita stanno una volta sola in "events"; qui tornano su ogni giocata */
+function unpackSlips(d) {
+  if (Array.isArray(d)) return d;
+  const events = d?.events || {};
+  return (d?.slips || []).map(s => ({
+    ...s,
+    legs: (s.legs || []).map(({ _no, ...l }) => {
+      const leg = { slip_id: s.id, ...(events[l.event_id] || {}), ...l };
+      for (const k of _no || []) delete leg[k];
+      return leg;
+    }),
+  }));
+}
+const loadSlips = () => (STATIC
+  ? api("api/slips_compact").then(unpackSlips).catch(() => api("api/slips"))
+  : api("api/slips?limit=150")).catch(() => []);
+
 async function ensureDossiers() {
   if (STATIC === null) return false;
   if (DOSSIERS_GEN === LAST_GEN && Object.keys(DOSSIERS || {}).length) return false;
@@ -74,7 +91,7 @@ async function refresh(full) {
       const [intel, cat, slips] = await Promise.all([
         api("api/intel").catch(() => []),
         api("api/events").catch(() => ({ labels: {}, events: [] })),
-        STATIC ? api("api/slips").catch(() => []) : api("api/slips?limit=150").catch(() => []),
+        loadSlips(),
       ]);
       INTEL = Array.isArray(intel) ? intel : [];
       if (cat && Array.isArray(cat.events)) CATALOG = cat;
@@ -87,10 +104,10 @@ async function refresh(full) {
       if (S && !storyState) renderAgents(S);
       await loadFeed();
       fetchLiveScoreboard(false);
-      // dossiers, history, markets e leagues vengono caricati subito se il tab li usa, altrimenti in background
+      // dossier, andamento, mercati e campionati (centinaia di KB) si scaricano solo quando servono: scheda Gioca,
+      // Classifica, partita aperta, copia smart. Il feed non ne ha bisogno.
       if (activeView === "rank") { ensureRankExtras(); if (rankMode === "models") ensureCalibration(); }
       if (activeView === "intel" || activeView === "play" || mmState) ensureDossiers();
-      setTimeout(() => { ensureDossiers(); ensureRankExtras(); }, 1800);
     } else {
       renderState(st);
       renderLeaderboard();

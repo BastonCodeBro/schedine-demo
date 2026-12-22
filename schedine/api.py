@@ -120,15 +120,23 @@ def _has(db, table):
     return bool(db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)))
 
 
+def _history_points(rows, limit=400):
+    """Punti del grafico: di ogni tratto in cui il saldo non cambia bastano il primo e l'ultimo (la linea e' identica).
+    I saldi cambiano di rado, i giri sono uno ogni 15 minuti: senza questo il file era venti volte piu' grande."""
+    pts = [r for i, r in enumerate(rows)
+           if i in (0, len(rows) - 1) or r["equity"] != rows[i - 1]["equity"] or r["equity"] != rows[i + 1]["equity"]]
+    step = -(-len(pts) // limit) or 1
+    out = pts[::step]
+    if pts and out[-1] is not pts[-1]:
+        out.append(pts[-1])
+    return out
+
+
 def history(engine):
     out = {}
     for b in engine.db.q("SELECT id FROM bots"):
         rows = engine.db.q("SELECT ts, equity FROM history WHERE bot_id=? ORDER BY rowid", (b["id"],))
-        step = max(1, len(rows) // 400)
-        pts = rows[::step]
-        if rows and pts[-1] is not rows[-1]:
-            pts.append(rows[-1])
-        out[b["id"]] = [[r["ts"], r["equity"]] for r in pts]
+        out[b["id"]] = [[r["ts"], r["equity"]] for r in _history_points(rows)]
     return out
 
 
@@ -754,6 +762,32 @@ def _slim_settled_slips(sl_list):
     return out
 
 
+# Campi che dipendono dalla partita e non dalla singola giocata
+_LEG_MATCH_KEYS = ("league", "country", "home", "away", "kickoff", "score", "sport", "espn_id", "home_logo", "away_logo",
+                   "news", "notizie", "titoli", "home_form", "away_form", "home_rank", "away_rank",
+                   "assenze_casa", "assenze_ospite", "has_dossier")
+
+
+def compact_slips(sl_list):
+    """Le stesse schedine con i dati di ogni partita scritti una volta sola: {"events": {id: ...}, "slips": [...]}.
+    Il sito le ricompone (unpackSlips in 12-avvio-admin.js). Se una giocata ha un dato diverso, lo tiene per se'."""
+    events, out = {}, []
+    for s in sl_list:
+        legs = []
+        for lg in s.get("legs") or []:
+            eid = lg.get("event_id")
+            shared = {k: lg[k] for k in _LEG_MATCH_KEYS if k in lg}
+            base = events.setdefault(eid, shared)
+            leg = {k: v for k, v in lg.items() if k not in _LEG_MATCH_KEYS and k != "slip_id"}
+            leg.update({k: v for k, v in shared.items() if k not in base or base[k] != v})
+            missing = [k for k in base if k not in lg]
+            if missing:
+                leg["_no"] = missing
+            legs.append(leg)
+        out.append({**s, "legs": legs})
+    return {"events": events, "slips": out}
+
+
 def export_static(engine, out_dir, slips_limit=140):
     """Scrive i file JSON letti dalla dashboard pubblicata (GitHub Pages)."""
     import os
@@ -798,6 +832,8 @@ def export_static(engine, out_dir, slips_limit=140):
         if isinstance(cc_bots, list):
             files["chat_context.json"]["state"]["bots"] = [b for b in cc_bots if str(b.get("id")) not in hidden]
         files = {name: (data if name.startswith("bot_") else _scrub_bots(data, hidden)) for name, data in files.items()}
+    # slips.json resta per la chat Leo, la dashboard admin e le app aperte da prima; il sito legge la versione compatta
+    files["slips_compact.json"] = compact_slips(files["slips.json"])
     for name, data in files.items():
         with open(os.path.join(out_dir, name), "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, separators=(",", ":"))

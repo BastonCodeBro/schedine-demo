@@ -621,7 +621,8 @@ function _isRiskyLegForSmartCopy(l, ev) {
   }
   return "";
 }
-function copySlipSmart(s) {
+async function copySlipSmart(s) {
+  await ensureDossiers().catch(() => false);  // servono per riconoscere le selezioni a rischio
   const evMap = playableEvents();
   const legs = copyableLegs(s, evMap);
   if (!legs.length) return;

@@ -1,4 +1,4 @@
-const CACHE_NAME = "combibet-shell-v45";
+const CACHE_NAME = "combibet-shell-v46";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -6,11 +6,11 @@ const SHELL_ASSETS = [
   "./app.js",
   "./theme.js",
   "./logo.svg",
-  "./og-card.png",
   "./manifest.webmanifest",
-  "./icons/icon-192.png",
-  "./icons/icon-512.png"
+  "./icons/icon-192.png"
 ];
+// Nel sito pubblicato i file portano la versione nell'indirizzo (app.js?v=...): offline va bene la copia che c'e'
+const fromCache = (req) => caches.match(req).then((c) => c || caches.match(req, { ignoreSearch: true }));
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -89,7 +89,7 @@ self.addEventListener("fetch", (event) => {
         }
         return resp;
       })
-      .catch(() => caches.match(req).then((c) => c || (req.mode === "navigate" ? caches.match("./index.html") : null)).then((c) => c || new Response("", { status: 503 })))
+      .catch(() => fromCache(req).then((c) => c || (req.mode === "navigate" ? caches.match("./index.html") : null)).then((c) => c || new Response("", { status: 503 })))
   );
 });
 

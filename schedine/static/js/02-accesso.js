@@ -878,6 +878,8 @@ $("authForm").onsubmit = async e => {
 };
 
 async function detect() {
+  // sul sito pubblicato il motore locale non c'e': inutile chiederlo (era un 404 a ogni apertura)
+  if (location.hostname.endsWith(".github.io")) { STATIC = true; return; }
   try {
     const r = await fetch("api/state", { cache: "no-store" });
     if (r.ok && (r.headers.get("content-type") || "").includes("json")) { STATIC = false; return; }

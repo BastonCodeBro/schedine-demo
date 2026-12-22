@@ -158,6 +158,9 @@ def main():
                 sw_txt,
                 count=1,
             )
+            # i file da tenere offline sono quelli che la pagina chiede davvero (app.js?v=...), non una seconda copia
+            for rname in ("app.js", "styles.css", "theme.js"):
+                sw_txt = sw_txt.replace(f'"./{rname}"', f'"./{rname}?v={_vhash(rname)}"')
             with open(sw_path, "w", encoding="utf-8") as f:
                 f.write(sw_txt)
     for sub in ("icons", "avatars"):

@@ -5,6 +5,7 @@ l'elenco: provarli consumerebbe le poche richieste gratuite del giorno."""
 import os
 import sys
 import time
+import urllib.error
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -51,7 +52,33 @@ def _prova(e, prompt):
         return f"FAIL dopo {time.time() - t0:5.1f}s: {type(ex).__name__} {getattr(ex, 'code', '')} {str(ex)[:110]}"
 
 
+def prova_gemini():
+    """Helium e Hydrogen con piu' livelli di ragionamento sullo stesso menu: consuma una richiesta del giorno a prova."""
+    key = os.environ["GEMINI_API_KEY"]
+    tutti = [it["name"] for it in a.list_all_models(key)]
+    print("elenco completo:", ", ".join(n for n in tutti if n.startswith("gemini") and not any(
+        b in n for b in ("tts", "image", "live", "embedding", "robotics", "computer", "transcribe", "omni", "banana"))))
+    nome = next((n for n in ("gemini-helium", "gemini-4-helium") if n in tutti), "gemini-helium")
+    prompt = _prompt()
+    for model, livello in ((nome, "high"), (nome, "xhigh"), (nome, "medium"), ("gemini-4-hydrogen", "high")):
+        t0 = time.time()
+        body = {"model": model, "input": prompt, "store": False, "generation_config": {"thinking_level": livello}}
+        try:
+            r = a._post(f"{a.API_V1}/interactions", {"x-goog-api-key": key}, body, timeout=300)
+            d = a._parse_json_text(a._extract_interaction_text(r))
+            u = r.get("usage") or {}
+            print(f"{model} {livello}: OK in {time.time() - t0:.1f}s, token ragionati {u.get('total_thought_tokens')}, "
+                  f"scritti {u.get('total_output_tokens')}, letti {u.get('total_input_tokens')}, "
+                  f"{len(((d.get('schedine') or [{}])[0]).get('selezioni') or [])} selezioni")
+        except urllib.error.HTTPError as ex:
+            print(f"{model} {livello}: HTTP {ex.code} dopo {time.time() - t0:.1f}s {ex.read().decode('utf-8', 'replace')[:260]}")
+        except Exception as ex:
+            print(f"{model} {livello}: {type(ex).__name__} dopo {time.time() - t0:.1f}s {str(ex)[:120]}")
+
+
 def main():
+    if "gemini" in sys.argv[1:]:
+        return prova_gemini()
     data = mr._aa_rows()
     rows = sorted(data["rows"], key=lambda r: -r["score"])
     print(f"classifica: fonte {data['source']}, indice v{data.get('version')}, {len(rows)} modelli")

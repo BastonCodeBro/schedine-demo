@@ -491,7 +491,14 @@ function regLogoPair(eid, home, away, hLogo, aLogo) {
   if (ak && al && !TEAM_LOGOS.has(ak)) TEAM_LOGOS.set(ak, al);
 }
 
+/* C'e' un'analisi per questa partita? Lo dicono palinsesto e notizie, senza scaricare tutti i dossier. */
+let ANALYSIS_IDS = new Set();
+const hasAnalysis = id => ANALYSIS_IDS.has(id) || Boolean(DOSSIERS[id]);
 function indexTeamLogos() {
+  ANALYSIS_IDS = new Set([
+    ...(CATALOG?.events || []).filter(ev => ev.has_dossier || ev.has_intel).map(ev => ev.id),
+    ...(INTEL || []).map(r => r.event_id),
+  ]);
   for (const ev of (CATALOG?.events || [])) regLogoPair(ev.id, ev.home, ev.away, ev.home_logo, ev.away_logo);
   for (const r of (INTEL || [])) regLogoPair(r.event_id, r.home, r.away, r.home_logo, r.away_logo);
   for (const [eid, d] of Object.entries(DOSSIERS || {})) regLogoPair(eid, d?.home, d?.away, d?.home_logo, d?.away_logo);

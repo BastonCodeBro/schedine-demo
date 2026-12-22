@@ -6,7 +6,7 @@ on:
       cosa:
         description: "Che cosa controllare"
         type: choice
-        options: [modelli, agenti]
+        options: [modelli, agenti, gemini]
         default: modelli
 
 permissions:
@@ -70,7 +70,8 @@ jobs:
           python-version: "3.12"
 
       - name: Classifica e prova dei modelli gratuiti
-        run: python3 scripts/check_free_llm.py
+        run: python3 scripts/check_free_llm.py ${{ inputs.cosa == 'gemini' && 'gemini' || '' }}
 
       - name: Velocita' per la chat dell'app
+        if: inputs.cosa == 'modelli'
         run: python3 scripts/check_chat_speed.py

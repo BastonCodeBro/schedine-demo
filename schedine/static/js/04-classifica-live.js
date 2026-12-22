@@ -977,7 +977,7 @@ function liveRowHTML(m, betsMap, now, grp = null) {
     const tip = `${b.bot_name}: ${pickText({ market: b.market, selection: b.sel, home: m.home, away: m.away })}${res === true ? " (per ora presa)" : res === false ? " (per ora sbagliata)" : ""}`;
     return `<span class="lv-face ${cls}" title="${esc(tip)}">${avatarHTML(b.bot_id, b.bot_name, col(b.bot_id), { cls: "xs" })}</span>`;
   }).join("");
-  const hasDos = Boolean(DOSSIERS[m.id]);
+  const hasDos = hasAnalysis(m.id);
   const sc = v => v == null || m.state === "pre" ? "" : esc(v);
   return `<div class="m-row ${isIn ? "is-live" : ""} ${flash ? "goal-flash" : ""} ${favTeam ? "fav-team" : ""}" role="button" tabindex="0" data-mid="${esc(m.id)}" data-espn="${esc(m.espn_id)}">
     <button type="button" class="star-btn ${fav ? "on" : ""}" data-fav="${esc(m.id)}" aria-label="${fav ? "Togli dai preferiti" : "Aggiungi ai preferiti"}" aria-pressed="${fav}">${fav ? "★" : "☆"}</button>
