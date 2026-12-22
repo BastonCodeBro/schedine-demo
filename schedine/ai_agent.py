@@ -424,7 +424,9 @@ def _candidate_models(key, wanted, last_ok, hinted=(), role="sofia", db=None, sh
     non_gemma = [n for n in ranked_ok if not n.startswith("gemma")]
 
     order = [wanted, *hinted, *non_gemma]
-    if role == "sofia" and last_ok and last_ok not in paid:
+    # l'ultimo modello che ha funzionato solo se e' ancora tra quelli validi: "gemini-4-helium" salvato prima del cambio
+    # di nome si metteva in coda accanto a "gemini-helium" e lo stesso modello veniva provato due volte
+    if role == "sofia" and last_ok in ok:
         order.append(last_ok)
     order.extend(gemma[:3])
 

@@ -74,6 +74,12 @@ class TestClassificaModelli(_WithDB):
         self.assertGreaterEqual(ai_agent._version("gemini-helium"), (3, 8))  # usa la Interactions API
         self.assertEqual(ai_agent._version("gemini-flash-latest"), (0, 0))
 
+    def test_ultimo_modello_col_nome_vecchio_non_si_prova_due_volte(self):
+        self.rank()
+        with mock.patch("schedine.ai_agent._list_models", return_value=["gemini-helium", "gemini-4-helium", "gemini-3.8-flash"]):
+            cands = ai_agent._candidate_models("k", "", "gemini-4-helium", role="sofia", db=self.db)
+        self.assertEqual(cands, ["gemini-helium", "gemini-3.8-flash"])
+
     def test_livello_di_ragionamento_per_compito_e_ordine(self):
         self.rank()
         seen = {}

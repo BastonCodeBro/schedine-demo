@@ -9,10 +9,10 @@ using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -313,11 +313,10 @@ internal static class Program
                 if (!resp.IsSuccessStatusCode) return;
 
                 string body = await resp.Content.ReadAsStringAsync();
-                using var doc = JsonDocument.Parse(body);
-                string tag = doc.RootElement.TryGetProperty("tag_name", out var tEl) ? (tEl.GetString() ?? "").Trim() : "";
-                string htmlUrl = doc.RootElement.TryGetProperty("html_url", out var uEl)
-                    ? (uEl.GetString() ?? "https://github.com/BastonCodeBro/schedine-demo/releases/latest")
-                    : "https://github.com/BastonCodeBro/schedine-demo/releases/latest";
+                if (!(new JavaScriptSerializer().DeserializeObject(body) is Dictionary<string, object> rel)) return;
+                string tag = (rel.TryGetValue("tag_name", out var tEl) ? tEl as string ?? "" : "").Trim();
+                string htmlUrl = (rel.TryGetValue("html_url", out var uEl) ? uEl as string : null)
+                    ?? "https://github.com/BastonCodeBro/schedine-demo/releases/latest";
                 if (string.IsNullOrEmpty(tag) || CompareSemver(tag, GetAppVersion()) <= 0) return;
 
                 if (IsDisposed || !IsHandleCreated) return;
