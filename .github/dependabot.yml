@@ -6,6 +6,10 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    ignore:
+      # dalla v6 usa di serie un componente commerciale: il progetto resta con la v5, libera e gratuita
+      - dependency-name: "gradle/actions*"
+        update-types: ["version-update:semver-major"]
     groups:
       azioni:
         patterns: ["*"]
