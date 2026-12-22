@@ -45,6 +45,7 @@ from datetime import datetime
 from .dossier import CORE_LEAGUES
 from .http_utils import pt_day as _pt_day, until_pt_midnight as _until_pt_midnight
 from .markets import consensus_probabilities, power_novig
+from .silenzio import ignored
 
 DECISIONS_URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
 DEFAULT_MODEL = "gemini-decision-2"
@@ -184,8 +185,8 @@ def discover_models(key="", db=None, probe_next=True):
                 name = item.get("name", "") if isinstance(item, dict) else str(item or "")
                 if re.fullmatch(r"gemini-decision-\d+(?:\.\d+)?(?:-[a-z0-9.-]+)?", name):
                     found.add(name)
-        except Exception:
-            pass
+        except Exception as _ign:
+            ignored("decision_agent.discover_models", _ign)
         if probe_next and not (db is not None and time.time() < float(db.get_meta("decision_blocked_until", 0) or 0)):
             top_major = max((_decision_version(m)[0] for m in found), default=2)
             nxt = f"gemini-decision-{top_major + 1}"
@@ -345,8 +346,8 @@ def gemini_decide(input_text, questions, db, cfg=None, label="decision", timeout
                     err_obj = json.loads(raw).get("error") or {}
                     code_str = str(err_obj.get("code") or "")
                     msg = str(err_obj.get("message") or raw)
-                except Exception:
-                    pass
+                except Exception as _ign:
+                    ignored("decision_agent.gemini_decide", _ign)
                 last_err = f"{model}: HTTP {e.code}{(' ' + code_str) if code_str else ''}: {msg[:180]}"
                 print(f"[{label}] {last_err}")
                 if e.code == 400:
@@ -1264,8 +1265,8 @@ def load(db):
             rec = json.loads(r["data"] or "{}")
             rec["at"] = r["at"]
             out[r["event_id"]] = rec
-        except Exception:
-            pass
+        except Exception as _ign:
+            ignored("decision_agent.load", _ign)
     return out
 
 
@@ -1446,8 +1447,8 @@ def classify_comment(db, key, body, context="", agents=None, cfg=None):
     if row:
         try:
             return json.loads(row["data"])
-        except Exception:
-            pass
+        except Exception as _ign:
+            ignored("decision_agent.classify_comment", _ign)
     if not decision_key(cfg) or not str(body or "").strip():
         return None
     payload = {
@@ -1509,8 +1510,8 @@ def news_relevance(db, ev, lines, cfg=None):
     if row:
         try:
             return float(json.loads(row["data"]).get("p"))
-        except Exception:
-            pass
+        except Exception as _ign:
+            ignored("decision_agent.news_relevance", _ign)
     if not decision_key(cfg):
         return None
     payload = {"match": f"{ev['home']} vs {ev['away']} ({ev.get('league', '')})", "headlines": lines}
@@ -1676,8 +1677,8 @@ def evaluate_scorers(db, ev, dos, scorers_meta, cfg=None, budget_state=None):
         try:
             cached = json.loads(row["data"])
             return cached if isinstance(cached, dict) else {}
-        except Exception:
-            pass
+        except Exception as _ign:
+            ignored("decision_agent.evaluate_scorers", _ign)
 
     if isinstance(budget_state, dict):
         if int(budget_state.get("new_calls", 0)) >= int(budget_state.get("max_new_calls", 8)):

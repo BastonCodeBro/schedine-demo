@@ -15,6 +15,7 @@ import re
 import time
 import urllib.request
 from collections import Counter
+from .silenzio import ignored
 
 AA_URL = "https://artificialanalysis.ai/api/v2/language/models/free"
 AA_DECISION_URL = "https://artificialanalysis.ai/api/v2/language/decision"
@@ -469,8 +470,8 @@ def _aa_decision_rows(db=None):
                     db.set_meta("aa_decision_rank", out)
                 print(f"[classifica IA] {len(rows)} modelli letti da Artificial Analysis Decision Index")
                 return out
-        except Exception:
-            pass
+        except Exception as _ign:
+            ignored("model_rank._aa_decision_rows", _ign)
     if cached and cached.get("rows") and cached.get("source") == "aa":
         return cached
     out = {

@@ -17,6 +17,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 
 from .markets import consensus_probabilities, market_probabilities
+from .silenzio import ignored
 
 CORE_LEAGUES = {
     # Top 5 Europa + Coppe Europee + Mondiale
@@ -136,8 +137,8 @@ class TeamHistoryIndex:
             rest_days = (md - date.fromisoformat(hist[0][0])).days
             cut14 = (md - timedelta(days=14)).isoformat()
             games_14d = sum(1 for g in hist if g[0] >= cut14)
-        except Exception:
-            pass
+        except Exception as _ign:
+            ignored("dossier.team_stats", _ign)
 
         out_stats = {
             "n": len(hist),

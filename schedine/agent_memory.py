@@ -1,4 +1,4 @@
-"""Memoria individuale persistente per tutti i 27 agenti IA.
+"""Memoria individuale persistente per tutti i 30 agenti IA.
 
 Ogni agente mantiene una propria memoria nella tabella `agent_memory` che si aggiorna
 automaticamente dai fatti reali del DB (strisce, umore, squadre portafortuna/bestie nere,
@@ -12,6 +12,7 @@ import time
 from collections import defaultdict
 
 from .db import ESITO_SQL
+from .silenzio import ignored
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS agent_memory (
@@ -181,8 +182,8 @@ def clear_all(db):
     try:
         if hasattr(db, "set_meta"):
             db.set_meta("agent_diary_meta", {})
-    except Exception:
-        pass
+    except Exception as _ign:
+        ignored("agent_memory.clear_all", _ign)
 
 
 def _iso_ts(v):
@@ -532,8 +533,8 @@ def sync_factual_memory(db, force=False):
     if diary_dirty and hasattr(db, "set_meta"):
         try:
             db.set_meta("agent_diary_meta", diary_meta)
-        except Exception:
-            pass
+        except Exception as _ign:
+            ignored("agent_memory.sync_factual_memory", _ign)
 
 
 def _find_person_key(people, user_id=None, username=None):

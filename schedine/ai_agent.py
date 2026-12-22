@@ -16,6 +16,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import Counter
+from .silenzio import ignored
 
 API_V1 = "https://generativelanguage.googleapis.com/v1"
 API_BETA = "https://generativelanguage.googleapis.com/v1beta"
@@ -853,8 +854,8 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                 detail = e.read().decode("utf-8", "replace")
                 try:
                     detail = json.loads(detail)["error"]["message"]
-                except Exception:
-                    pass
+                except Exception as _ign:
+                    ignored("ai_agent.gemini_json", _ign)
                 errors.append(
                     f"{model}{' +url' if use_url else ''}{' +ricerca' if use_search else ''}: HTTP {e.code} {detail[:140]}"
                 )
@@ -975,8 +976,8 @@ def _latency(db):
     out = dict(_SEED_LATENCY)
     try:
         out.update({k: float(v) for k, v in (db.get_meta("llm_latency") or {}).items()})
-    except Exception:
-        pass
+    except Exception as _ign:
+        ignored("ai_agent._latency", _ign)
     return out
 
 
@@ -988,8 +989,8 @@ def _note_latency(db, tag, seconds):
         w = 0.7 if seconds > old else 0.4
         cur[tag] = round((1.0 - w) * old + w * seconds, 1)
         db.set_meta("llm_latency", cur)
-    except Exception:
-        pass
+    except Exception as _ign:
+        ignored("ai_agent._note_latency", _ign)
 
 
 def _try_external(ent, prompt, role, label, left, errors, pause, db):
@@ -1035,8 +1036,8 @@ def _try_external(ent, prompt, role, label, left, errors, pause, db):
                     cap = db.get_meta("llm_max_prompt") or {}
                     cap[tag] = min(int(cap.get(tag) or 10**9), int(len(prompt) * 0.8))
                     db.set_meta("llm_max_prompt", cap)
-                except Exception:
-                    pass
+                except Exception as _ign:
+                    ignored("ai_agent._try_external", _ign)
             elif e.code == 429:
                 daily = _is_daily_or_unsupported_429(detail) or "quota" in low_d or "free-models-per-day" in low_d
                 pause(tag, _until_quota_reset() if daily else 180, "quota del giorno" if daily else "troppe richieste al minuto")
@@ -1074,8 +1075,8 @@ def _skip_for_role(db, tag, role, seconds):
                for t, rs in cur.items() if isinstance(rs, dict)}
         cur.setdefault(tag, {})[role] = now + seconds
         db.set_meta("llm_role_skip", {t: rs for t, rs in cur.items() if rs})
-    except Exception:
-        pass
+    except Exception as _ign:
+        ignored("ai_agent._skip_for_role", _ign)
 
 
 # --- Sofia ------------------------------------------------------------------------------

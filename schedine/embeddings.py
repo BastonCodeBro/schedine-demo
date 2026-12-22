@@ -13,6 +13,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from .dossier import CORE_LEAGUES
+from .silenzio import ignored
 
 # Versione v2: 14 feature quantitative standardizzate (vecchi vettori Gemini 256-dim vengono ignorati/rigenerati)
 VEC_VERSION = "v2"
@@ -302,7 +303,8 @@ def update_and_match(db, open_events, dossiers, cfg=None, key=None, max_calls=20
                     "score": sc,
                     "vec": vec,
                 })
-        except Exception:
+        except Exception as _ign:
+            ignored("embeddings.update_and_match", _ign)
             continue
 
     return compute_similar(open_vecs, hist_rows)

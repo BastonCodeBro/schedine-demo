@@ -16,6 +16,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 
 from .oddsapi import _sim
+from ..silenzio import ignored
 
 CACHE_TTL = 24 * 3600
 FAIL_TTL = 6 * 3600
@@ -145,8 +146,8 @@ def fetch_daily(db, events, log=print):
             prev_map = {}
             try:
                 prev_map = _parse_clubelo_csv(_fetch_csv(d_prev))
-            except Exception:
-                pass
+            except Exception as _ign:
+                ignored("providers.clubelo.fetch_daily", _ign)
             if now_map:
                 cache = {"t": now, "day": d_now, "now": now_map, "prev": prev_map}
                 if db is not None:

@@ -13,6 +13,7 @@ from . import systems
 from .db import DB
 from .markets import settle_leg
 from .strategies import ALL_BOTS, build_candidates
+from .silenzio import ignored
 
 
 class Engine:
@@ -207,7 +208,8 @@ class Engine:
         for ev in all_open:
             try:
                 k = datetime.strptime(ev["kickoff"][:16], "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
-            except Exception:
+            except Exception as _ign:
+                ignored("engine._update_closing_lines", _ign)
                 continue
             mins = (k - now).total_seconds() / 60.0
             if ev["id"] in wanted and mins >= -10.0:

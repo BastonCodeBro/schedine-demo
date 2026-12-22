@@ -26,6 +26,7 @@ from .posts import (
 )
 
 from .supabase_cfg import SB_KEY, SB_URL
+from .silenzio import ignored
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS social (
@@ -544,8 +545,8 @@ def _slip_line(legs, limit=5, with_outcome=False):
                     sc = json.loads(l["score_json"]) if isinstance(l["score_json"], str) else l["score_json"]
                     if isinstance(sc, dict) and sc.get("h") is not None and sc.get("a") is not None:
                         sc_txt = f" {sc['h']}-{sc['a']}"
-                except Exception:
-                    pass
+                except Exception as _ign:
+                    ignored("social._slip_line", _ign)
             if st_lbl or sc_txt:
                 extra = f" [{(sc_txt + ' ' + st_lbl).strip()}]"
         bits.append(f"{ms}: {pick_text(l['market'], l['selection'])} ({float(l.get('odds') or 0):.2f}){extra}")
@@ -1331,8 +1332,8 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True, deadline=None):
             r = json.loads(l.get("result") or "{}")
             if r.get("h") is not None:
                 score = f" (finita {r['h']}-{r['a']})"
-        except Exception:
-            pass
+        except Exception as _ign:
+            ignored("social.update", _ign)
         esito = "PRESA" if l["status"] == "won" else "SBAGLIATA"
         ms = _match_short(l["home"], l["away"])
         add("update", l["bot_id"], f"{l['bot_id']}:{l['slip_id']}",

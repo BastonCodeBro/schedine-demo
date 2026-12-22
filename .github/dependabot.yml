@@ -1,0 +1,11 @@
+# Una proposta al mese, tutta insieme, per aggiornare le azioni di GitHub (bloccate per SHA nei workflow).
+# Il motore usa solo la libreria standard di Python: non ci sono altri pacchetti da seguire.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      azioni:
+        patterns: ["*"]

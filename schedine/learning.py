@@ -7,6 +7,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 from .markets import EST_BOOK, market_probabilities
+from .silenzio import ignored
 
 _cache_lock = threading.Lock()
 _PROFILE_WINDOW_DAYS = 90
@@ -335,7 +336,8 @@ def intel_calibration(db):
             it = json.loads(r["data"] or "{}")
             sc = json.loads(r["score_json"] or "null")
             ex = json.loads(r["extra_json"] or "{}")
-        except Exception:
+        except Exception as _ign:
+            ignored("learning.intel_calibration", _ign)
             continue
         ic = float(it.get("impatto_casa") or 0)
         ig = float(it.get("impatto_gol") or 0)
@@ -627,7 +629,8 @@ def decision_calibration(db):
         try:
             d = json.loads(r["data"] or "{}")
             sc = json.loads(r["score_json"] or "null")
-        except Exception:
+        except Exception as _ign:
+            ignored("learning.decision_calibration", _ign)
             continue
         if not sc or sc.get("h") is None or sc.get("a") is None:
             continue
@@ -870,7 +873,8 @@ def model_tournament(db):
         try:
             d = json.loads(r["data"] or "{}")
             sc = json.loads(r["score_json"] or "null")
-        except Exception:
+        except Exception as _ign:
+            ignored("learning.model_tournament", _ign)
             continue
         if sc and sc.get("h") is not None and sc.get("a") is not None and (d.get("market_snap") or {}).get("1X2"):
             samples.append((d, _dec_outcomes(sc)))

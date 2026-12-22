@@ -1,5 +1,5 @@
 """Un giro completo nel cloud (GitHub Actions, ogni 15 minuti con la sveglia Cloudflare):
-scarica partite e quote reali, i 27 agenti giocano, referta i risultati,
+scarica partite e quote reali, i 30 agenti giocano, referta i risultati,
 esporta i dati per la dashboard pubblicata su GitHub Pages.
 
     python cloud_run.py --db state/schedine.db --site site
@@ -19,14 +19,14 @@ from datetime import datetime, timezone
 if hasattr(sys.stdout, "reconfigure"):
     try:
         sys.stdout.reconfigure(line_buffering=True)
-    except Exception:
+    except (ValueError, OSError):
         pass
 
 from schedine import usage
 
 usage.install()  # conta le chiamate API del giro per la dashboard admin
 
-from schedine import api, health, posts, webassets
+from schedine import api, health, posts, silenzio, webassets
 from schedine.engine import Engine
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -173,6 +173,8 @@ def main():
     tot_s = round(time.time() - t_start, 1)
     ph_txt = " ".join(f"{k}={v}s" for k, v in phases.items())
     print(f"[fasi] {ph_txt} totale={tot_s}s")
+    if silenzio.summary():
+        print(f"[fasi] {silenzio.summary()}")
     all_errors = errors + ([engine.last_error] if engine.last_error and not errors else [])
     health_data = health.compute_health(
         engine.db,

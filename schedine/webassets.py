@@ -6,6 +6,7 @@ Per modificare il sito si cambia il file giusto in static/js/; un nuovo file si 
 lo mette al posto giusto nella sequenza (il codice di un file vede tutto quello dei file precedenti)."""
 import glob
 import os
+from .silenzio import ignored
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 PARTS_DIR = os.path.join(STATIC, "js")
@@ -42,8 +43,8 @@ def write_app_js(path: str, minify: bool = False) -> None:
                 proc = subprocess.run(cmd, input=raw, capture_output=True, timeout=30)
                 if proc.returncode == 0 and proc.stdout and proc.stdout.startswith(b"const SB_URL"):
                     raw = proc.stdout
-            except Exception:
-                pass
+            except Exception as _ign:
+                ignored("webassets.write_app_js", _ign)
     with open(path, "wb") as f:
         f.write(raw)
 

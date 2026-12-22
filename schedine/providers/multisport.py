@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from ..markets import EST_BOOK, EST_MARGIN
+from ..silenzio import ignored
 
 NBA_SB = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard"
 NBA_SUMMARY = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event={eid}"
@@ -316,7 +317,8 @@ def _fetch_nba_games(db, now, horizon_h=96):
             seen[ev_id] = ev
             if kick <= now + timedelta(hours=36) and str(e["id"]) not in summ_cache:
                 need_summary.append((ev_id, str(e["id"]), hid, aid))
-        except Exception:
+        except Exception as _ign:
+            ignored("providers.multisport._fetch_nba_games", _ign)
             continue
 
     # Arricchisci con summary NBA (infortuni, BPI, ultime 5, pickcenter) max 16 gare/giro
@@ -421,7 +423,8 @@ def _fetch_ncaab_games(now, horizon_h=48, max_games=20):
                         "away_win_pct": round(a_wp, 3) if a_wp is not None else None,
                     },
                 })
-            except Exception:
+            except Exception as _ign:
+                ignored("providers.multisport._fetch_ncaab_games", _ign)
                 continue
     return out
 
@@ -484,7 +487,8 @@ def _fetch_espn_basket_league(slug, prefix, league_key, league_name, country, no
                         "away_win_pct": round(a_wp, 3) if a_wp is not None else None,
                     },
                 })
-            except Exception:
+            except Exception as _ign:
+                ignored("providers.multisport._fetch_espn_basket_league", _ign)
                 continue
     return out
 
@@ -547,8 +551,8 @@ def _fetch_euroleague_comp(comp, prefix, league_key, league_name, now, horizon_h
             last_dt = datetime.strptime(lst[-1][0][:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
             rest_days = max(1, (kick_dt.date() - last_dt.date()).days)
             b2b = rest_days <= 1
-        except Exception:
-            pass
+        except Exception as _ign:
+            ignored("providers.multisport._team_summary", _ign)
         return rec, round(wp, 3), st, rest_days, b2b
 
     out, seen = [], set()
@@ -560,7 +564,8 @@ def _fetch_euroleague_comp(comp, prefix, league_key, league_name, now, horizon_h
             continue
         try:
             kick = datetime.strptime(dt_raw[:16], "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
-        except Exception:
+        except Exception as _ign:
+            ignored("providers.multisport._fetch_euroleague_comp", _ign)
             continue
         if kick <= now or kick > now + timedelta(hours=horizon_h):
             continue
@@ -763,7 +768,8 @@ def _fetch_tennis_tour(tour, url, now, horizon_h=72):
                             "away_logo": ((c2.get("athlete") or {}).get("flag") or {}).get("href", ""),
                         },
                     })
-                except Exception:
+                except Exception as _ign:
+                    ignored("providers.multisport._fetch_tennis_tour", _ign)
                     continue
     return out
 
@@ -879,8 +885,8 @@ def resolve_events(db, due_events):
             try:
                 k = datetime.strptime(ev["kickoff"][:10], "%Y-%m-%d")
                 bucket["days"].update({k - timedelta(days=1), k, k + timedelta(days=1)})
-            except Exception:
-                pass
+            except Exception as _ign:
+                ignored("providers.multisport.resolve_events", _ign)
         elif sp == "tennis":
             tour = "wta" if (ev["id"].startswith("espn-wta-") or ev.get("league_key") == "wta") else "atp"
             tennis_by_tour.setdefault(tour, {})[eid] = ev

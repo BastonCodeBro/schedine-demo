@@ -9,6 +9,7 @@ import math
 import re
 from collections import defaultdict
 from datetime import date
+from .silenzio import ignored
 
 HALF_LIFE = 55      # giorni: le partite recenti pesano molto di piu' rispetto alla media stagionale
 RECENT_DAYS = 28    # finestra recente con boost di forma
@@ -241,7 +242,8 @@ class Ratings:
                 continue
             try:
                 sc = json.loads(er["score_json"]) if isinstance(er["score_json"], str) else er["score_json"]
-            except Exception:
+            except Exception as _ign:
+                ignored("model._fit_ht_shares", _ign)
                 continue
             if not isinstance(sc, dict):
                 continue

@@ -19,6 +19,7 @@ import urllib.request
 import zlib
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from .silenzio import ignored
 
 UA = "Mozilla/5.0 (compatible; CombiBet/2.0; hobby project)"
 
@@ -110,8 +111,8 @@ def _parse_rss_items(xml, limit=12, with_desc=True):
         if d_m:
             try:
                 when = parsedate_to_datetime(_clean_html(d_m.group(1))).strftime("%d/%m %H:%M")
-            except Exception:
-                pass
+            except Exception as _ign:
+                ignored("news._parse_rss_items", _ign)
         snippet = ""
         if with_desc:
             desc_m = re.search(r"<description\b[^>]*>(.*?)</description>", item, re.S)
@@ -153,7 +154,8 @@ def _load_sports_feeds():
                 xml = _get(url, timeout=8)
                 for title, line, link in _parse_rss_items(xml, limit=30, with_desc=True):
                     items.append((f"[{src}] {line}", f"{title} {line}".lower(), link))
-            except Exception:
+            except Exception as _ign:
+                ignored("news._load_sports_feeds", _ign)
                 continue
         _FEED_CACHE["t"] = now
         _FEED_CACHE["items"] = items

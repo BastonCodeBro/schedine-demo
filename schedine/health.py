@@ -1,6 +1,7 @@
 """Controllo automatico di salute del sistema, degli agenti IA e dei provider API."""
 import time
 from datetime import datetime, timezone
+from .silenzio import ignored
 
 
 def compute_health(
@@ -151,8 +152,8 @@ def compute_health(
 
     try:
         db.set_meta("health_streaks", streaks)
-    except Exception:
-        pass
+    except Exception as _ign:
+        ignored("health.compute_health", _ign)
 
     status = "crit" if any(a["level"] == "crit" for a in alerts) else ("warn" if alerts else "ok")
     return {

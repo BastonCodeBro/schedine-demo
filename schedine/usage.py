@@ -16,6 +16,7 @@ import urllib.request
 from datetime import datetime, timezone
 
 from .supabase_cfg import SB_KEY, SB_URL  # chiave pubblica, la stessa dell'app
+from .silenzio import ignored
 
 _lock = threading.Lock()
 _stats = {}      # servizio -> contatori
@@ -66,8 +67,8 @@ def _gemini_model(url, data):
             m = re.search(rb'"model"\s*:\s*"(?:models/)?([\w.\-]+)"', raw[:4000])
             if m:
                 return m.group(1).decode()
-        except Exception:
-            pass
+        except Exception as _ign:
+            ignored("usage._gemini_model", _ign)
     return "?"
 
 
@@ -113,12 +114,8 @@ def _record(url, data, status, ms, headers=None, nbytes=0):
                     for h in ("x-requests-remaining", "x-requests-used", "x-requests-last"):
                         if headers.get(h) is not None:
                             _quotas["oddsapi_" + h.split("-")[-1]] = headers.get(h)
-                elif svc == "apifootball":
-                    for h in ("x-ratelimit-requests-remaining", "x-ratelimit-requests-limit"):
-                        if headers.get(h) is not None:
-                            _quotas["apifootball_" + h.split("-")[-1]] = headers.get(h)
-    except Exception:
-        pass
+    except Exception as _ign:
+        ignored("usage._record", _ign)
 
 
 def _urlopen(url, data=None, timeout=None, *args, **kwargs):

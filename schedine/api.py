@@ -9,6 +9,7 @@ from . import learning
 from .db import ESITO_SQL
 from .dossier import CORE_LEAGUES
 from .markets import EST_BOOK, market_label
+from .silenzio import ignored
 
 
 def _norm_team(name):
@@ -715,8 +716,8 @@ def calibration(engine):
                     "with_xg": int(r.get("xg") or 0),
                     "with_sot": int(r.get("sot") or 0),
                 }
-        except Exception:
-            pass
+        except Exception as _ign:
+            ignored("api.calibration", _ign)
     return {
         "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "tournament": tourney,

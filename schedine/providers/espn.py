@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 from ..dossier import CORE_LEAGUES
 from ..markets import add_estimated_markets, add_scorer_markets, consensus_probabilities, fit_lambdas
 from . import oddsapi
+from ..silenzio import ignored
 
 SCOREBOARD = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard"
 LEAGUES = "https://site.api.espn.com/apis/site/v2/leagues/dropdown?sport=soccer&limit=1000"
@@ -669,7 +670,8 @@ class EspnProvider:
                     rows.append(("espn-" + e["id"], e["date"][:10], lid, hc["team"]["id"], ac["team"]["id"],
                                  hc["team"]["displayName"], ac["team"]["displayName"],
                                  int(hc.get("score") or 0), int(ac.get("score") or 0), hth, hta))
-                except Exception:
+                except Exception as _ign:
+                    ignored("providers.espn.collect_results", _ign)
                     continue
             if day < today - timedelta(days=2):
                 done.add(day.isoformat())
@@ -752,7 +754,8 @@ class EspnProvider:
                 continue
             try:
                 k = datetime.strptime(ev["kickoff"][:16], "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
-            except Exception:
+            except Exception as _ign:
+                ignored("providers.espn.enrich_prematch_lineups", _ign)
                 continue
             mins = (k - now).total_seconds() / 60.0
             if -10.0 <= mins <= 90.0:
