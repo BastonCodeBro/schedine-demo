@@ -1188,6 +1188,7 @@ function renderAgents() {
       ${card("Cosa stanno facendo le IA", `<dl class="kv">
         <dt>Sofia (IA)</dt><dd>${statusLine(st.ai_status)}</dd>
         <dt>Davide (Decision)</dt><dd>${statusLine(st.decision_status)}</dd>
+        <dt>Esperto (modello forte)</dt><dd>${statusLine(st.esperto_status)}</dd>
         <dt>Notizie e dossier</dt><dd>${statusLine(st.intel_status)}</dd>
         <dt>Quote</dt><dd>${statusLine(st.clock)}</dd>
         ${st.error ? `<dt>Errore</dt><dd style="color:var(--bad)">${statusLine(st.error)}</dd>` : ""}</dl>`)}

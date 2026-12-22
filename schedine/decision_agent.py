@@ -63,8 +63,9 @@ SOCIAL_CAP = 9600          # tetto complessivo, oltre il quale anche il social s
 GATEKEEPER_TTL = 3 * 3600  # cache 3h per la verifica pre-giocata di una singola gamba (event_id, mkt, sel)
 TPM_SAFE_BUDGET = 45000    # token al minuto (limite 50.000)
 VIEWS = ("full", "stats", "news")
-VIEW_WEIGHTS = {"full": 0.5, "stats": 0.25, "news": 0.25}
-VIEW_LABEL = {"full": "completa", "stats": "solo numeri", "news": "solo notizie"}
+# "esperto" e' la lettura del modello forte sulle partite piu' importanti (esperto.py), quando c'e'
+VIEW_WEIGHTS = {"full": 0.5, "stats": 0.25, "news": 0.25, "esperto": 0.4}
+VIEW_LABEL = {"full": "completa", "stats": "solo numeri", "news": "solo notizie", "esperto": "Esperto"}
 
 # mercati binari: chiave della probabilita' "si'" e del suo complemento
 BIN_MARKETS = {
@@ -1241,7 +1242,8 @@ def _record(ev, dos, views, model):
         "probs": probs,
         "conf": main["conf"],
         "checks": checks,
-        "views": {v: {"probs": d["probs"], "conf": d["conf"], "checks": d["checks"], "h": d.get("h")}
+        "views": {v: {"probs": d["probs"], "conf": d["conf"], "checks": d["checks"], "h": d.get("h"),
+                      **{k: d[k] for k in ("at", "model", "evita", "motivo") if k in d}}
                   for v, d in views.items()},
         "reused": sorted(v for v, d in views.items() if d.get("reused")),
         "has_lineups": has_lineups(dos),
@@ -1335,6 +1337,7 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, intel_map=Non
     if time.time() < float(db.get_meta("decision_blocked_until", 0) or 0):
         return load(db)
 
+    from . import esperto
     dossiers = dossiers or {}
     intel_map = intel_map or {}
     candidates = decision_candidates(cfg=cfg, db=db, probe_next=True)
@@ -1394,6 +1397,8 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, intel_map=Non
                 tot_tokens += parsed["tokens"]
         if not ("full" in views or "stats" in views):
             continue
+        if esperto.fresh_view(prev_views.get("esperto")):
+            views["esperto"] = {"checks": None, "conf": {}, **prev_views["esperto"], "reused": True}
         rec = _record(ev, dos, views, match_model)
         db.x(
             """INSERT INTO decisions(event_id, at, model, input_tokens, data, score_json, home, away, league, kickoff)

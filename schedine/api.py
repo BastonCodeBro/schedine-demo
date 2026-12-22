@@ -101,6 +101,7 @@ def state(engine):
         "error": engine.last_error, "provider": engine.provider.status(),
         "ai_status": db.get_meta("ai_status"),
         "decision_status": db.get_meta("decision_status"),
+        "esperto_status": db.get_meta("esperto_status"),
         "intel_status": db.get_meta("intel_status"),
         "intel_count": db.one("SELECT COUNT(*) AS n FROM intel")["n"] if _has(db, "intel") else 0,
         "decision_count": db.one("SELECT COUNT(*) AS n FROM decisions")["n"] if _has(db, "decisions") else 0,

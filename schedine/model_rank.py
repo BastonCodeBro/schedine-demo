@@ -27,17 +27,22 @@ DECISION_STATIC = {
     "Gemini Decision 1": 66.0,
 }
 
-# Artificial Analysis Intelligence Index v5.0.2, letto da artificialanalysis.ai/leaderboards/models il 30/11/2026
-STATIC_DATE = "30/11/2026"
+# Artificial Analysis Intelligence Index v5.1, letto dall'API il 22/12/2026. I modelli usciti dall'elenco dell'API
+# (GLM-5.3, Qwen3.8 27B, gpt-oss...) hanno il voto della v5.0.2 riportato sulla scala nuova (x0,92): servono anche
+# quando l'API risponde, perche' un modello gratuito veloce senza voto altrimenti non verrebbe mai usato.
+STATIC_DATE = "22/12/2026"
 STATIC = {
-    "Gemini 4 Neon Xhigh": 62, "Gemini 4 Carbon High": 60, "Gemini 4 Hydrogen Xhigh": 54,
-    "Kimi K3.1 Pro": 47, "Muse Wonder Max": 44, "Qwen4 Max": 43, "Step 5": 40, "Tencent Hy4": 35,
-    "DeepSeek V4.1 Flash 1017 Max": 32, "GLM-5.3 Max": 32, "ERNIE 5.5 Flash Preview": 31,
-    "MiniMax-M3.1-Flash": 29, "GLM-5.3-Flash Max": 28, "Qwen3.8-Flash-Next": 28, "Mistral Large 4 High": 26,
-    "Muse Spark Open Xhigh": 25, "DeepSeek V4 Pro 0813 Max": 23, "Qwen3.8 27B Xhigh": 20, "MiniMax-M3": 19,
-    "Nemotron 3.5 Super VL": 14, "Nemotron 3 Ultra 550B A55B Reasoning": 12, "Gemini 3.5 Flash-Lite": 12,
-    "Mistral Medium 3.5": 5, "Gemma 4 31B Reasoning": 4, "Gemma 4 26B A4B Reasoning": 4, "gpt-oss-120b High": 4,
-    "Mistral Small 4 Reasoning": 4,
+    "Gemini 4 Neon Xhigh": 59, "Gemini 4 Neon High": 57, "Gemini 4 Carbon High": 55,
+    "Gemini Helium Xhigh": 55, "Gemini Helium High": 50, "Gemini Helium Medium": 40, "Gemini Helium Low": 25,
+    "Gemini Helium Minimal": 21, "Gemini 4 Hydrogen Xhigh": 50, "Gemini 4 Hydrogen High": 47,
+    "Gemini 4 Hydrogen Medium": 36, "Gemini 4 Hydrogen Low": 22,
+    "Kimi K3.1 Pro": 43, "Kimi K3.2 Flash": 43, "MiniMax-M4": 43, "Muse Wonder Max": 40, "Qwen4 Max": 40, "Step 5": 36,
+    "Tencent Hy4": 32, "DeepSeek V4.1 Flash 1017 Max": 29, "GLM-5.3 Max": 29, "ERNIE 5.5 Flash Preview": 28,
+    "Inkling 2 Small": 28, "MiniMax-M3.1-Flash": 27, "GLM-5.3-Flash Max": 26, "Qwen3.8-Flash-Next": 26,
+    "Mistral Large 4 High": 24, "Qwen4 35B A3B": 24, "Muse Spark Open Xhigh": 23, "DeepSeek V4 Pro 0813 Max": 21,
+    "Inkling 2 Mini": 19, "Qwen3.8 27B Xhigh": 18, "MiniMax-M3": 17, "Nemotron 3.5 Super VL": 13,
+    "Nemotron 3 Ultra 550B A55B Reasoning": 11, "Gemini 3.5 Flash-Lite": 11, "Mistral Medium 3.5": 5,
+    "Gemma 4 31B Reasoning": 4, "Gemma 4 26B A4B Reasoning": 4, "gpt-oss-120b High": 4, "Mistral Small 4 Reasoning": 4,
 }
 # Gemini non presenti in classifica: tra Flash-Lite (12) e i modelli aperti migliori, dal piu' recente
 ESTIMATES = {"gemini-3.8-flash": 28, "gemini-3.7-flash": 26, "gemini-3.6-flash": 24, "gemini-3.5-flash": 20, "gemini-3-flash": 18}
@@ -68,8 +73,26 @@ def _tokens(name, ours=False):
     return [t for t in toks if not (ours and t in _DROP)]
 
 
+# parole dei nomi Gemini che NON sono il nome proprio del modello (Helium, Hydrogen, Neon... lo sono)
+_GEMINI_GENERIC = {"gemini", "flash", "pro", "lite", "ultra", "nano", "decision", "live", "omni", "latest", "banana"}
+
+
+def gemini_named(tokens):
+    """Nome proprio di un modello Gemini ('gemini-4-helium' e 'gemini-helium' -> {'helium'}), vuoto per i Flash/Pro."""
+    if "gemini" not in tokens:
+        return frozenset()
+    return frozenset(t for t in tokens if t.isalpha() and t not in _GEMINI_GENERIC and t not in _VARIANT)
+
+
 def _matches(ours, theirs):
     """True se il nome della classifica e' lo stesso modello dell'id API (al netto delle varianti)."""
+    named = gemini_named(ours)
+    if named and named == gemini_named(theirs):
+        # i modelli col nome proprio perdono il numero di generazione da una parte sola ("gemini-4-helium" e
+        # "Gemini Helium"): il numero si confronta solo quando c'e' in tutti e due
+        da, db_ = [t for t in ours if t.isdigit()], [t for t in theirs if t.isdigit()]
+        if not da or not db_:
+            ours, theirs = [t for t in ours if not t.isdigit()], [t for t in theirs if not t.isdigit()]
     a, b = Counter(ours), Counter(theirs)
     if not a or a - b:
         return False
@@ -133,36 +156,58 @@ def _aa_rows(db=None):
             print(f"[classifica IA] Artificial Analysis non raggiungibile ({type(e).__name__}): uso i punteggi del {STATIC_DATE}")
     if cached and cached.get("rows") and cached.get("source") == "aa":
         return cached  # meglio la classifica di ieri che quella scritta a mano
-    out = {"t": now, "source": "static", "version": "5.0.2", "rows": [{"name": n, "slug": "", "score": float(s), "tps": None}
+    out = {"t": now, "source": "static", "version": "5.1", "rows": [{"name": n, "slug": "", "score": float(s), "tps": None}
                                                                        for n, s in STATIC.items()]}
     _mem["aa"] = out
     return out
 
 
-def score(model_id, db=None):
+EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def _effort_of(row):
+    """Livello di ragionamento scritto nel nome della classifica ('Gemini Helium (High)' -> 'high'), None se manca."""
+    toks = set(_tokens(row["name"]))
+    return next((e for e in reversed(EFFORTS) if e in toks), None)
+
+
+def _best_row(ours, rows, effort=None):
+    """La riga della classifica di questo modello. Con effort si prende il voto ottenuto a quel livello di
+    ragionamento (Helium fa 50 punti con 'high' e 25 con 'low'); se quel livello manca, il piu' vicino sotto."""
+    found = [r for r in rows if _matches(ours, _tokens(r["name"])) or (r.get("slug") and _matches(ours, _tokens(r["slug"])))]
+    if not found:
+        return None
+    if effort in EFFORTS:
+        want = EFFORTS.index(effort)
+        lev = [(EFFORTS.index(e), r) for r in found if (e := _effort_of(r))]
+        below = [x for x in lev if x[0] <= want]
+        if below:
+            top = max(x[0] for x in below)
+            found = [r for i, r in below if i == top]
+        elif lev:
+            low = min(x[0] for x in lev)
+            found = [r for i, r in lev if i == low]
+    return max(found, key=lambda r: r["score"])
+
+
+def score(model_id, db=None, effort=None):
     """(punteggio, velocita', fonte) per un id API come 'gemini-4-hydrogen' o 'moonshotai/kimi-k3.1-pro'.
+    effort: livello di ragionamento con cui lo si usa (None = il migliore in classifica).
     fonte: 'aa' (API), 'aa-statico', 'stima'; punteggio None se il modello non e' in classifica."""
     data = _aa_rows(db)
-    ours = _tokens(model_id, ours=True)
-    best = None
-    for r in data["rows"]:
-        if _matches(ours, _tokens(r["name"])) or (r.get("slug") and _matches(ours, _tokens(r["slug"]))):
-            if best is None or r["score"] > best["score"]:
-                best = r
-    if best is None:
-        # id con la taglia del modello che la classifica non scrive (mistral-large-4-1t-a52b = "Mistral Large 4"):
-        # solo per i modelli grandi (>=100B), cosi' un 27b non prende il voto della versione Max della famiglia
-        core = re.sub(r"-(?:\d+(?:\.\d+)?t|[1-9]\d{2,}b)(?:-a\d+b)?(?=-|$)", "", str(model_id).lower())
-        if core != str(model_id).lower():
-            ours = _tokens(core, ours=True)
-            for r in data["rows"]:
-                if (_matches(ours, _tokens(r["name"])) or (r.get("slug") and _matches(ours, _tokens(r["slug"])))) and (
-                    best is None or r["score"] > best["score"]
-                ):
-                    best = r
-    if best is not None:
-        _mem.setdefault("lat", {})[str(model_id)] = best.get("lat")
-        return best["score"], best.get("tps"), ("aa" if data.get("source") == "aa" else "aa-statico")
+    # id con la taglia del modello che la classifica non scrive (mistral-large-4-1t-a52b = "Mistral Large 4"):
+    # solo per i modelli grandi (>=100B), cosi' un 27b non prende il voto della versione Max della famiglia
+    core = re.sub(r"-(?:\d+(?:\.\d+)?t|[1-9]\d{2,}b)(?:-a\d+b)?(?=-|$)", "", str(model_id).lower())
+    ids = [str(model_id)] + ([core] if core != str(model_id).lower() else [])
+    sources = [(data["rows"], "aa" if data.get("source") == "aa" else "aa-statico")]
+    if data.get("source") == "aa":
+        sources.append(([{"name": n, "score": float(v)} for n, v in STATIC.items()], "aa-statico"))
+    for rows, src in sources:
+        for mid in ids:
+            best = _best_row(_tokens(mid, ours=True), rows, effort)
+            if best is not None:
+                _mem.setdefault("lat", {})[str(model_id)] = best.get("lat")
+                return best["score"], best.get("tps"), src
     base = str(model_id).split("/")[-1].lower()
     for k, v in ESTIMATES.items():
         if base == k or base.startswith(k + "-"):
@@ -174,6 +219,8 @@ def _estimate_gemini_dynamic(model_id):
     """Stima dinamica per modelli Gemini/Gemma nuovi non ancora presenti nella classifica Artificial Analysis.
     Scala automaticamente con la generazione (es. gemini-4.5-flash > gemini-4-flash > gemini-3.8-flash)."""
     low = str(model_id or "").split("/")[-1].lower()
+    if gemini_named(_tokens(low)) and not re.match(r"gemini-\d", low):
+        low = low.replace("gemini-", "gemini-4-", 1)  # nome proprio senza numero: dalla generazione 4 in poi
     m = re.match(r"gemini-(\d+)(?:\.(\d+))?(.*)", low)
     if m:
         maj, minor, rest = int(m.group(1)), int(m.group(2) or 0), m.group(3) or ""
@@ -200,9 +247,9 @@ def _estimate_gemini_dynamic(model_id):
     return 11.0
 
 
-def gemini_score(model_id, db=None):
+def gemini_score(model_id, db=None, effort=None):
     """Punteggio per ordinare tutti i modelli Gemini/Gemma: Artificial Analysis live, poi stima dinamica."""
-    s, tps, src = score(model_id, db)
+    s, tps, src = score(model_id, db, effort)
     if s is not None:
         return s, tps, src
     return _estimate_gemini_dynamic(model_id), None, "stima"
@@ -281,7 +328,7 @@ def aa_latency(model_id):
 #    anche se lento (entro ROLE_MAX_LATENCY);
 #  - "efficienza": post e commenti badano al rapporto intelligenza/tempo: ogni raddoppio del tempo di risposta
 #    oltre i 20 secondi costa EFF_PER_DOUBLING punti (e ogni dimezzamento sotto ne fa guadagnare, fino a 5 s).
-STRATEGY = {"sofia": "max", "intel": "max", "posts": "efficienza"}
+STRATEGY = {"sofia": "max", "esperto": "max", "intel": "max", "posts": "efficienza"}
 EFF_PER_DOUBLING = 3.5
 EFF_REF_S = 20
 
@@ -319,17 +366,17 @@ def _discovered_gemini_models(db=None):
 def chat_models_config(db=None):
     """Migliori modelli gratuiti veloci del momento per la chat di Leo (pubblicati in chat_context.json),
     ordinati dal piu' intelligente al meno intelligente per ciascun provider (OpenRouter, Groq, Gemini)."""
-    from .ai_agent import _latency, _reserved_sofia_model
+    from .ai_agent import ROLE_THINKING, SOFIA_MIN_SCORE, _latency
     data = _aa_rows(db)
     lat = _latency(db) if db is not None else {}
 
-    # 1. Gemini Flash veloci per la chat (esclude il modello top riservato a Sofia, i Pro lenti/paid e i Gemma)
+    # 1. Gemini Flash veloci per la chat (esclusi i modelli forti, 20 richieste al giorno che servono alle schedine,
+    #    i Pro lenti/paid e i Gemma)
     gem_names = _discovered_gemini_models(db)
-    reserved = _reserved_sofia_model(gem_names, db=db)
     gem_scored = []
     for m in gem_names:
         low = m.lower()
-        if m == reserved or low.startswith("gemma") or "-pro" in low:
+        if low.startswith("gemma") or "-pro" in low or gemini_score(m, db, ROLE_THINKING["sofia"])[0] >= SOFIA_MIN_SCORE:
             continue
         s, tps, _src = gemini_score(m, db)
         gem_scored.append((s, tps or 0.0, m))

@@ -12,6 +12,7 @@ from .base import (
     _learn,
     _model_prob,
     _multi_label,
+    _short_combo,
     _unique_by_event,
     news_adj,
 )
@@ -247,21 +248,11 @@ class Giulia(Bot):
             ))
         elif n == 3:
             c_list = [x[3] for x in picks]
-            avg_o = sum(c.odds for c in c_list) / 3
             avg_p = sum(x[1] for x in picks) / 3 * 100
-            if avg_o < 1.65:
-                out.append(_build_combo_slip(
-                    bankroll, 0.018, c_list,
-                    f"Tre favorite solide e ben coperte (media {avg_p:.0f}%)",
-                    sm=_avg_sm(picks, lambda x: x[2]),
-                    kind_label="Tripla Solida",
-                ))
-            else:
-                out.append(_build_combo_slip(
-                    bankroll, 0.021, c_list,
-                    f"Copertura su 3 favorite di giornata (media {avg_p:.0f}%)",
-                    sys_code="2/3", sm=_avg_sm(picks, lambda x: x[2]),
-                ))
+            out.append(_short_combo(
+                bankroll, 0.021, picks, lambda x: x[3], lambda x: x[2],
+                f"Favorite di giornata solide e ben coperte (media {avg_p:.0f}%)", "Solida", cap=0.035,
+            ))
         else:
             c_list = [x[3] for x in picks]
             avg_p = sum(x[1] for x in picks) / 2 * 100
@@ -278,7 +269,7 @@ class Luca(Bot):
     id, name, nick = "goal", "Luca", "il Matematico"
     description = ("Modello Dixon-Coles su 72 ore con forza separata casa/trasferta, forma recente, "
                    "notizie e Dossier. Compone sistemi matematici (3/4+4/4, Yankee, Trixie) "
-                   "e doppie/triple su quote 1.40-2.85 con vantaggio statistico reale.")
+                   "e doppie o sistemi 2/3 su quote 1.40-2.85 con vantaggio statistico reale.")
     daily_max = 3
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
@@ -327,24 +318,13 @@ class Luca(Bot):
         out = []
         n = len(picks)
         if n >= 3:
-            grp = picks[:3]
-            c_list = [x[4] for x in grp]
-            avg_o = sum(c.odds for c in c_list) / 3
-            avg_gap = sum(x[1] for x in grp) / 3 * 100
-            if avg_o >= 1.85:
-                out.append(_build_combo_slip(
-                    bankroll, 0.020, c_list,
-                    f"Modello Dixon-Coles regolarizzato xG +{avg_gap:.1f} punti sopra il mercato",
-                    sys_code="2/3", sm=_avg_sm(grp, lambda x: x[3]), cap=0.026,
-                ))
-            else:
-                out.append(_build_combo_slip(
-                    bankroll, 0.017, c_list,
-                    f"Tre quote coerenti col modello Dixon-Coles xG (+{avg_gap:.1f} punti)",
-                    sm=_avg_sm(grp, lambda x: x[3]), cap=0.024,
-                    kind_label="Tripla Matematica",
-                ))
-            rest = picks[3:5]
+            avg_gap = sum(x[1] for x in picks[:3]) / 3 * 100
+            out.append(_short_combo(
+                bankroll, 0.020, picks, lambda x: x[4], lambda x: x[3],
+                f"Modello Dixon-Coles regolarizzato xG +{avg_gap:.1f} punti sopra il mercato", "Matematica",
+            ))
+            n_used = len(out[-1][1])
+            rest = picks[n_used:n_used + 2]
             if len(rest) >= 2 and len(out) < ctx["left"]:
                 rc = [x[4] for x in rest]
                 rgap = sum(x[1] for x in rest) / len(rest) * 100

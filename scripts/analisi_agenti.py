@@ -153,7 +153,45 @@ def giocate(db):
                   f"ROI {100 * sum(p - s for s, p in rows) / st if st else 0:+6.1f}%")
 
 
-def prova(db):
+def prova_ia(db, evs, shared, cands):
+    """L'Esperto e Sofia dal vivo sullo stato vero, senza salvare nulla: consuma 2 richieste del modello forte."""
+    import time
+
+    from schedine import ai_agent, decision_agent, esperto
+    from schedine.strategies.base import price_value
+    cfg = {}
+    soccer = [c for c in cands if c.real]
+    for f in (-.02, -.03, -.04, -.05):
+        ok = [c for c in soccer if price_value(c) >= f]
+        print(f"   prezzo >= {f:+.0%}: {len(ok)} esiti in {len({c.event['id'] for c in ok})} partite")
+    db.set_meta("esperto_next", 0)
+    db.set_meta("ai_next_call", 0)
+    t0 = time.time()
+    raw = esperto.update(db, evs, cfg, decision_agent.load(db), dossiers=shared["dossiers"], intel_map=shared["intel"])
+    print(f"[esperto] {time.time() - t0:.0f}s: {db.get_meta('esperto_status')}")
+    diffs, avoid = [], 0
+    for r in raw.values():
+        v = (r.get("views") or {}).get("esperto")
+        mk = (r.get("market_snap") or {}).get("1X2")
+        if v and mk:
+            diffs.append(max(abs(v["probs"]["1X2"][k] - mk[k]) for k in ("1", "X", "2")))
+            avoid += len(v["evita"])
+    if diffs:
+        print(f"[esperto] scarto massimo dal mercato (che non vede): medio {100 * sum(diffs) / len(diffs):.1f} punti, "
+              f"il piu' grande {100 * max(diffs):.1f}; esiti sconsigliati {avoid}")
+    shared = dict(shared, decisions=decision_agent.calibrate_all(raw, shared["decision_cal"]), has_gemini=True, cfg=cfg, left=3)
+    vetoed = [c for c in soccer if esperto.veto(c, shared)]
+    print(f"[esperto] esiti con quote vere bocciati: {len(vetoed)} su {len(soccer)}")
+    t0 = time.time()
+    out = ai_agent.ask_gemini(cands, 1000.0, set(), shared)
+    print(f"[sofia] {time.time() - t0:.0f}s: {db.get_meta('ai_status')}")
+    for s in out:
+        vals = [price_value(c) for c in s[1]]
+        print(f"   {'sistema' if s[3] else 'multipla'} da {len(s[1])}, quote {[c.odds for c in s[1]]}, mercati {[c.market for c in s[1]]}, "
+              f"valore medio {100 * sum(vals) / len(vals):+.1f}%, puntata {s[0]}")
+
+
+def prova(db, ia=False):
     import random
     import time
     from datetime import datetime, timedelta, timezone
@@ -190,6 +228,8 @@ def prova(db):
               "oa_age_h": (time.time() - cache["t"]) / 3600 if cache.get("t") else 99.0, "news_cache": {}, "_real_odds": {},
               "_view_cache": {}, "deadline": None, "intel_cal": L.intel_calibration(db), "decision_cal": dcal,
               "profiles": {b.id: L.BotProfile(db, b.id) for b in ALL_BOTS}, "by_event": by_event}
+    if ia:
+        return prova_ia(db, evs, shared, cands)
     tot = []
     for bot in ALL_BOTS:
         if bot.id == "ia":
@@ -212,8 +252,8 @@ def prova(db):
 
 def main():
     db = DB(sys.argv[1])
-    if len(sys.argv) > 2 and sys.argv[2] == "prova":
-        prova(db)
+    if len(sys.argv) > 2 and sys.argv[2] in ("prova", "ia"):
+        prova(db, ia=sys.argv[2] == "ia")
         return
     print("schedine:", db.one("SELECT COUNT(*) n, MIN(created_at) da, MAX(created_at) a FROM slips"))
     letture(db)

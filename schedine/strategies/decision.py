@@ -9,6 +9,7 @@ from .base import (
     _learn,
     _model_prob,
     _round_stake,
+    _short_combo,
     _unique_by_event,
     news_adj,
 )
@@ -88,24 +89,16 @@ def dec_weight(ctx, market):
     return BLEND_PRIOR if w is None else float(w)
 
 
-def _dec_compose(bankroll, picks, ctx, *, pct, label, reason, cap=0.03, sys_min_odds=1.90):
-    """Schedina corta e pulita dai migliori esiti (uno per partita): doppia o tripla / 2-3 (max 3 gambe)
-    passata dal Gatekeeper Gemini Decision 2.
+def _dec_compose(bankroll, picks, ctx, *, pct, label, reason, cap=0.03):
+    """Schedina corta e pulita dai migliori esiti (uno per partita), passata dal Gatekeeper Gemini Decision 2:
+    sistema 2/3 o doppia (base._short_combo).
 
     picks: lista di (punteggio, prob, moltiplicatore puntata, Candidate) gia' ordinata."""
     picks = _unique_by_event(picks, lambda x: x[3])[:6]
     picks = _gatekeep(picks, lambda x: x[3], ctx, max_new_calls=6)
     if len(picks) < 2 or ctx["left"] <= 0:
         return []
-    grp = picks[:3]
-    legs = [x[3] for x in grp]
-    sm = _avg_sm(grp, lambda x: x[2])
-    avg_o = sum(c.odds for c in legs) / len(legs)
-    if len(legs) == 3:
-        if avg_o >= sys_min_odds:
-            return [_build_combo_slip(bankroll, pct, legs, reason, sys_code="2/3", sm=sm, cap=cap)]
-        return [_build_combo_slip(bankroll, pct * 0.85, legs, reason, sm=sm, cap=cap, kind_label=f"Tripla {label}")]
-    return [_build_combo_slip(bankroll, pct * 0.85, legs, reason, sm=sm, cap=cap, kind_label=f"Doppia {label}")]
+    return [_short_combo(bankroll, pct, picks, lambda x: x[3], lambda x: x[2], reason, label, cap=cap)]
 
 
 class Davide(Bot):
@@ -225,25 +218,13 @@ class Davide(Bot):
             out.append((stake, [c], note, None))
             rest = picks[1:]
 
-        # 2) Doppia o Tripla/2-3 calibrata (niente quadruple ad alto aggio)
+        # 2) Sistema 2/3 o doppia calibrata (niente triple e quadruple ad alto aggio)
         if len(rest) >= 3 and len(out) < ctx["left"]:
-            grp = rest[:3]
-            c_list = [x[6] for x in grp]
-            avg_o = sum(c.odds for c in c_list) / 3
-            if avg_o >= 1.90:
-                out.append(_build_combo_slip(
-                    bankroll, 0.020, c_list,
-                    "Sistema 2/3 su tre valutazioni calibrate Decision 2 anti-trappola",
-                    sys_code="2/3", sm=_avg_sm(grp, lambda x: x[5]), cap=0.026,
-                ))
-            else:
-                out.append(_build_combo_slip(
-                    bankroll, 0.017, c_list,
-                    "Tre selezioni calibrate Decision 2 convergenti",
-                    sm=_avg_sm(grp, lambda x: x[5]), cap=0.024,
-                    kind_label="Tripla Calibrata",
-                ))
-            rem = rest[3:]
+            out.append(_short_combo(
+                bankroll, 0.020, rest, lambda x: x[6], lambda x: x[5],
+                "Valutazioni calibrate Decision 2 anti-trappola", "Calibrata",
+            ))
+            rem = rest[len(out[-1][1]):]
             if len(rem) >= 2 and len(out) < ctx["left"]:
                 rc_items = rem[:2]
                 out.append(_build_combo_slip(

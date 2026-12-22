@@ -6,8 +6,9 @@ from .base import (
     _build_combo_slip,
     _gatekeep,
     _learn,
-    _multi_label,
     _round_stake,
+    _short_combo,
+    _short_group,
     _unique_by_event,
 )
 from .decision import MIN_EV, PEN_SCALE, _dec_checks, dec_weight
@@ -111,7 +112,7 @@ class Kobe(Bot):
             out.append((stake, [c], note, None))
             rest = picks[1:]
 
-        # 2) Doppia Basket (o Tripla corta se tutte <= 1.75)
+        # 2) Doppia Basket
         if len(rest) >= 2 and len(out) < ctx["left"]:
             grp = rest[:2]
             legs = [x[5] for x in grp]
@@ -224,7 +225,7 @@ class Fabio(Bot):
     sports = ("soccer", "basketball", "tennis")
     description = ("Stratega multi-sport: segue Calcio, Basket e Tennis insieme, incrociando bookmaker sharp "
                    "e Gemini Decision 2. Cerca la giocata piu' pulita in ogni disciplina per comporre doppie e "
-                   "triple cross-sport (zero correlazione) filtrate dal gatekeeper Decision 2 (quote 1.35-2.90).")
+                   "sistemi 2/3 cross-sport (zero correlazione) filtrate dal gatekeeper Decision 2 (quote 1.35-2.90).")
     daily_max = 3
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
@@ -312,23 +313,13 @@ class Fabio(Bot):
 
         out = []
         if len(cross) >= 2:
-            grp = cross[:3]
-            legs = [x[5] for x in grp]
+            grp = _short_group(cross, lambda x: x[5])
             sp_lbl = " + ".join(dict.fromkeys({"soccer": "Calcio", "basketball": "Basket", "tennis": "Tennis"}[x[4]] for x in grp))
             avg_ev = sum(x[0] for x in grp) / len(grp) * 100
-            if len(legs) == 3 and sum(c.odds for c in legs) / 3 >= 1.85:
-                out.append(_build_combo_slip(
-                    bankroll, 0.020, legs,
-                    f"Cross-Sport ({sp_lbl}) con Decision 2 (+{avg_ev:.1f}% EV)",
-                    sys_code="2/3", sm=_avg_sm(grp, lambda x: x[3]), cap=0.026,
-                ))
-            else:
-                out.append(_build_combo_slip(
-                    bankroll, 0.018, legs,
-                    f"Cross-Sport ({sp_lbl}) con Decision 2 (+{avg_ev:.1f}% EV)",
-                    sm=_avg_sm(grp, lambda x: x[3]), cap=0.026,
-                    kind_label=f"{_multi_label(len(legs))} Cross-Sport",
-                ))
+            out.append(_short_combo(
+                bankroll, 0.020, grp, lambda x: x[5], lambda x: x[3],
+                f"Cross-Sport ({sp_lbl}) con Decision 2 (+{avg_ev:.1f}% EV)", "Cross-Sport",
+            ))
         if len(leftovers) >= 2 and len(out) < ctx["left"]:
             grp2 = leftovers[:2]
             legs2 = [x[5] for x in grp2]

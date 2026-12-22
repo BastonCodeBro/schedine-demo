@@ -120,6 +120,28 @@ def _avg_sm(items, get_sm):
     return sum(get_sm(x) for x in items) / len(items)
 
 
+TRIS_MIN_ODDS = 1.75  # quota media da cui, in un sistema 2/3, due esiti giusti su tre ripagano la puntata
+
+
+def _short_group(items, get_cand):
+    """Le tre selezioni migliori se bastano per un sistema 2/3, altrimenti le prime due."""
+    grp = list(items[:3])
+    if len(grp) == 3 and sum(get_cand(x).odds for x in grp) / 3 >= TRIS_MIN_ODDS:
+        return grp
+    return grp[:2]
+
+
+def _short_combo(bankroll, pct, items, get_cand, get_sm, reason, label, cap=0.026):
+    """Le migliori due o tre selezioni di un agente che ragiona sui numeri: sistema 2/3 se le quote lo ripagano,
+    altrimenti la doppia delle due migliori. Niente triple secche: ogni gamba in piu' paga di nuovo il margine del
+    bookmaker (al 22/12/2026: triple -33% su 374 schedine, doppie -17% su 330, sistemi da tre partite in attivo)."""
+    grp = _short_group(items, get_cand)
+    legs, sm = [get_cand(x) for x in grp], _avg_sm(grp, get_sm)
+    if len(legs) == 3:
+        return _build_combo_slip(bankroll, pct, legs, reason, sys_code="2/3", sm=sm, cap=cap)
+    return _build_combo_slip(bankroll, pct * 0.85, legs, reason, sm=sm, cap=cap, kind_label=f"Doppia {label}")
+
+
 class Bot:
     id = name = nick = description = ""
     daily_max = 3
@@ -131,8 +153,8 @@ class Bot:
 
 
 def _gatekeep(items, get_cand, ctx, max_new_calls=8):
-    """Filtra i migliori candidati passando dal Gatekeeper rapido di Gemini Decision 2 (cache 3h condivisa).
-    In modalita' sim o senza chiave API restituisce la lista invariata (fail-open)."""
+    """Filtra i migliori candidati: prima il veto dell'Esperto (esperto.py), poi il Gatekeeper rapido di Gemini
+    Decision 2 (cache 3h condivisa). In modalita' sim o senza chiave API restituisce la lista invariata (fail-open)."""
     if not items or not ctx:
         return items
     db = ctx.get("db")
@@ -140,6 +162,10 @@ def _gatekeep(items, get_cand, ctx, max_new_calls=8):
         return items
     first = get_cand(items[0])
     if first.event.get("provider") == "sim":
+        return items
+    from ..esperto import veto
+    items = [x for x in items if not veto(get_cand(x), ctx)]
+    if not items:
         return items
     try:
         from .. import decision_agent
@@ -150,7 +176,8 @@ def _gatekeep(items, get_cand, ctx, max_new_calls=8):
         )
         kept_ids = {(c.event["id"], c.market, c.sel) for c in kept_cands}
         return [x for x in items if (get_cand(x).event["id"], get_cand(x).market, get_cand(x).sel) in kept_ids]
-    except Exception:
+    except Exception as e:
+        print(f"[gatekeeper] controllo saltato: {type(e).__name__}: {e}")
         return items
 
 
@@ -170,7 +197,7 @@ def news_adj(c, ctx):
 # (Marco, Bruno, Vera) ha battuto la quota di chiusura; gli altri pagavano il margine del bookmaker a ogni giocata
 # (valore medio -2/-7%) e sulle quote stimate anche di piu'. I personaggi giocano col carattere: per loro il limite
 # e' largo e sta in stravaganti._quirky_pool.
-PRICE_FLOOR = {"favoriti": -0.010, "goal": -0.010, "caos": -0.015, "ia": -0.020, "decision": -0.005,
+PRICE_FLOOR = {"favoriti": -0.010, "goal": -0.010, "caos": -0.015, "ia": -0.040, "decision": -0.005,
                "ingegnere": -0.010, "cronista": -0.010, "ritardatario": -0.010, "giudice": -0.010, "eretica": -0.010,
                "basket": -0.025, "tennis": -0.025, "multisport": -0.020}
 

@@ -416,6 +416,14 @@ class Engine:
                 priority_ids=priority_ids, dossiers=ctx["dossiers"], intel_map=ctx["intel"],
                 deadline=deadline,
             )
+            try:
+                from . import esperto
+                raw = esperto.update(
+                    self.db, open_evs, self.cfg, raw, priority_ids=priority_ids,
+                    dossiers=ctx["dossiers"], intel_map=ctx["intel"], deadline=deadline,
+                )
+            except Exception as e:
+                print(f"[esperto] non disponibile: {type(e).__name__}: {e}")
             # probabilita' corrette con la calibrazione imparata dai risultati (in tabella restano quelle grezze)
             ctx["decisions"] = decision_agent.calibrate_all(raw, ctx["decision_cal"])
         except Exception as e:

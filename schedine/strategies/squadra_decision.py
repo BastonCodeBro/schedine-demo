@@ -192,7 +192,7 @@ class Gianna(Bot):
     id, name, nick = "giudice", "Gianna", "la Giudice"
     description = ("Magistrata in pensione: emette la sentenza solo all'unanimita'. Gioca un esito solo se tutte e "
                    "tre le letture del Decision Model (completa, solo numeri, solo notizie) gli danno piu' probabilita' "
-                   "del mercato, con partita leggibile e senza trappole. Quote basse, doppie e triple secche.")
+                   "del mercato, con partita leggibile e senza trappole. Quote basse, doppie secche.")
     daily_max = 2
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
@@ -250,5 +250,5 @@ class Irene(Bot):
                 pool.append((res[0] + gap, res[1], res[2], res[3]))
         pool.sort(key=lambda x: x[0], reverse=True)
         unique_pool = _unique_by_event(pool, lambda x: x[3])[:3]
-        return _dec_compose(bankroll, unique_pool, ctx, pct=0.010, cap=0.015, label="Eretica", sys_min_odds=2.5,
+        return _dec_compose(bankroll, unique_pool, ctx, pct=0.010, cap=0.015, label="Eretica",
                             reason="Il Decision Model e i bookmaker la vedono in modo opposto: sto col modello")
