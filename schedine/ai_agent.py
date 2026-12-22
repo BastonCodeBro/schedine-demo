@@ -198,6 +198,42 @@ def _post(url, headers, body, timeout=150):
         return json.loads(r.read().decode("utf-8"))
 
 
+def _post_stream(url, headers, body, total_s=240, idle_s=75):
+    """Come _post ma in streaming (API compatibili OpenAI): un modello che ragiona a lungo manda subito i primi
+    pezzi, cosi' si distingue chi sta scrivendo (si aspetta fino a total_s) da chi e' fermo in coda (idle_s senza
+    ricevere nulla). Restituisce (testo, secondi alla prima parola, motivo di fine)."""
+    req = urllib.request.Request(
+        url, data=json.dumps({**body, "stream": True}).encode("utf-8"), method="POST",
+        headers={"Content-Type": "application/json", "Accept": "text/event-stream", "User-Agent": "CombiBet/2.0", **headers},
+    )
+    t0 = time.time()
+    out, first, finish = [], None, None
+    with urllib.request.urlopen(req, timeout=max(5, min(idle_s, total_s))) as r:
+        for raw in r:
+            if time.time() - t0 > total_s:
+                raise TimeoutError(f"timed out: risposta non finita in {total_s:.0f}s")
+            line = raw.decode("utf-8", "replace").strip()
+            if not line.startswith("data:"):
+                continue  # righe vuote e commenti ": keep-alive"
+            line = line[5:].strip()
+            if line == "[DONE]":
+                break
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if ev.get("error"):
+                raise ValueError(f"errore nello stream: {str(ev['error'])[:140]}")
+            ch = (ev.get("choices") or [{}])[0]
+            delta = ch.get("delta") or {}
+            if first is None and any(delta.get(k) for k in ("content", "reasoning_content", "reasoning")):
+                first = time.time() - t0
+            if delta.get("content"):
+                out.append(delta["content"])
+            finish = ch.get("finish_reason") or finish
+    return "".join(out), first, finish
+
+
 def _version(name):
     """'gemini-3.8-flash' -> (3, 8): per ordinare i modelli dal piu' recente."""
     m = re.match(r"gemini-(\d+)(?:\.(\d+))?", name)
