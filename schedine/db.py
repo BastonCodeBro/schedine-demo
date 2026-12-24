@@ -156,7 +156,12 @@ class DB:
                 """INSERT INTO events(id, provider, league_key, league, country, home, away,
                        kickoff, status, score_json, extra_json)
                    VALUES(?,?,?,?,?,?,?,?,?,?,?)
-                   ON CONFLICT(id) DO UPDATE SET kickoff=excluded.kickoff, extra_json=excluded.extra_json
+                   ON CONFLICT(id) DO UPDATE SET
+                       kickoff=excluded.kickoff,
+                       extra_json=excluded.extra_json,
+                       home=excluded.home,
+                       away=excluded.away,
+                       league=excluded.league
                    WHERE events.status='open'""",
                 (ev["id"], ev["provider"], ev.get("league_key", ""), ev["league"],
                  ev.get("country", ""), ev["home"], ev["away"], ev["kickoff"], "open",

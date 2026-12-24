@@ -135,7 +135,10 @@ def fetch_daily(db, events, log=print):
     now = time.time()
     cache = db.get_meta("clubelo_cache") if db is not None else None
     cache = cache if isinstance(cache, dict) else {}
-    if cache.get("failed_at") and now - float(cache["failed_at"]) < FAIL_TTL and not cache.get("now"):
+    fails = int(cache.get("fails") or 0)
+    # Backoff progressivo su fallimenti consecutivi (6h -> 12h -> 24h) se api.clubelo.com e' giu' da giorni
+    backoff_s = min(24 * 3600, FAIL_TTL * (2 ** max(0, min(fails - 1, 2)))) if fails > 0 else FAIL_TTL
+    if cache.get("failed_at") and now - float(cache["failed_at"]) < backoff_s and not cache.get("now"):
         return {}
     if not (cache.get("now") and now - float(cache.get("t") or 0) < CACHE_TTL):
         today = datetime.now(timezone.utc)
@@ -149,18 +152,21 @@ def fetch_daily(db, events, log=print):
             except Exception as _ign:
                 ignored("providers.clubelo.fetch_daily", _ign)
             if now_map:
-                cache = {"t": now, "day": d_now, "now": now_map, "prev": prev_map}
+                cache = {"t": now, "day": d_now, "now": now_map, "prev": prev_map, "fails": 0}
                 if db is not None:
                     db.set_meta("clubelo_cache", cache)
                 log(f"[clubelo] caricati {len(now_map)} club europei ({d_now})")
             else:
                 raise ValueError("CSV vuoto")
         except Exception as e:
+            next_fails = fails + 1
+            next_wait_h = min(24, int(FAIL_TTL / 3600) * (2 ** max(0, min(next_fails - 1, 2))))
             if db is not None:
                 prev_c = dict(cache)
                 prev_c["failed_at"] = now
+                prev_c["fails"] = next_fails
                 db.set_meta("clubelo_cache", prev_c)
-            log(f"[clubelo] non raggiungibile ({type(e).__name__}), riprovo tra 6h")
+            log(f"[clubelo] non raggiungibile ({type(e).__name__}), riprovo tra {next_wait_h}h")
             if not cache.get("now"):
                 return {}
 

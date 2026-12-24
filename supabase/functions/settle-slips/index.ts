@@ -275,7 +275,12 @@ async function liveGoals(admin: any): Promise<number> {
     .order("kickoff", { ascending: true })
     .limit(500);
   const fullId = new Map<string, string>();
-  for (const l of legs || []) fullId.set(String(l.event_id).replace(/^espn-/, ""), String(l.event_id));
+  for (const l of legs || []) {
+    const eid = String(l.event_id || "");
+    // liveGoals interroga lo scoreboard calcio: salta gli eventi basket/tennis per evitare chiamate inutili
+    if (!/^espn-\d+$/.test(eid)) continue;
+    fullId.set(eid.replace(/^espn-/, ""), eid);
+  }
   const wanted = new Set<string>(fullId.keys());
   if (!wanted.size) return 0;
   let notified = 0;
@@ -367,6 +372,17 @@ Deno.serve(async (req: Request) => {
   });
   const entries = allEntries.slice(0, 150);
   const CONCURRENCY = 6;
+  const tennisSbCache = new Map<string, Promise<any>>();
+  const fetchTennisBoard = (url: string) => {
+    let p = tennisSbCache.get(url);
+    if (!p) {
+      p = fetch(url, { headers: ESPN_HEADERS, signal: AbortSignal.timeout(8000) })
+        .then((r) => (r.ok ? r.json() : { _http: r.status }))
+        .catch(() => null);
+      tennisSbCache.set(url, p);
+    }
+    return p;
+  };
 
   for (let i = 0; i < entries.length; i += CONCURRENCY) {
     if (Date.now() > deadline) break;
@@ -407,12 +423,22 @@ Deno.serve(async (req: Request) => {
         } else if (eventId.startsWith("espn-atp-") || eventId.startsWith("espn-wta-")) {
           const isAtp = eventId.startsWith("espn-atp-");
           const compId = eventId.replace(/^espn-(atp|wta)-/, "");
-          const r = await fetch(isAtp ? ESPN_ATP : ESPN_WTA, {
-            headers: ESPN_HEADERS,
-            signal: AbortSignal.timeout(8000),
-          });
-          if (r.ok) {
-            const d = await r.json();
+          const base = isAtp ? ESPN_ATP : ESPN_WTA;
+          const urls: string[] = [];
+          if (Number.isFinite(kickMs)) {
+            for (const d of [ymd(kickMs), ymd(kickMs - 86_400_000), ymd(kickMs + 86_400_000)]) {
+              urls.push(`${base}?dates=${d}`);
+            }
+          }
+          urls.push(base);
+          let lastHttp = 0;
+          for (const url of urls) {
+            const d = await fetchTennisBoard(url);
+            if (!d) continue;
+            if (typeof d._http === "number") {
+              lastHttp = d._http;
+              continue;
+            }
             outer: for (const evT of d?.events || []) {
               for (const grp of evT?.groupings || []) {
                 for (const comp of grp?.competitions || []) {
@@ -423,7 +449,9 @@ Deno.serve(async (req: Request) => {
                 }
               }
             }
-          } else if (diag.length < 5) diag.push(`${eventId}:http${r.status}`);
+            if (parsed) break;
+          }
+          if (!parsed && lastHttp && diag.length < 5) diag.push(`${eventId}:http${lastHttp}`);
         } else {
           const espnId = eventId.replace(/^espn-/, "");
           const r = await fetch(`${ESPN}/summary?event=${encodeURIComponent(espnId)}`, {

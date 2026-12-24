@@ -11,6 +11,7 @@ import json
 import re
 import threading
 import time
+import urllib.error
 import urllib.request
 import zlib
 from concurrent.futures import ThreadPoolExecutor
@@ -124,6 +125,14 @@ def _fetch(url):
                 if r.headers.get("Content-Encoding") == "gzip" or raw[:2] == b"\x1f\x8b":
                     raw = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(raw, _MAX_DECOMPRESS)
                 return json.loads(raw.decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            # 4xx permanenti (es. 404 su roster/summary inesistenti): inutile ritentare 3 volte sprecando 7s
+            if 400 <= e.code < 500 and e.code != 429:
+                return None
+            if attempt == 2:
+                print(f"[espn] errore su {url}: HTTP {e.code}")
+                return None
+            time.sleep(2 + attempt * 3)
         except Exception as e:
             if attempt == 2:
                 print(f"[espn] errore su {url}: {type(e).__name__}: {e}")
@@ -830,6 +839,7 @@ class EspnProvider:
             except Exception as ex:
                 print(f"[espn] refertazione multisport saltata: {type(ex).__name__}: {ex}")
         done = 0
+        cancelled = 0
         if due:
             day_events = self._days_events(due_days, now)
             for events in day_events:
@@ -840,6 +850,7 @@ class EspnProvider:
                     name = st.get("name", "")
                     if name in DEAD:
                         self.db.finish_event(due[e["id"]], None, status="cancelled", commit=False)
+                        cancelled += 1
                     elif st.get("completed") and (name in FINAL or name in EXTRA):
                         comp = e["competitions"][0]
                         kick = _kick_dt(e.get("date"))
@@ -848,7 +859,10 @@ class EspnProvider:
                         score = parse_score(comp, name)
                         self.db.finish_event(due[e["id"]], score, status="finished" if score else "cancelled",
                                              commit=False)
-                        done += 1
+                        if score:
+                            done += 1
+                        else:
+                            cancelled += 1
         if stale:
             # solo quelle ancora aperte dopo la ricerca: senza risultato dopo 4 giorni si rimborsano
             marks = ",".join("?" * len(stale))
@@ -859,7 +873,8 @@ class EspnProvider:
             if left:
                 print(f"[espn] {len(left)} partite senza risultato dopo 4 giorni: annullate")
         self.db.commit()
-        print(f"[espn] partite refertate: {done}")
+        extra_msg = f" ({cancelled} annullate)" if cancelled else ""
+        print(f"[espn] partite refertate: {done}{extra_msg}")
         try:
             self.recheck(now)
         except Exception as ex:
@@ -887,7 +902,8 @@ class EspnProvider:
         rows = self.db.q(
             """SELECT e.id, e.kickoff, e.status, e.score_json, e.extra_json FROM events e
                WHERE e.status IN ('finished', 'cancelled') AND e.provider='real'
-                 AND e.id LIKE 'espn-4%' AND e.kickoff >= ? AND e.kickoff <= ?
+                 AND e.id LIKE 'espn-%' AND e.id NOT LIKE 'espn-%-%'
+                 AND e.kickoff >= ? AND e.kickoff <= ?
                  AND EXISTS (SELECT 1 FROM legs l WHERE l.event_id=e.id)""", (since, until))
         if not rows:
             self.db.set_meta("rettifica_risultati_v1", now.isoformat())

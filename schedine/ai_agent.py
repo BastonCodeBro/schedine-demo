@@ -734,11 +734,20 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
     strategy = model_rank.STRATEGY.get(role, "max")
     lat = _latency(db)
     today_utc = time.strftime("%Y-%m-%d", time.gmtime())
-    if db.get_meta("ai_strikes_day") != today_utc:
-        # Decadimento giornaliero: un modello tornato sano recupera gradualmente senza dimenticare subito i cronici
-        strikes = {k: v // 2 for k, v in strikes.items() if v // 2 > 0}
+    prev_strikes_day = db.get_meta("ai_strikes_day")
+    if prev_strikes_day != today_utc:
         db.set_meta("ai_strikes_day", today_utc)
-        db.set_meta("ai_err_strikes", strikes)
+        if prev_strikes_day:
+            # Decadimento giornaliero: un modello tornato sano recupera gradualmente senza dimenticare subito i cronici
+            strikes = {k: v // 2 for k, v in strikes.items() if v // 2 > 0}
+            db.set_meta("ai_err_strikes", strikes)
+            raw_rto = db.get_meta("llm_role_timeouts")
+            if isinstance(raw_rto, dict):
+                decayed_rto = {
+                    t: {r: int(c) // 2 for r, c in rs.items() if int(c or 0) // 2 > 0}
+                    for t, rs in raw_rto.items() if isinstance(rs, dict)
+                }
+                db.set_meta("llm_role_timeouts", {t: rs for t, rs in decayed_rto.items() if rs})
     entries = []
     paid_set = _paid_models(db)
     thinking_level = ROLE_THINKING.get(role, "medium")
@@ -778,6 +787,8 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
         max_prompt = db.get_meta("llm_max_prompt") or {}
         raw_skip = db.get_meta("llm_role_skip")
         role_skip = raw_skip if isinstance(raw_skip, dict) else {}
+        raw_rto = db.get_meta("llm_role_timeouts")
+        role_to = raw_rto if isinstance(raw_rto, dict) else {}
         try:
             externals = model_rank.external_models(db)
         except Exception as e:
@@ -792,12 +803,16 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
             # troppo lento per QUESTO compito di recente: si salta solo qui (Sofia aspetta di piu' e lo puo' usare)
             if float((role_skip.get(tag) or {}).get(role) or 0) > time.time():
                 continue
-            # troppo lento per questo compito: resta in fondo alla coda, come ultima riserva
-            # (e lo stesso chi non risponde da piu' tentativi: prima Kimi si prendeva 100 s di ogni giro di Sofia)
-            slow = lat.get(tag, 0) > max_lat or strikes.get(tag, 0) >= 2
+            # troppo lento per questo compito: resta dietro ai modelli veloci (prio -1); se invece e' in errore o
+            # timeout ripetuto (strikes>=2 o >=2 timeout sul ruolo), scende a prio -3 (sotto anche ai Flash-Lite
+            # funzionanti a prio -2, cosi' i modelli esterni rotti non bruciano tutto il budget di social/posts)
+            n_rto = int((role_to.get(tag) or {}).get(role) or 0)
+            broken = strikes.get(tag, 0) >= 2 or n_rto >= 2
+            slow = broken or lat.get(tag, 0) > max_lat
+            ext_prio = -3 if broken else (-1 if slow else 0)
             # senza la lettura dei link (solo Gemini la fa) un modello esterno vale un po' meno nelle notizie
             sc = e["score"] - (8 if url_context else 0)
-            entries.append({**e, "kind": "ext", "tag": tag, "score": sc, "idx": 100 + j, "prio": -1 if slow else 0, "slow": slow,
+            entries.append({**e, "kind": "ext", "tag": tag, "score": sc, "idx": 100 + j, "prio": ext_prio, "slow": slow,
                             "lat": lat.get(tag) or model_rank.aa_latency(e["model"]) or 45})
     queue = model_rank.order(entries, strategy)
     if queue:
@@ -1047,6 +1062,7 @@ def _try_external(ent, prompt, role, label, left, errors, pause, db):
             data = _parse_json_text(msg.get("content") or "")
             if data is None:
                 raise ValueError("risposta non in JSON")
+            _clear_role_timeouts(db, tag)
             print(f"[{label}] {tag}: risposta in {time.time() - t0:.0f}s (intelligenza {ent['score']:.0f})")
             return data
         except urllib.error.HTTPError as e:
@@ -1088,20 +1104,29 @@ def _try_external(ent, prompt, role, label, left, errors, pause, db):
                 if role in STRONG_ROLES or timeout >= EXT_CAP["sofia"]:
                     pause(tag, 3600, "troppo lento")
                 else:
-                    # troppo lento solo per questo compito (es. Kimi nei post a 45 s): lo si salta qui per un'ora,
-                    # Sofia (100 s) lo puo' ancora usare. Prima la pausa valeva per tutti e di notte restavano
-                    # solo i Flash-Lite.
-                    _skip_for_role(db, tag, role, 3600)
+                    # troppo lento solo per questo compito: backoff progressivo per ruolo (1h -> 3h -> 6h -> 12h),
+                    # cosi' modelli cronici in timeout non bruciano il budget di social/posts ogni ora, lasciando
+                    # comunque Sofia libera di provarli se serve.
+                    _skip_for_role(db, tag, role)
             return None
     return None
 
 
-EXT_CAP = {"posts": 45, "intel": 60, "sofia": 100, "esperto": 100}
+EXT_CAP = {"posts": 30, "intel": 60, "sofia": 100, "esperto": 100}
+_ROLE_TIMEOUT_BACKOFF_S = (3600, 3 * 3600, 6 * 3600, 12 * 3600)
 
 
-def _skip_for_role(db, tag, role, seconds):
+def _skip_for_role(db, tag, role, seconds=None):
     try:
         now = time.time()
+        if seconds is None:
+            raw_to = db.get_meta("llm_role_timeouts")
+            rto = raw_to if isinstance(raw_to, dict) else {}
+            rto = {t: dict(rs) for t, rs in rto.items() if isinstance(rs, dict)}
+            cnt = int((rto.get(tag) or {}).get(role) or 0) + 1
+            rto.setdefault(tag, {})[role] = cnt
+            db.set_meta("llm_role_timeouts", rto)
+            seconds = _ROLE_TIMEOUT_BACKOFF_S[min(cnt - 1, len(_ROLE_TIMEOUT_BACKOFF_S) - 1)]
         raw = db.get_meta("llm_role_skip")
         cur = raw if isinstance(raw, dict) else {}
         cur = {t: {r: u for r, u in (rs or {}).items() if float(u or 0) > now}
@@ -1110,6 +1135,16 @@ def _skip_for_role(db, tag, role, seconds):
         db.set_meta("llm_role_skip", {t: rs for t, rs in cur.items() if rs})
     except Exception as _ign:
         ignored("ai_agent._skip_for_role", _ign)
+
+
+def _clear_role_timeouts(db, tag):
+    try:
+        raw_to = db.get_meta("llm_role_timeouts")
+        if isinstance(raw_to, dict) and tag in raw_to:
+            rto = {t: rs for t, rs in raw_to.items() if t != tag}
+            db.set_meta("llm_role_timeouts", rto)
+    except Exception as _ign:
+        ignored("ai_agent._clear_role_timeouts", _ign)
 
 
 # --- Sofia ------------------------------------------------------------------------------

@@ -110,19 +110,33 @@ def compute_health(
             "detail": f"0 partite aperte per {streaks['espn_zero']} giri consecutivi",
         })
 
+    # Soglia 9 ore: oltre la finestra intenzionale di 8 ore sugli 0-0 provvisori (_provisional_nil in espn.py).
+    # Conta solo eventi legati a schedine ancora pending (una multipla gia' persa e chiusa non e' bloccata).
     if unsettled_6h is None:
         unsettled_6h = 0
         try:
             has_legs = bool(db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='legs'"))
             has_evs = bool(db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'"))
+            has_slips = bool(db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='slips'"))
             if has_legs and has_evs:
-                cut6 = datetime.fromtimestamp(now - 6 * 3600, timezone.utc).strftime("%Y-%m-%dT%H:%M")
-                row_u = db.one(
-                    """SELECT COUNT(DISTINCT l.event_id) AS n
-                       FROM legs l JOIN events e ON e.id=l.event_id
-                       WHERE l.status='pending' AND substr(e.kickoff, 1, 16) < ?""",
-                    (cut6,),
-                )
+                cut9 = datetime.fromtimestamp(now - 9 * 3600, timezone.utc).strftime("%Y-%m-%dT%H:%M")
+                if has_slips:
+                    row_u = db.one(
+                        """SELECT COUNT(DISTINCT l.event_id) AS n
+                           FROM legs l
+                           JOIN events e ON e.id=l.event_id
+                           JOIN slips s ON s.id=l.slip_id
+                           WHERE l.status='pending' AND s.status='pending'
+                             AND substr(e.kickoff, 1, 16) < ?""",
+                        (cut9,),
+                    )
+                else:
+                    row_u = db.one(
+                        """SELECT COUNT(DISTINCT l.event_id) AS n
+                           FROM legs l JOIN events e ON e.id=l.event_id
+                           WHERE l.status='pending' AND substr(e.kickoff, 1, 16) < ?""",
+                        (cut9,),
+                    )
                 unsettled_6h = int((row_u or {}).get("n") or 0)
         except Exception:
             unsettled_6h = 0
@@ -138,7 +152,7 @@ def compute_health(
             "level": "crit",
             "code": "unsettled_backlog",
             "title": "Refertazione schedine bloccata",
-            "detail": f"{unsettled_6h} partite con giocate aperte da oltre 6 ore ({streaks['unsettled_backlog']} giri)",
+            "detail": f"{unsettled_6h} partite con giocate aperte da oltre 9 ore ({streaks['unsettled_backlog']} giri)",
         })
 
     blocked_ext = [m for m in ai_blocked if not m.startswith("gemini-")]

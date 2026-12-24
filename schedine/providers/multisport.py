@@ -19,6 +19,8 @@ NBA_SUMMARY = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summ
 NCAAB_SB = "https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard"
 NCAAB_SUMMARY = "https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/summary?event={eid}"
 ESPN_BASKET_SB = "https://site.api.espn.com/apis/site/v2/sports/basketball/{slug}/scoreboard"
+ESPN_BASKET_SUMMARY = "https://site.api.espn.com/apis/site/v2/sports/basketball/{slug}/summary?event={eid}"
+NCAA_BASKET_SLUGS = {"mens-college-basketball", "womens-college-basketball"}
 EUROLEAGUE_GAMES = "https://api-live.euroleague.net/v2/competitions/{comp}/seasons/{season}/games?limit=400"
 EUROLEAGUE_GAME = "https://api-live.euroleague.net/v2/competitions/{comp}/seasons/{season}/games/{code}"
 ATP_SB = "https://site.api.espn.com/apis/site/v2/sports/tennis/atp/scoreboard"
@@ -860,13 +862,33 @@ def _parse_tennis_sets(comp):
     return {"h": s1, "a": s2, "hth": None, "hta": None}
 
 
+def _finish_espn_basket_comp(db, ev, comp, st):
+    """Applica esito/annullamento di una competition basket ESPN. Ritorna 'done', 'cancelled' o None."""
+    name = (st or {}).get("name", "")
+    if name in DEAD_STATUSES:
+        db.finish_event(ev["id"], None, status="cancelled", commit=False)
+        return "cancelled"
+    if (st or {}).get("completed") and (name in FINAL_STATUSES or "FINAL" in name):
+        comps = (comp or {}).get("competitors") or []
+        hc = next((t for t in comps if t.get("homeAway") == "home"), None)
+        ac = next((t for t in comps if t.get("homeAway") == "away"), None)
+        if hc and ac:
+            try:
+                score = {"h": int(hc.get("score") or 0), "a": int(ac.get("score") or 0), "hth": None, "hta": None}
+                db.finish_event(ev["id"], score, status="finished", commit=False)
+                return "done"
+            except (TypeError, ValueError):
+                pass
+    return None
+
+
 def resolve_events(db, due_events):
     """Referta gli eventi Basket (ESPN + Eurolega/EuroCup) e Tennis scaduti."""
     if not due_events:
         return 0
     basket_by_path = {}  # espn_sport_path -> {map: {espn_id: ev}, days: set}
     euro_due = []        # eventi Eurolega / EuroCup (el-* / ec-*)
-    tennis_by_tour = {}  # atp|wta -> {comp_id: ev}
+    tennis_by_tour = {}  # atp|wta -> {map: {comp_id: ev}, days: set}
     for ev in due_events:
         ex = ev.get("extra") or {}
         sp = ex.get("sport") or ev.get("sport") or "soccer"
@@ -889,34 +911,53 @@ def resolve_events(db, due_events):
                 ignored("providers.multisport.resolve_events", _ign)
         elif sp == "tennis":
             tour = "wta" if (ev["id"].startswith("espn-wta-") or ev.get("league_key") == "wta") else "atp"
-            tennis_by_tour.setdefault(tour, {})[eid] = ev
+            bucket = tennis_by_tour.setdefault(tour, {"map": {}, "days": set()})
+            bucket["map"][eid] = ev
+            try:
+                k = datetime.strptime(ev["kickoff"][:10], "%Y-%m-%d")
+                bucket["days"].update({k - timedelta(days=1), k, k + timedelta(days=1)})
+            except Exception as _ign:
+                ignored("providers.multisport.resolve_events", _ign)
 
     done = 0
+    cancelled = 0
     for path, bucket in basket_by_path.items():
         slug = path.split("/", 1)[1] if "/" in path else "nba"
         base_url = ESPN_BASKET_SB.format(slug=slug)
+        # Su NCAA senza groups=50 lo scoreboard ESPN restituisce solo le 5-10 partite Top-25/featured:
+        # le altre gare (es. NCAAW non rankate) spariscono e restano bloccate fino allo scadere dei 4 giorni.
+        sb_extra = "&groups=50&limit=300" if slug in NCAA_BASKET_SLUGS else "&limit=100"
+        resolved_ids = set()
         for day in sorted(bucket["days"]):
-            data = _fetch(f"{base_url}?dates={day:%Y%m%d}&limit=100")
+            data = _fetch(f"{base_url}?dates={day:%Y%m%d}{sb_extra}")
             for e in (data or {}).get("events") or []:
-                ev = bucket["map"].get(str(e.get("id") or ""))
-                if not ev:
+                eid = str(e.get("id") or "")
+                ev = bucket["map"].get(eid)
+                if not ev or eid in resolved_ids:
                     continue
+                comp = (e.get("competitions") or [{}])[0]
                 st = (e.get("status") or {}).get("type") or {}
-                name = st.get("name", "")
-                if name in DEAD_STATUSES:
-                    db.finish_event(ev["id"], None, status="cancelled", commit=False)
-                elif st.get("completed") and (name in FINAL_STATUSES or "FINAL" in name):
-                    comp = (e.get("competitions") or [{}])[0]
-                    comps = comp.get("competitors") or []
-                    hc = next((t for t in comps if t.get("homeAway") == "home"), None)
-                    ac = next((t for t in comps if t.get("homeAway") == "away"), None)
-                    if hc and ac:
-                        try:
-                            score = {"h": int(hc.get("score") or 0), "a": int(ac.get("score") or 0), "hth": None, "hta": None}
-                            db.finish_event(ev["id"], score, status="finished", commit=False)
-                            done += 1
-                        except (TypeError, ValueError):
-                            pass
+                outcome = _finish_espn_basket_comp(db, ev, comp, st)
+                if outcome == "done":
+                    done += 1
+                    resolved_ids.add(eid)
+                elif outcome == "cancelled":
+                    cancelled += 1
+                    resolved_ids.add(eid)
+        # Fallback diretto su /summary?event= per qualsiasi partita assente dallo scoreboard (es. divisioni minori / cambio data)
+        for eid, ev in bucket["map"].items():
+            if eid in resolved_ids:
+                continue
+            summ = _fetch(ESPN_BASKET_SUMMARY.format(slug=slug, eid=eid), timeout=10)
+            comp = ((summ or {}).get("header") or {}).get("competitions", [{}])[0] if isinstance(summ, dict) else {}
+            st = (comp.get("status") or {}).get("type") or {}
+            outcome = _finish_espn_basket_comp(db, ev, comp, st)
+            if outcome == "done":
+                done += 1
+                resolved_ids.add(eid)
+            elif outcome == "cancelled":
+                cancelled += 1
+                resolved_ids.add(eid)
 
     for ev in euro_due:
         ex = ev.get("extra") or {}
@@ -940,25 +981,40 @@ def resolve_events(db, due_events):
                 except (TypeError, ValueError):
                     pass
 
-    for tour, tmap in tennis_by_tour.items():
-        data = _fetch(ATP_SB if tour == "atp" else WTA_SB)
-        for ev_t in (data or {}).get("events") or []:
-            for grp in ev_t.get("groupings") or []:
-                for comp in grp.get("competitions") or []:
-                    ev = tmap.get(str(comp.get("id") or ""))
-                    if not ev:
-                        continue
-                    st = (comp.get("status") or {}).get("type") or {}
-                    name = st.get("name", "")
-                    if name in DEAD_STATUSES:
-                        db.finish_event(ev["id"], None, status="cancelled", commit=False)
-                    elif st.get("completed"):
-                        score = _parse_tennis_sets(comp)
-                        db.finish_event(ev["id"], score, status="finished" if score else "cancelled", commit=False)
-                        if score:
-                            done += 1
+    for tour, bucket in tennis_by_tour.items():
+        base_url = ATP_SB if tour == "atp" else WTA_SB
+        tmap = bucket["map"]
+        resolved_ids = set()
+        # Controlla prima le date del match (±1g) e solo se resta qualcosa lo scoreboard corrente senza data
+        urls = [f"{base_url}?dates={day:%Y%m%d}" for day in sorted(bucket["days"])] + [base_url]
+        for url in urls:
+            if len(resolved_ids) >= len(tmap):
+                break
+            data = _fetch(url)
+            for ev_t in (data or {}).get("events") or []:
+                for grp in ev_t.get("groupings") or []:
+                    for comp in grp.get("competitions") or []:
+                        cid = str(comp.get("id") or "")
+                        ev = tmap.get(cid)
+                        if not ev or cid in resolved_ids:
+                            continue
+                        st = (comp.get("status") or {}).get("type") or {}
+                        name = st.get("name", "")
+                        if name in DEAD_STATUSES:
+                            db.finish_event(ev["id"], None, status="cancelled", commit=False)
+                            cancelled += 1
+                            resolved_ids.add(cid)
+                        elif st.get("completed"):
+                            score = _parse_tennis_sets(comp)
+                            db.finish_event(ev["id"], score, status="finished" if score else "cancelled", commit=False)
+                            if score:
+                                done += 1
+                            else:
+                                cancelled += 1
+                            resolved_ids.add(cid)
 
-    if done:
+    if done or cancelled:
         db.commit()
-        print(f"[multisport] eventi Basket/Tennis refertati: {done}")
+        extra_msg = f" ({cancelled} annullati)" if cancelled else ""
+        print(f"[multisport] eventi Basket/Tennis refertati: {done}{extra_msg}")
     return done
