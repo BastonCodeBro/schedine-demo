@@ -161,6 +161,17 @@ class Engine:
                 stake = round(min(stake, bankroll), 2)
                 if stake < 1 or not legs:
                     continue
+                # Guardia contro event_id duplicati nella stessa schedina o gia' usati dal bot
+                dedup_legs, seen_in_slip = [], set()
+                for c in legs:
+                    eid = c.event["id"]
+                    if eid in seen_in_slip or eid in used:
+                        continue
+                    seen_in_slip.add(eid)
+                    dedup_legs.append(c)
+                if not dedup_legs or (len(legs) >= 2 and len(dedup_legs) < 2):
+                    continue
+                legs = dedup_legs
                 if sys_spec:
                     sys_spec = systems.respec_for_stake(sys_spec, [c.odds for c in legs], stake)
                     total = sys_spec["effective_odds"]
@@ -239,18 +250,19 @@ class Engine:
                 self.db.conn.commit()
 
         # 2. Salva closing_odds_json sugli eventi entro 90 min (o con leg aperte) con quote reali
+        closing_ids = {ev["id"] for ev in closing_evs}
         closing_by_ev = {}
         sb_rows = []
         for c in cands:
             if not (c.real and c.book != EST_BOOK):
                 continue
             eid = c.event["id"]
-            if eid not in {ev["id"] for ev in closing_evs} and eid not in wanted:
+            if eid not in closing_ids and eid not in wanted:
                 continue
             o_val = round(float(c.odds), 2)
             p_val = round(float(c.sharp or c.prob), 4)
             closing_by_ev.setdefault(eid, {}).setdefault(c.market, {})[c.sel] = {"o": o_val, "p": p_val}
-            if eid in {ev["id"] for ev in closing_evs}:
+            if eid in closing_ids:
                 sb_rows.append({"event_id": eid, "market": c.market, "selection": c.sel, "close_odds": o_val, "close_prob": p_val})
         if closing_by_ev:
             ev_updates = [
@@ -261,7 +273,7 @@ class Engine:
                 self.db.conn.executemany("UPDATE events SET closing_odds_json=? WHERE id=?", ev_updates)
                 self.db.conn.commit()
 
-        # 3. Sync opzionale delle closing lines verso Supabase per il CLV degli utenti
+        # 3. Sync opzionale delle closing lines verso Supabase per il CLV degli utenti (a chunk di 500)
         secret = (os.environ.get("CLOUD_SECRET") or "").strip()
         if secret and sb_rows:
             try:
@@ -270,19 +282,21 @@ class Engine:
                 sb_url = (os.environ.get("SUPABASE_URL") or SB_URL or "").rstrip("/")
                 sb_key = (os.environ.get("SUPABASE_ANON_KEY") or SB_KEY or "").strip()
                 if sb_url and sb_key:
-                    payload = json.dumps({"p_secret": secret, "p_rows": sb_rows[:500]}).encode("utf-8")
-                    req = urllib.request.Request(
-                        f"{sb_url}/rest/v1/rpc/update_user_closing_lines",
-                        data=payload,
-                        method="POST",
-                        headers={
-                            "Content-Type": "application/json",
-                            "apikey": sb_key,
-                            "Authorization": f"Bearer {sb_key}",
-                        },
-                    )
-                    with urllib.request.urlopen(req, timeout=10) as resp:
-                        resp.read(256)
+                    for i in range(0, len(sb_rows), 500):
+                        chunk = sb_rows[i:i + 500]
+                        payload = json.dumps({"p_secret": secret, "p_rows": chunk}).encode("utf-8")
+                        req = urllib.request.Request(
+                            f"{sb_url}/rest/v1/rpc/update_user_closing_lines",
+                            data=payload,
+                            method="POST",
+                            headers={
+                                "Content-Type": "application/json",
+                                "apikey": sb_key,
+                                "Authorization": f"Bearer {sb_key}",
+                            },
+                        )
+                        with urllib.request.urlopen(req, timeout=10) as resp:
+                            resp.read(256)
             except Exception as ex:
                 print(f"[clv] sync Supabase saltato: {type(ex).__name__}: {ex}")
 
@@ -406,9 +420,16 @@ class Engine:
             from . import embeddings
             similar_map = embeddings.update_and_match(self.db, open_evs, ctx["dossiers"], cfg=self.cfg)
             if similar_map:
+                sim_rows = []
+                now_ts_sim = time.time()
                 for eid, sim in similar_map.items():
                     if eid in ctx["dossiers"]:
                         ctx["dossiers"][eid]["similar_matches"] = sim
+                        sim_rows.append((eid, now_ts_sim, json.dumps(ctx["dossiers"][eid], ensure_ascii=False, separators=(",", ":"))))
+                if sim_rows:
+                    with self.db.lock:
+                        self.db.conn.executemany("INSERT OR REPLACE INTO dossiers VALUES(?,?,?)", sim_rows)
+                        self.db.conn.commit()
         except Exception as e:
             print(f"[embeddings] non disponibile: {type(e).__name__}: {e}")
         try:
@@ -600,6 +621,27 @@ class Engine:
         now = self._now()
         touched = set()
         with self.db.lock:
+            # Propaga i punteggi rettificati anche a decisions, intel e results
+            for eid in ids:
+                erow = self.db.conn.execute("SELECT status, score_json FROM events WHERE id=?", (eid,)).fetchone()
+                if not erow:
+                    continue
+                new_sc = erow["score_json"] if erow["status"] == "finished" else None
+                for tbl in ("decisions", "intel"):
+                    try:
+                        self.db.conn.execute(f"UPDATE {tbl} SET score_json=? WHERE event_id=?", (new_sc, eid))
+                    except sqlite3.OperationalError:
+                        pass
+                if new_sc:
+                    try:
+                        sc_d = json.loads(new_sc)
+                        if sc_d.get("h") is not None and sc_d.get("a") is not None:
+                            self.db.conn.execute(
+                                "UPDATE results SET hg=?, ag=?, hth=COALESCE(?, hth), hta=COALESCE(?, hta) WHERE id=?",
+                                (int(sc_d["h"]), int(sc_d["a"]), sc_d.get("hth"), sc_d.get("hta"), eid),
+                            )
+                    except Exception as _ign:
+                        ignored("engine._resettle.results", _ign)
             for l in legs:
                 if l["est"] == "open":
                     new = "pending"
@@ -676,6 +718,11 @@ class Engine:
                     except sqlite3.OperationalError:
                         pass  # tabelle create solo dal giro social
                 self.db.conn.execute("DELETE FROM meta WHERE key = 'ai_next_call'")
+                try:
+                    from . import agent_memory
+                    agent_memory.clear_all(self.db)
+                except Exception as _ign:
+                    ignored("engine.reset_bets.memory", _ign)
                 self.db.conn.execute("UPDATE bots SET bankroll=start_bankroll")
                 for b in ALL_BOTS:
                     row = self.db.conn.execute("SELECT start_bankroll FROM bots WHERE id=?", (b.id,)).fetchone()

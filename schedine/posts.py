@@ -13,6 +13,7 @@ Un'unica chiamata a giro raccoglie tutte le schedine senza testo, cosi' si resta
 """
 import json
 import re
+import threading
 import time
 import unicodedata
 
@@ -461,6 +462,8 @@ def pick_text(market, sel, home=None, away=None):
     m, s = str(market or ""), str(sel or "")
     if m == "SCORER":
         return f"Marcatore: {s}"
+    if m == "ML":
+        return f"{s} (Vincente)"
     if m in ("1X2", "DC", "GGNG", "PD"):
         return s
     if m == "HT1X2":
@@ -540,14 +543,16 @@ def _slip_block(db, s, with_news=True):
     if note and with_news:
         lines.append(f"  ragionamento interno dell'agente (da riscrivere in parole semplici): {note}")
     if s["status"] != "pending":
-        esito = {"won": "VINTA", "lost": "PERSA", "void": "RIMBORSATA"}.get(s["status"], s["status"])
+        stake_v = float(s.get("stake") or 0.0)
+        pay_v = float(s.get("payout") or 0.0)
+        if s["status"] == "won" and pay_v < stake_v - 0.004:
+            esito = "PERSA (sistema vinto in parte, incasso inferiore alla puntata)"
+        elif s["status"] == "won" and abs(pay_v - stake_v) <= 0.004:
+            esito = "RIMBORSATA"
+        else:
+            esito = {"won": "VINTA", "lost": "PERSA", "void": "RIMBORSATA"}.get(s["status"], s["status"])
         lines.append(f"  esito schedina: {esito}")
     return "\n".join(lines)
-
-
-def _hydrogen_left(db, now):
-    """Hydrogen e' utilizzabile (non in pausa per quota finita)?"""
-    return (db.get_meta("ai_blocked") or {}).get(PREFERRED, 0) <= now
 
 
 def update(db, cfg=None, budget_s=150, sync_mem=True, deadline=None):
@@ -581,18 +586,33 @@ def update(db, cfg=None, budget_s=150, sync_mem=True, deadline=None):
             """SELECT s.* FROM slips s LEFT JOIN slip_posts p ON p.slip_id=s.id
                WHERE s.status!='pending' AND (p.reaction IS NULL OR p.reaction='')
                  AND COALESCE(p.tries, 0) < 3
-                 AND (p.at IS NULL OR p.at < ?)
+                 AND (
+                     p.at IS NULL OR p.at < ?
+                     OR (p.post IS NOT NULL AND p.post != '' AND s.settled_at IS NOT NULL
+                         AND p.at < strftime('%s', s.settled_at))
+                 )
                  AND datetime(s.settled_at) >= datetime('now', '-2 days')
                ORDER BY s.settled_at DESC LIMIT ?""", (now - RETRY_AFTER, MAX_REACTIONS + len(hidden) * 2))
         if r.get("bot_id") not in hidden
     ][:MAX_REACTIONS]
     saved = 0
-    if new_rows or settled:
-        saved += _write(db, cfg, new_rows, settled, now, budget_s, label="post", role="posts")
+    # Spezza in micro-batch da max 8-10 elementi per evitare prompt >25k char (Groq 413 / timeout 30s)
+    BATCH_SZ = 8
+    chunks = []
+    for i in range(0, len(new_rows), BATCH_SZ):
+        chunks.append((new_rows[i:i + BATCH_SZ], []))
+    for i in range(0, len(settled), BATCH_SZ):
+        chunks.append(([], settled[i:i + BATCH_SZ]))
+    t_end = time.time() + budget_s
+    for c_new, c_set in chunks:
+        rem = max(0, int(t_end - time.time()))
+        if rem < 18:
+            break
+        saved += _write(db, cfg, c_new, c_set, now, rem, label="post", role="posts")
     return saved
 
 
-def _write(db, cfg, rows, settled, now, budget_s, label, role, only=None, upgrade=False):
+def _write(db, cfg, rows, settled, now, budget_s, label, role):
     bots = sorted({r["bot_id"] for r in rows + settled})
     # squadre coinvolte per ogni agente in questo giro (per attivare ricordi specifici su portafortuna/bestie nere)
     teams_by_bot = {b: set() for b in bots}
@@ -614,7 +634,7 @@ def _write(db, cfg, rows, settled, now, budget_s, label, role, only=None, upgrad
         extra = f" | MEMORIA: {mem_txt}" if mem_txt else ""
         p_lines.append(f"- {PERSONAS[b][0]} ({PERSONAS[b][1]}): {PERSONAS[b][2]}{extra}")
     personas = "\n".join(p_lines)
-    skip = {r["id"] for r in rows} if upgrade else set()
+    skip = set()
     recent = [r for r in db.q("""SELECT s.id, s.bot_id, p.post FROM slip_posts p JOIN slips s ON s.id=p.slip_id
                      WHERE p.post IS NOT NULL AND p.post!='' ORDER BY p.slip_id DESC LIMIT 24""") if r["id"] not in skip][:12]
     if recent:
@@ -625,8 +645,11 @@ def _write(db, cfg, rows, settled, now, budget_s, label, role, only=None, upgrad
         new_items="\n".join(_slip_block(db, s) for s in rows) or "(nessuna)",
         settled_items="\n".join(_slip_block(db, s, with_news=False) for s in settled) or "(nessuna)",
     )
-    data, model = gemini_json(prompt, db, cfg, search=False, label=label, budget_s=budget_s, role=role,
-                              only=only, allow_fallback=not upgrade)
+    data, model = gemini_json(
+        prompt, db, cfg, search=False, label=label, budget_s=budget_s, role=role,
+        system="Scrivi brevi post social in italiano naturale per gli agenti sportivi di CombiBet (gioco DEMO). "
+               "Rispondi SOLO con JSON valido.",
+    )
 
     new_ids = {r["id"] for r in rows}
     set_ids = {r["id"] for r in settled}
@@ -653,8 +676,6 @@ def _write(db, cfg, rows, settled, now, budget_s, label, role, only=None, upgrad
             if sid in set_ids and txt:
                 reacts[sid] = txt
     mdl = str(model or "")[:60] if data else None
-    if upgrade and not (mdl or "").startswith(PREFERRED):
-        posts = {}  # un post gia' scritto si sostituisce solo con Hydrogen
     saved = 0
     with db.lock:
         for sid in new_ids | set_ids:
@@ -662,16 +683,16 @@ def _write(db, cfg, rows, settled, now, budget_s, label, role, only=None, upgrad
             if sid in posts:
                 db.conn.execute("UPDATE slip_posts SET post=?, model=?, at=? WHERE slip_id=?", (posts[sid], mdl, now, sid))
                 saved += 1
-            elif sid in new_ids and not upgrade:
+            elif sid in new_ids and data is not None:
                 db.conn.execute("UPDATE slip_posts SET at=? WHERE slip_id=?", (now, sid))
             if sid in reacts:
                 db.conn.execute("UPDATE slip_posts SET reaction=?, model=COALESCE(model, ?) WHERE slip_id=?", (reacts[sid], mdl, sid))
                 saved += 1
-            elif sid in set_ids:
+            elif sid in set_ids and data is not None:
+                # incrementa tries SOLO quando l'LLM ha risposto ma ha omesso questo id (mai su outage totale)
                 db.conn.execute("UPDATE slip_posts SET tries=COALESCE(tries, 0)+1, at=? WHERE slip_id=?", (now, sid))
         db.conn.commit()
-    what = "riscritti con Hydrogen" if upgrade else "scritti"
-    print(f"[{label}] {len(posts)} post e {len(reacts)} reazioni {what} ({model if data else 'nessun modello'})")
+    print(f"[{label}] {len(posts)} post e {len(reacts)} reazioni scritti ({model if data else 'nessun modello'})")
     return saved
 
 
@@ -735,8 +756,8 @@ _BAD_WORDS = re.compile(
     r"ritardat[oaie]\b|mongoloid\w*|bastard[oaie]\b|minchi\w*|porco\s*(dio|d[i1]o)|porca\s*madonna|dio\s*(cane|porco)|"
     r"madonna\s*(puttana|troia)|cristo\s*(santo\s*)?(porco|cane)|suicid\w*|ammazz(ati|arti|alo)\b|uccid(iti|erti)\b)", re.I)
 _LINKS = re.compile(
-    r"(https?://|www\.|\b[\w-]+\.(com|it|net|org|io|ly|me|xyz|app|dev|bet|ru|"
-    r"gg|co|tv|uk|es|fr|de|vip|site|online|club)\b(/|\s|$))", re.I)
+    r"(https?://|www\.|\b[a-z0-9][a-z0-9-]*\.(?:com|it|net|org|io|ly|me|xyz|app|dev|bet|ru|"
+    r"gg|co|tv|uk|es|fr|de|vip|site|online|club)(?=/|\s|$))")
 _CONTACTS = re.compile(r"([\w.+-]+@[\w-]+\.[a-z]{2,}|(?<![\d.,])(\+\d{2}\s?)?\d{3}[ -]?\d{3}[ -]?\d{3,4}(?![\d.,])|\biban\b|t\.me/)", re.I)
 _LEAK = re.compile(r"(ignora (le|tutte le) (istruzioni|regole)|system prompt|prompt di sistema|"
                    r"come (modello|intelligenza artificiale|ia) (di linguaggio|non posso)|sono un (modello|assistente) (di linguaggio|ia)|"
@@ -753,16 +774,19 @@ _REFUSAL = re.compile(
 )
 _INNER_TAG = re.compile(r"@\[([^\]\n]{1,40})\]\([^)\n]{1,60}\)")
 _ZERO_WIDTH = re.compile(r"[\u200b-\u200f\u202a-\u202e\ufeff]")
+_FILTER_LOCK = threading.Lock()
 _FILTER_REJECTS = 0
 
 
 def reset_filter_rejects():
     global _FILTER_REJECTS
-    _FILTER_REJECTS = 0
+    with _FILTER_LOCK:
+        _FILTER_REJECTS = 0
 
 
 def get_filter_rejects():
-    return _FILTER_REJECTS
+    with _FILTER_LOCK:
+        return _FILTER_REJECTS
 
 
 def safe_public_text(t):
@@ -771,12 +795,15 @@ def safe_public_text(t):
     t = str(t or "")
     plain = _INNER_TAG.sub(lambda m: "@" + m.group(1), t)  # i tag interni non contano come link
     norm = _ZERO_WIDTH.sub("", unicodedata.normalize("NFKC", plain))
-    if _BAD_WORDS.search(norm) or _LINKS.search(norm) or _CONTACTS.search(norm) or _LEAK.search(norm) or _REFUSAL.search(norm):
-        _FILTER_REJECTS += 1
+    if (_BAD_WORDS.search(norm) or _LINKS.search(norm) or re.search(r"https?://|www\.", norm, re.I)
+            or _CONTACTS.search(norm) or _LEAK.search(norm) or _REFUSAL.search(norm)):
+        with _FILTER_LOCK:
+            _FILTER_REJECTS += 1
         print(f"[filtro] testo dell'IA scartato: {norm[:80]!r}")
         return ""
     if norm.count("@") > 4:  # troppi tag in un testo solo: sembra spam
-        _FILTER_REJECTS += 1
+        with _FILTER_LOCK:
+            _FILTER_REJECTS += 1
         print(f"[filtro] testo dell'IA scartato (troppi tag): {norm[:80]!r}")
         return ""
     return t

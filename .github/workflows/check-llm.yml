@@ -32,11 +32,16 @@ jobs:
           STATE_KEY: ${{ secrets.STATE_KEY }}
         run: |
           mkdir -p state
+          test -n "$STATE_KEY" || { echo "::error::Manca il secret STATE_KEY"; exit 1; }
           git fetch -q --depth=1 origin data
           git show origin/data:schedine.db.gz.enc > s.enc
           expected=$(git show origin/data:schedine.db.gz.enc.hmac | awk '{print $1}')
           actual=$(openssl dgst -sha256 -hmac "$STATE_KEY" -r s.enc | awk '{print $1}')
-          test -n "$expected" && test "$expected" = "$actual"
+          if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+            echo "::error::Verifica HMAC-SHA256 fallita"
+            rm -f s.enc
+            exit 1
+          fi
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:STATE_KEY -in s.enc | gunzip > state/schedine.db
           rm -f s.enc
 
@@ -57,7 +62,7 @@ jobs:
           cp state/schedine.db state/copia.db
           python3 scripts/analisi_agenti.py state/schedine.db
           # la stessa prova a vuoto col codice pubblicato (main), per confronto
-          git fetch -q --depth=1 origin main && mkdir ../main && git archive FETCH_HEAD | tar -x -C ../main
+          git fetch -q --depth=1 origin main && mkdir -p ../main && git archive FETCH_HEAD | tar -x -C ../main
           cp scripts/analisi_agenti.py ../main/scripts/analisi_agenti.py
           echo "---- codice di main ----"
           python3 ../main/scripts/analisi_agenti.py state/copia.db prova

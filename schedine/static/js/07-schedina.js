@@ -273,6 +273,11 @@ async function submitUserSlip() {
   const token = await ensureSession();
   if (!token) { openAuthModal("login"); return; }
   const stNum = Number(String(stakeVal).replace(",", "."));
+  if (!Number.isFinite(stNum) || stNum <= 0) {
+    slipMsg = { err: true, text: "Inserisci un importo valido maggiore di 0 €." };
+    renderSlipBox();
+    return;
+  }
   if (sysCode) {
     const sp = calcSystemPreview(sysCode, CART, Number.isFinite(stNum) ? stNum : 0);
     if (sp && sp.unitStake < 0.10) {

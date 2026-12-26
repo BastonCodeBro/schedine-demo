@@ -45,8 +45,9 @@ COUNTRY = {
     "nzl": "Nuova Zelanda",
 }
 FINAL = {"STATUS_FULL_TIME", "STATUS_FINAL"}
-EXTRA = {"STATUS_FINAL_AET", "STATUS_FINAL_PEN", "STATUS_END_OF_EXTRATIME"}
-DEAD = {"STATUS_POSTPONED", "STATUS_CANCELED", "STATUS_ABANDONED", "STATUS_FORFEIT", "STATUS_SUSPENDED"}
+EXTRA = {"STATUS_FINAL_AET", "STATUS_FINAL_PEN", "STATUS_END_OF_EXTRATIME", "STATUS_FINAL_OT"}
+DEAD = {"STATUS_POSTPONED", "STATUS_CANCELED", "STATUS_CANCELLED", "STATUS_ABANDONED",
+        "STATUS_FORFEIT", "STATUS_SUSPENDED", "STATUS_WALKOVER", "STATUS_RETIRED"}
 
 
 _MAX_READ = 15_000_000
@@ -236,7 +237,15 @@ def _minute(disp):
 def parse_score(comp, status_name):
     """Punteggio a fine 90' e primo tempo dai dettagli dei gol. None se non affidabile."""
     teams = {t["team"]["id"]: t["homeAway"] for t in comp["competitors"]}
-    final = {t["homeAway"]: int(t.get("score") or 0) for t in comp["competitors"]}
+    final = {}
+    for t in comp["competitors"]:
+        raw_sc = t.get("score")
+        if raw_sc is None or str(raw_sc).strip() == "":
+            return None
+        try:
+            final[t["homeAway"]] = int(float(raw_sc))
+        except (TypeError, ValueError):
+            return None
     goals = []
     for d in comp.get("details") or []:
         if not d.get("scoringPlay") or d.get("shootout"):
@@ -377,7 +386,8 @@ class EspnProvider:
             self._sb_cache.clear()
         leagues = self._leagues()
         now = self.now()
-        days = [now + timedelta(days=d) for d in range(0, 8)]
+        start_d = -1 if now.hour < 7 else 0
+        days = [now + timedelta(days=d) for d in range(start_d, 8)]
         with ThreadPoolExecutor(max_workers=4) as pool:
             day_events = list(pool.map(self._scoreboard, days))
         seen = {}
@@ -630,10 +640,33 @@ class EspnProvider:
             a_sc = (rosters.get(f"t:{ev['extra'].get('away_id')}") or {}).get("p") or []
             sc_meta = add_scorer_markets(ev["odds"], lh, la, h_sc, a_sc)
             if sc_meta:
+                ev["extra"]["scorers_base"] = dict(sc_meta)
                 ev["extra"]["scorers"] = sc_meta
             self.db.upsert_event(ev, commit=False)
             stored += 1
         self.db.commit()
+        # Riapplica le formazioni ufficiali gia' salvate sui mercati marcatori appena rigenerati
+        try:
+            from ..markets import refresh_scorers_with_lineups
+            open_rows = self.db.q("SELECT id, extra_json, lineups_json FROM events WHERE status='open' AND lineups_json IS NOT NULL")
+            for row in open_rows:
+                ex = json.loads(row.get("extra_json") or "{}")
+                sc_now = ex.get("scorers") or {}
+                if sc_now and any(isinstance(v, dict) and v.get("xi") for v in sc_now.values()):
+                    continue
+                lu = json.loads(row["lineups_json"])
+                o_row = self.db.one("SELECT odds_json FROM event_odds WHERE event_id=?", (row["id"],))
+                if not o_row:
+                    continue
+                odds_d = json.loads(o_row["odds_json"])
+                new_meta = refresh_scorers_with_lineups(odds_d, ex, lu)
+                if new_meta is not None:
+                    ex["scorers"] = new_meta
+                    self.db.x("UPDATE event_odds SET odds_json=? WHERE event_id=?",
+                              (json.dumps(odds_d, separators=(",", ":")), row["id"]))
+                    self.db.x("UPDATE events SET extra_json=? WHERE id=?", (json.dumps(ex), row["id"]))
+        except Exception as _ign:
+            ignored("providers.espn._store.reapply_lineups", _ign)
         self.db.set_meta("espn_last", time.time())
         print(f"[espn] partite in programma con quote: {stored} (su {len(seen)} trovate; base delle quote: {by_src})")
         return True
@@ -670,15 +703,20 @@ class EspnProvider:
                     continue
                 try:
                     comp = e["competitions"][0]
+                    kick_ev = _kick_dt(e.get("date"))
+                    if _provisional_nil(comp, st.get("name")) and kick_ev and kick_ev + timedelta(hours=8) > self.now():
+                        continue
                     hc = next(t for t in comp["competitors"] if t["homeAway"] == "home")
                     ac = next(t for t in comp["competitors"] if t["homeAway"] == "away")
+                    if hc.get("score") is None or str(hc.get("score")).strip() == "" or ac.get("score") is None or str(ac.get("score")).strip() == "":
+                        continue
                     lid = e["uid"].split("~")[1].replace("l:", "")
                     sc_ht = parse_score(comp, st.get("name"))
                     hth = sc_ht.get("hth") if isinstance(sc_ht, dict) else None
                     hta = sc_ht.get("hta") if isinstance(sc_ht, dict) else None
                     rows.append(("espn-" + e["id"], e["date"][:10], lid, hc["team"]["id"], ac["team"]["id"],
                                  hc["team"]["displayName"], ac["team"]["displayName"],
-                                 int(hc.get("score") or 0), int(ac.get("score") or 0), hth, hta))
+                                 int(float(hc["score"])), int(float(ac["score"])), hth, hta))
                 except Exception as _ign:
                     ignored("providers.espn.collect_results", _ign)
                     continue
@@ -857,12 +895,10 @@ class EspnProvider:
                         if _provisional_nil(comp, name) and kick and kick + timedelta(hours=8) > now:
                             continue  # 0-0 "vuoto" appena finita: ESPN spesso lo corregge dopo, si aspetta
                         score = parse_score(comp, name)
-                        self.db.finish_event(due[e["id"]], score, status="finished" if score else "cancelled",
-                                             commit=False)
                         if score:
+                            self.db.finish_event(due[e["id"]], score, status="finished", commit=False)
                             done += 1
-                        else:
-                            cancelled += 1
+                        # Se score e' None (es. AET/PEN ancora senza dettagli gol) resta aperto fino a stale (4gg)
         if stale:
             # solo quelle ancora aperte dopo la ricerca: senza risultato dopo 4 giorni si rimborsano
             marks = ",".join("?" * len(stale))

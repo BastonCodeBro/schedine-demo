@@ -37,7 +37,12 @@ async function savePushSub(sub, code = null) {
 const NATIVE_PUSH = IS_NATIVE_APP && typeof window.CombiBetNative?.enablePush === "function";
 const NATIVE_PUSH_KEY = "combibet_native_push";
 let nativePushWaiter = null;
-window.__cbNativePush = r => { const w = nativePushWaiter; nativePushWaiter = null; if (w) w(r || {}); };
+window.__cbNativePush = r => {
+  const w = nativePushWaiter;
+  nativePushWaiter = null;
+  if (w) { w(r || {}); return; }
+  if (r?.ok && r?.token && ME) saveNativeToken(r.token).catch(() => {});
+};
 function nativePushCall(fn) {
   return new Promise(res => {
     if (nativePushWaiter) nativePushWaiter({ ok: false, state: "busy" });

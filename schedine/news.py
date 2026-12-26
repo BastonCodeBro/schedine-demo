@@ -144,20 +144,30 @@ def google_news(query, lang="en", gl=None, ceid=None, days=3, limit=8):
 
 
 def _load_sports_feeds():
+    now = time.time()
     with _FEED_LOCK:
-        now = time.time()
         if _FEED_CACHE["items"] and now - _FEED_CACHE["t"] < 45 * 60:
             return list(_FEED_CACHE["items"])
-        items = []
-        for src, url in SPORTS_RSS:
-            try:
-                xml = _get(url, timeout=8)
-                for title, line, link in _parse_rss_items(xml, limit=30, with_desc=True):
-                    items.append((f"[{src}] {line}", f"{title} {line}".lower(), link))
-            except Exception as _ign:
-                ignored("news._load_sports_feeds", _ign)
-                continue
-        _FEED_CACHE["t"] = now
+    # Fetch parallelo FUORI dal lock per evitare che 6 thread si blocchino per 40s in fila
+    items = []
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _one_feed(pair):
+        src, url = pair
+        out_f = []
+        try:
+            xml = _get(url, timeout=8)
+            for title, line, link in _parse_rss_items(xml, limit=30, with_desc=True):
+                out_f.append((f"[{src}] {line}", f"{title} {line}".lower(), link))
+        except Exception as _ign:
+            ignored("news._load_sports_feeds", _ign)
+        return out_f
+
+    with ThreadPoolExecutor(max_workers=min(6, len(SPORTS_RSS) or 1)) as pool:
+        for res in pool.map(_one_feed, SPORTS_RSS):
+            items.extend(res)
+    with _FEED_LOCK:
+        _FEED_CACHE["t"] = time.time()
         _FEED_CACHE["items"] = items
         return list(items)
 
@@ -168,15 +178,37 @@ def _team_tokens(name):
     return toks[:2] if toks else [name.lower()]
 
 
+_AMBIG_RSS_TOKENS = {"como", "nice", "real", "city", "united", "sporting", "roma", "inter", "lille", "paris"}
+
+
+def _rss_token_match(tok, low, full_name_low):
+    if not tok:
+        return False
+    # Per token ambigui richiediamo word-boundary e preferibilmente il nome completo o contesto squadra
+    if tok in _AMBIG_RSS_TOKENS:
+        if full_name_low and len(full_name_low) >= 6 and re.search(rf"\b{re.escape(full_name_low)}\b", low):
+            return True
+        if tok == "como" and re.search(r"\b(?:fc\s+como|como\s+1907|calcio\s+como|fabregas|nico\s+paz|serie\s+a)\b", low):
+            return bool(re.search(r"\bcomo\b", low))
+        if tok == "nice" and re.search(r"\b(?:ogc\s+nice|ligue\s+1|nizza)\b", low):
+            return bool(re.search(r"\bnice\b", low))
+        if tok == "inter" and re.search(r"\b(?:inter\s+milan|fc\s+inter|inter\s+miami|serie\s+a|inzaghi|chivu|nerazzurri)\b", low):
+            return bool(re.search(r"\binter\b", low))
+        return False
+    return bool(re.search(rf"(?<![a-z0-9àèéìòùáéíóúñçüäö]){re.escape(tok)}(?![a-z0-9àèéìòùáéíóúñçüäö])", low))
+
+
 def sports_rss_news(home, away, limit=5):
     items = _load_sports_feeds()
     if not items:
         return [], []
     ht = _team_tokens(home)
     at = _team_tokens(away)
+    h_low = str(home or "").strip().lower()
+    a_low = str(away or "").strip().lower()
     hits, urls = [], []
     for line, low, link in items:
-        if any(t in low for t in ht) or any(t in low for t in at):
+        if any(_rss_token_match(t, low, h_low) for t in ht) or any(_rss_token_match(t, low, a_low) for t in at):
             hits.append(line)
             if link and link not in urls:
                 urls.append(link)
@@ -228,8 +260,8 @@ def espn_summary(espn_id, home="", away=""):
 
     try:
         groups = (d.get("standings") or {}).get("groups") or []
-        if groups:
-            entries = ((groups[0].get("standings") or {}).get("entries")) or []
+        for grp in groups:
+            entries = ((grp.get("standings") or {}).get("entries")) or []
             total_teams = len(entries)
             for ent in entries:
                 st = {s.get("name"): s.get("displayValue") for s in ent.get("stats", [])}
@@ -412,6 +444,8 @@ def gather(event, cache=None):
         "standings_map": summ.get("standings_map", {}),
         "h2h_espn": summ.get("h2h"),
         "formazioni": summ.get("formazioni"),
+        "referee": summ.get("referee", ""),
+        "injuries": summ.get("injuries"),
         "notizie_espn": summ.get("notizie", []),
     }
     is_empty = not (out["notizie"] or out["notizie_espn"])

@@ -177,7 +177,8 @@ class TestDynamicModelRankingAndDiscovery(unittest.TestCase):
         self.db.set_meta("gemini_models", {"t": time.time(), "names": ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]})
         cfg = model_rank.chat_models_config(self.db)
         self.assertEqual(cfg["openrouter"][0], "baidu/ernie-5.5-flash-preview:free")
-        self.assertEqual(cfg["gemini"][0], "gemini-3.8-flash")
+        self.assertEqual(cfg["gemini"][0], "gemini-3.5-flash-lite")
+        self.assertIn("gemini-3.8-flash", cfg["gemini"])
         self.assertNotIn("gemini-4-hydrogen", cfg["gemini"])
 
     def test_weak_models_never_outrank_strong_models_and_aliases_dropped(self):
@@ -214,7 +215,7 @@ class TestDynamicModelRankingAndDiscovery(unittest.TestCase):
         ent = {"provider": "groq", "base": "https://api.groq.com/openai/v1", "env": "GROQ_API_KEY",
                "model": "qwen/qwen3.8-27b", "tag": "groq:qwen/qwen3.8-27b", "score": 20.0}
         with mock.patch.dict(os.environ, {"GROQ_API_KEY": "gsk_test"}), \
-                mock.patch("schedine.ai_agent._post", side_effect=err_large):
+                mock.patch("schedine.ai_agent._post_stream", side_effect=err_large):
             res = ai_agent._try_external(ent, "x" * 10000, "posts", "post", 60, [], lambda *a: paused.append(a), self.db)
         self.assertIsNone(res)
         self.assertEqual(paused, [])

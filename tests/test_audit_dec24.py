@@ -246,7 +246,7 @@ class TestExternalTimeoutBackoff(_TempDB):
             "tag": "nvidia:thinkingmachines/inkling-2-small", "score": 28.0,
         }
         with mock.patch.dict(os.environ, {"NVIDIA_API_KEY": "x"}), \
-                mock.patch("schedine.ai_agent._post", side_effect=TimeoutError("timed out")):
+                mock.patch("schedine.ai_agent._post_stream", side_effect=TimeoutError("timed out")):
             ai_agent._try_external(dict(ent), "p", "posts", "social", 60, [], lambda *a: None, self.db)
             t1 = self.db.get_meta("llm_role_skip")[ent["tag"]]["posts"] - time.time()
             ai_agent._try_external(dict(ent), "p", "posts", "social", 60, [], lambda *a: None, self.db)

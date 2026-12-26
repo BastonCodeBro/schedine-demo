@@ -85,7 +85,8 @@ self.addEventListener("fetch", (event) => {
           && !url.searchParams.has("pushlink")
         ) {
           const copy = resp.clone();
-          caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
+          const cacheKey = req.mode === "navigate" ? "./index.html" : req;
+          caches.open(CACHE_NAME).then((c) => c.put(cacheKey, copy)).catch(() => {});
         }
         return resp;
       })
@@ -112,7 +113,10 @@ self.addEventListener("push", (event) => {
     self.registration.showNotification(payload.title || "CombiBet", opts),
     // le pagine aperte aggiornano subito notifiche e saldo
     self.clients.matchAll({ type: "window", includeUncontrolled: true })
-      .then((cs) => cs.forEach((c) => c.postMessage({ type: "push", kind: payload.kind || "" }))),
+      .then((cs) => cs.forEach((c) => {
+        if (c.url && (c.url.includes("/admin.html") || c.url.includes("/privacy.html"))) return;
+        c.postMessage({ type: "push", kind: payload.kind || "" });
+      })),
   ]));
 });
 
@@ -132,7 +136,7 @@ self.addEventListener("notificationclick", (event) => {
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
       for (const c of clients) {
-        if (c.url && c.url.includes("/admin.html")) continue;
+        if (c.url && (c.url.includes("/admin.html") || c.url.includes("/privacy.html"))) continue;
         if ("focus" in c) {
           c.postMessage({ type: "open-notifs", nid: /^\d+$/.test(nid) && nid !== "1" ? nid : "" });
           return c.focus();

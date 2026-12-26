@@ -138,7 +138,7 @@ refresh(true).then(() => {
     switchView(startView, { fromPop: true });
   }
   // con l'app in secondo piano non si scarica nulla (batteria e dati); al ritorno si aggiorna subito
-  setInterval(() => { if (document.visibilityState === "visible") refresh(STATIC ? "auto" : ++n % 4 === 0); }, STATIC ? 60000 : 2000);
+  setInterval(() => { if (document.visibilityState === "visible") refresh(STATIC ? "auto" : ++n % 15 === 0); }, STATIC ? 60000 : 8000);
   setInterval(refreshCredits, 20000);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") { refreshCredits(); if (STATIC) refresh("auto"); }
@@ -224,7 +224,7 @@ refresh(true).then(() => {
     : /Windows/.test(ua) ? "Windows" : /Mac OS X|Macintosh/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "Altro";
   const osVer = os === "Android" ? m(/Android ([\d.]+)/) : os === "iOS" ? m(/OS (\d+[_\d]*)/).replace(/_/g, ".")
     : os === "Windows" ? m(/Windows NT ([\d.]+)/) : os === "macOS" ? m(/Mac OS X ([\d_]+)/).replace(/_/g, ".") : "";
-  const browser = /CombiBetApp\//.test(ua) ? "App CombiBet" : /EdgA?\//.test(ua) ? "Edge" : /SamsungBrowser/.test(ua) ? "Samsung Internet"
+  const browser = /CombiBet(?:App|Desktop)\//.test(ua) ? "App CombiBet" : /EdgA?\//.test(ua) ? "Edge" : /SamsungBrowser/.test(ua) ? "Samsung Internet"
     : /OPR\/|Opera/.test(ua) ? "Opera" : /FxiOS|Firefox\//.test(ua) ? "Firefox" : /CriOS|Chrome\//.test(ua) ? (/; wv\)/.test(ua) ? "WebView" : "Chrome")
     : /Safari\//.test(ua) ? "Safari" : "Altro";
   const browserVer = m(/(?:EdgA?|SamsungBrowser|OPR|Firefox|FxiOS|CriOS|Chrome|Version)\/(\d+)/);
@@ -232,14 +232,14 @@ refresh(true).then(() => {
     : /Mobi|iPhone|Android/.test(ua) ? "mobile" : "desktop";
   let model = os === "Android" ? m(/Android [\d.]+; (?:[a-z]{2}-[a-z]{2}; )?([^;)]+?)(?: Build|\))/i) : os === "iOS" ? (isIpad ? "iPad" : "iPhone") : "";
   if (model === "K") model = "";  // Chrome recente nasconde il modello nello user agent
-  const standalone = IS_NATIVE_APP || navigator.standalone === true || !!window.matchMedia?.("(display-mode: standalone)").matches;
-  const platform = IS_NATIVE_APP ? (os === "Android" ? "app-android" : os === "Windows" ? "app-windows" : "app")
+  const standalone = IS_PACKAGED_APP || navigator.standalone === true || !!window.matchMedia?.("(display-mode: standalone)").matches;
+  const platform = IS_DESKTOP_APP ? "app-windows" : IS_NATIVE_APP ? (os === "Android" ? "app-android" : "app")
     : standalone ? "pwa" : "web";
   const base = {
     sid, vid, platform, os, os_ver: osVer, browser, browser_ver: browserVer, device, model,
     screen: `${screen.width || 0}x${screen.height || 0}`, lang: navigator.language || "",
     tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "", standalone,
-    app_ver: m(/CombiBetApp\/([\d.]+)/) || "web",
+    app_ver: m(/CombiBetApp\/([\d.]+)/) || m(/CombiBetDesktop\/([\d.]+)/) || "web",
     referrer: refHost ? document.referrer.slice(0, 300) : "", ref_host: refHost,
     utm_source: qs.get("utm_source") || qs.get("ref") || "", utm_medium: qs.get("utm_medium") || "",
     utm_campaign: qs.get("utm_campaign") || "", landing: location.pathname + location.search.slice(0, 120),

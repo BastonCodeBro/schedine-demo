@@ -120,8 +120,8 @@ class TestDatabase(unittest.TestCase):
         tmp = tempfile.mkdtemp()
         try:
             db = DB(os.path.join(tmp, "t.db"))
-            db.conn.executescript("CREATE TABLE social_tries (key TEXT PRIMARY KEY, n INTEGER);"
-                                  "CREATE TABLE decision_cls (key TEXT PRIMARY KEY, at REAL, data TEXT);"
+            db.conn.executescript("CREATE TABLE IF NOT EXISTS social_tries (key TEXT PRIMARY KEY, n INTEGER);"
+                                  "CREATE TABLE IF NOT EXISTS decision_cls (key TEXT PRIMARY KEY, at REAL, data TEXT);"
                                   "INSERT INTO social_tries VALUES ('a', 1); INSERT INTO decision_cls VALUES ('b', 0, '{}');")
             db.set_meta("x", 1)
             db.wipe()

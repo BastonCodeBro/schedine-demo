@@ -611,7 +611,7 @@ async function fetchEuroleagueLiveDay(comp, pref, lid, name, dayYmd) {
   }
   return out;
 }
-function parseEspnTennisEvents(data, tour, dayYmd) {
+function parseEspnTennisEvents(data, tour, dayYmd, off = 0) {
   const out = [];
   const tourU = tour.toUpperCase();
   const targetDay = `${dayYmd.slice(0, 4)}-${dayYmd.slice(4, 6)}-${dayYmd.slice(6, 8)}`;
@@ -625,7 +625,7 @@ function parseEspnTennisEvents(data, tour, dayYmd) {
         const stType = comp?.status?.type || {};
         const state = stType.state || "pre";
         const cdate = String(comp.date || comp.startDate || ev.date || "");
-        if (state !== "in" && cdate.slice(0, 10) !== targetDay) continue;
+        if ((off !== 0 || state !== "in") && cdate.slice(0, 10) !== targetDay) continue;
         const comps = [...(comp.competitors || [])].sort((a, b) => Number(a.order ?? 9) - Number(b.order ?? 9));
         if (comps.length !== 2) continue;
         const p1 = comps[0]?.athlete?.displayName || "", p2 = comps[1]?.athlete?.displayName || "";
@@ -657,14 +657,149 @@ function parseEspnTennisEvents(data, tour, dayYmd) {
   }
   return out;
 }
-let liveLoading = false, liveReqSeq = 0, liveTodayYmd = "";
+let liveLoading = false, liveReqSeq = 0, liveTodayYmd = "", liveTodayDigest = "", liveBgLoading = false;
+function isFavLeague(country, league) {
+  const keys = Object.keys(FAV_LEAGUES || {});
+  if (!keys.length) return false;
+  const lgLow = String(league || "").toLowerCase();
+  const cLow = String(country || "").toLowerCase();
+  return keys.some(k => {
+    const f = FAV_LEAGUES[k];
+    if (!f) return false;
+    return String(f.league || "").toLowerCase() === lgLow && (!cLow || !f.country || String(f.country).toLowerCase() === cLow);
+  });
+}
+function pendingLiveSports() {
+  const sp = new Set();
+  for (const s of [...(ALLSLIPS || []), ...(MY_PENDING_SLIPS || [])]) {
+    if (s.status !== "pending") continue;
+    for (const l of (s.legs || s.user_legs || [])) {
+      if (l.status && l.status !== "pending") continue;
+      const eid = String(l.event_id || "");
+      if (eid.startsWith("espn-atp-") || eid.startsWith("espn-wta-")) sp.add("tennis");
+      else if (eid.startsWith("el-") || eid.startsWith("ec-") || /^espn-(nba|ncaab|wnba|ncaaw|gleague|nbl|fiba)-/.test(eid)) sp.add("basketball");
+      else sp.add("soccer");
+    }
+  }
+  return sp;
+}
+function applyTodayLiveScores(list, day) {
+  const now = Date.now();
+  if (liveTodayYmd && liveTodayYmd !== day) {
+    for (const k of Object.keys(LIVE_BY_ID)) delete LIVE_BY_ID[k];
+    for (const k of Object.keys(PREV_SCORES)) delete PREV_SCORES[k];
+    liveTodayDigest = "";
+  }
+  liveTodayYmd = day;
+  let liveCount = 0;
+  let scoreChanged = false;
+  const myLegsMap = myBetLegsByEvent();
+  for (const m of list) {
+    if (m.state === "in") liveCount++;
+    const prev = PREV_SCORES[m.id];
+    const prevM = LIVE_BY_ID[m.id];
+    if (!prevM || prevM.state !== m.state || prevM.h !== m.h || prevM.a !== m.a) scoreChanged = true;
+    if (prev && m.h != null && m.a != null && (m.h !== prev.h || m.a !== prev.a)) {
+      GOAL_FLASH.set(m.id, now + 15000);
+      const myLegs = myLegsMap.get(m.id) || [];
+      if (myLegs.length && (m.sport || "soccer") === "soccer") {
+        const scorer = (m.h > prev.h && m.a === prev.a) ? m.home : (m.a > prev.a && m.h === prev.h) ? m.away : `${m.home} – ${m.away}`;
+        const seenPicks = new Set();
+        for (const leg of myLegs) {
+          const pKey = `${leg.market}:${leg.selection}`;
+          if (seenPicks.has(pKey)) continue;
+          seenPicks.add(pKey);
+          const evRes = evalLiveLeg(leg.market, leg.selection, m.h, m.a);
+          const hint = evRes === true ? " · per ora presa ✅" : evRes === false ? " · per ora sotto ❌" : "";
+          const gid = myLegs.length === 1 ? `goal:${m.id}:${m.h}-${m.a}` : `goal:${m.id}:${m.h}-${m.a}:${pKey}`;
+          if (!GOAL_NOTIFS.some(x => x.id === gid)) {
+            const gItem = {
+              id: gid, kind: "goal", eventId: m.id, espnId: m.espn_id,
+              title: `⚽ Gol ${scorer}!`,
+              body: `${m.home} ${m.h}–${m.a} ${m.away} · La tua giocata: ${pickText(leg)}${hint}`,
+              created_at: new Date().toISOString(),
+            };
+            GOAL_NOTIFS.unshift(gItem);
+            saveGoalNotifs();
+            NOTIF_TOASTED.add(gid);
+            showToast(gItem);
+            renderNotifBadge();
+            if ($("notifModal") && !$("notifModal").hidden) renderNotifModal();
+            sendBrowserNotif(gItem.title, gItem.body, gid);
+          }
+        }
+      }
+    }
+    if (m.h != null && m.a != null) PREV_SCORES[m.id] = { h: m.h, a: m.a };
+    LIVE_BY_ID[m.id] = m;
+  }
+  const b = $("liveBadge");
+  if (b) { b.textContent = liveCount; b.hidden = liveCount === 0; }
+  if ($("liveDotM")) $("liveDotM").hidden = liveCount === 0;
+  return scoreChanged;
+}
 async function fetchLiveScoreboard(manual = false) {
   if (liveLoading && !manual) return;
+  const off = liveDayOffset;
+  const day = yyyymmdd(off);
+  const bgToday = !manual && activeView !== "live";
+  if (bgToday) {
+    if (liveBgLoading) return;
+    liveBgLoading = true;
+    try {
+      await loadLeagueMeta();
+      const todayDay = yyyymmdd(0);
+      const want = pendingLiveSports();
+      if (!want.size) return;
+      const reqs = [];
+      if (want.has("soccer")) {
+        reqs.push(fetch(`${ESPN_SB}?dates=${todayDay}&limit=1000`, { cache: "no-store" }).then(r => r.ok ? r.json() : null).then(d => (d?.events || []).map(parseEspnEvent)));
+      }
+      if (want.has("basketball")) {
+        for (const cfg of LIVE_BASKET_LEAGUES) {
+          reqs.push(fetch(`https://site.api.espn.com/apis/site/v2/sports/basketball/${cfg.slug}/scoreboard?dates=${todayDay}&limit=80`, { cache: "no-store" })
+            .then(r => r.ok ? r.json() : null)
+            .then(d => (d?.events || []).map(ev => parseEspnBasketEvent(ev, cfg))));
+        }
+        reqs.push(fetchEuroleagueLiveDay("E", "el", "euroleague", "Eurolega", todayDay));
+        reqs.push(fetchEuroleagueLiveDay("U", "ec", "eurocup", "EuroCup", todayDay));
+      }
+      if (want.has("tennis")) {
+        reqs.push(fetch("https://site.api.espn.com/apis/site/v2/sports/tennis/atp/scoreboard", { cache: "no-store" })
+          .then(r => r.ok ? r.json() : null).then(d => parseEspnTennisEvents(d, "atp", todayDay, 0)));
+        reqs.push(fetch("https://site.api.espn.com/apis/site/v2/sports/tennis/wta/scoreboard", { cache: "no-store" })
+          .then(r => r.ok ? r.json() : null).then(d => parseEspnTennisEvents(d, "wta", todayDay, 0)));
+      }
+      const settled = await Promise.allSettled(reqs);
+      const seenIds = new Set(), list = [];
+      for (const res of settled) {
+        if (res.status !== "fulfilled" || !Array.isArray(res.value)) continue;
+        for (const m of res.value) {
+          if (!m?.id || seenIds.has(m.id)) continue;
+          seenIds.add(m.id);
+          list.push(m);
+        }
+      }
+      if (!list.length) return;
+      const changed = applyTodayLiveScores(list, todayDay);
+      const digest = list.map(m => `${m.id}:${m.state}:${m.h}:${m.a}`).join("|");
+      const digestChanged = digest !== liveTodayDigest;
+      liveTodayDigest = digest;
+      if (changed || digestChanged) {
+        indexTeamLogos();
+        if (activeView === "dash") { loadFeed({ auto: true }); renderHot(); if (S && !storyState) renderAgents(S); }
+        if (activeView === "rank") { renderLeaderboard(); if (H) renderChart(H); }
+        else if (activeView === "dash" && $("miniLb")) renderMiniLb();
+        if (mmState && LIVE_BY_ID[mmState.eventId]) renderMatchModal();
+      }
+    } catch (e) {}
+    finally { liveBgLoading = false; }
+    return;
+  }
   const mySeq = ++liveReqSeq;
   liveLoading = true;
   try {
     await loadLeagueMeta();
-    const day = yyyymmdd(liveDayOffset), off = liveDayOffset;
     if (manual && activeView === "live" && !LIVE_MATCHES.length) $("liveList").innerHTML = `<div class="lv-empty">Carico le partite…</div>`;
     const reqs = [
       fetch(`${ESPN_SB}?dates=${day}&limit=1000`, { cache: "no-store" }).then(r => r.ok ? r.json() : null).then(d => (d?.events || []).map(parseEspnEvent)),
@@ -676,9 +811,9 @@ async function fetchLiveScoreboard(manual = false) {
       fetchEuroleagueLiveDay("E", "el", "euroleague", "Eurolega", day),
       fetchEuroleagueLiveDay("U", "ec", "eurocup", "EuroCup", day),
       fetch("https://site.api.espn.com/apis/site/v2/sports/tennis/atp/scoreboard", { cache: "no-store" })
-        .then(r => r.ok ? r.json() : null).then(d => parseEspnTennisEvents(d, "atp", day)),
+        .then(r => r.ok ? r.json() : null).then(d => parseEspnTennisEvents(d, "atp", day, off)),
       fetch("https://site.api.espn.com/apis/site/v2/sports/tennis/wta/scoreboard", { cache: "no-store" })
-        .then(r => r.ok ? r.json() : null).then(d => parseEspnTennisEvents(d, "wta", day)),
+        .then(r => r.ok ? r.json() : null).then(d => parseEspnTennisEvents(d, "wta", day, off)),
     ];
     const settled = await Promise.allSettled(reqs);
     if (off !== liveDayOffset || mySeq !== liveReqSeq) return;
@@ -692,66 +827,21 @@ async function fetchLiveScoreboard(manual = false) {
         list.push(m);
       }
     }
-    const now = Date.now();
+    let changed = true;
     if (liveDayOffset === 0) {
-      if (liveTodayYmd && liveTodayYmd !== day) {
-        for (const k of Object.keys(LIVE_BY_ID)) delete LIVE_BY_ID[k];
-        for (const k of Object.keys(PREV_SCORES)) delete PREV_SCORES[k];
-      }
-      liveTodayYmd = day;
-      let liveCount = 0;
-      const myLegsMap = myBetLegsByEvent();
-      for (const m of list) {
-        if (m.state === "in") liveCount++;
-        const prev = PREV_SCORES[m.id];
-        if (prev && m.h != null && m.a != null && (m.h !== prev.h || m.a !== prev.a)) {
-          GOAL_FLASH.set(m.id, now + 15000);
-          const myLegs = myLegsMap.get(m.id) || [];
-          if (myLegs.length && (m.sport || "soccer") === "soccer") {
-            const scorer = (m.h > prev.h && m.a === prev.a) ? m.home : (m.a > prev.a && m.h === prev.h) ? m.away : `${m.home} – ${m.away}`;
-            const seenPicks = new Set();
-            for (const leg of myLegs) {
-              const pKey = `${leg.market}:${leg.selection}`;
-              if (seenPicks.has(pKey)) continue;
-              seenPicks.add(pKey);
-              const evRes = evalLiveLeg(leg.market, leg.selection, m.h, m.a);
-              const hint = evRes === true ? " · per ora presa ✅" : evRes === false ? " · per ora sotto ❌" : "";
-              const gid = myLegs.length === 1 ? `goal:${m.id}:${m.h}-${m.a}` : `goal:${m.id}:${m.h}-${m.a}:${pKey}`;
-              if (!GOAL_NOTIFS.some(x => x.id === gid)) {
-                const gItem = {
-                  id: gid, kind: "goal", eventId: m.id, espnId: m.espn_id,
-                  title: `⚽ Gol ${scorer}!`,
-                  body: `${m.home} ${m.h}–${m.a} ${m.away} · La tua giocata: ${pickText(leg)}${hint}`,
-                  created_at: new Date().toISOString(),
-                };
-                GOAL_NOTIFS.unshift(gItem);
-                saveGoalNotifs();
-                NOTIF_TOASTED.add(gid);
-                showToast(gItem);
-                renderNotifBadge();
-                if ($("notifModal") && !$("notifModal").hidden) renderNotifModal();
-                sendBrowserNotif(gItem.title, gItem.body, gid);
-              }
-            }
-          }
-          // niente avvisi per le partite che non hai giocato (quelle degli agenti o solo seguite)
-        }
-        if (m.h != null && m.a != null) PREV_SCORES[m.id] = { h: m.h, a: m.a };
-        LIVE_BY_ID[m.id] = m;
-      }
-      const b = $("liveBadge");
-      if (b) { b.textContent = liveCount; b.hidden = liveCount === 0; }
-      if ($("liveDotM")) $("liveDotM").hidden = liveCount === 0;
+      changed = applyTodayLiveScores(list, day);
     }
     LIVE_MATCHES = list;
     indexTeamLogos();
     const st = $("liveStamp");
     if (st) st.textContent = `Aggiornato alle ${new Date().toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit", second: "2-digit" })} · si aggiorna da solo ogni 30 secondi`;
     if (activeView === "live" || manual) renderLive();
-    if (activeView === "dash") { loadFeed({ auto: true }); renderHot(); if (S && !storyState) renderAgents(S); }
-    // risultato finale appena arrivato: i saldi degli agenti in classifica si aggiornano subito
-    if (activeView === "rank") { renderLeaderboard(); if (H) renderChart(H); }
-    else if (activeView === "dash" && $("miniLb")) renderMiniLb();
+    if (changed) {
+      if (activeView === "dash") { loadFeed({ auto: true }); renderHot(); if (S && !storyState) renderAgents(S); }
+      // risultato finale appena arrivato: i saldi degli agenti in classifica si aggiornano subito
+      if (activeView === "rank") { renderLeaderboard(); if (H) renderChart(H); }
+      else if (activeView === "dash" && $("miniLb")) renderMiniLb();
+    }
     if (mmState && liveDayOffset === 0 && LIVE_BY_ID[mmState.eventId]) renderMatchModal();
   } catch (e) {
     if (manual && activeView === "live" && !LIVE_MATCHES.length) $("liveList").innerHTML = `<div class="lv-empty">Risultati non raggiungibili, riprovo tra poco.</div>`;

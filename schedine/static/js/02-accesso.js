@@ -6,28 +6,50 @@ function clearAuth() {
   localStorage.removeItem("schedine_auth"); renderAuthBar(); renderNotifBadge();
 }
 let refreshPromise = null;
+window.addEventListener("storage", e => {
+  if (e.key !== "schedine_auth") return;
+  try {
+    const next = e.newValue ? JSON.parse(e.newValue) : null;
+    if (!next) {
+      AUTH = null; ME = null; MY_PENDING_SLIPS = []; SB_NOTIFS = [];
+      renderAuthBar(); renderNotifBadge();
+    } else if (next.access_token) {
+      AUTH = next;
+    }
+  } catch (err) {}
+});
+async function _doRefreshSession() {
+  try {
+    const latest = JSON.parse(localStorage.getItem("schedine_auth") || "null");
+    if (latest && latest.refresh_token) AUTH = latest;
+  } catch (e) {}
+  if (!AUTH || !AUTH.refresh_token) return null;
+  if (AUTH.expires_at && Date.now() / 1000 <= AUTH.expires_at - 60) return AUTH.access_token;
+  try {
+    const r = await fetch(`${SB_URL}/auth/v1/token?grant_type=refresh_token`, {
+      method: "POST", headers: { ...sbHeaders(), "Content-Type": "application/json" },
+      body: JSON.stringify({ refresh_token: AUTH.refresh_token }),
+    });
+    if (!r.ok) {
+      if (r.status === 400 || r.status === 401) clearAuth();
+      return null;
+    }
+    const d = await r.json();
+    saveAuth({ access_token: d.access_token, refresh_token: d.refresh_token,
+               expires_at: Math.floor(Date.now() / 1000) + (d.expires_in || 3600), user: d.user });
+    return AUTH.access_token;
+  } catch (e) {
+    return (AUTH && AUTH.expires_at && Date.now() / 1000 < AUTH.expires_at) ? AUTH.access_token : null;
+  }
+}
 async function ensureSession() {
   if (!AUTH || !AUTH.refresh_token) return null;
   if (!AUTH.expires_at || Date.now() / 1000 > AUTH.expires_at - 60) {
     if (!refreshPromise) {
-      refreshPromise = (async () => {
-        try {
-          const r = await fetch(`${SB_URL}/auth/v1/token?grant_type=refresh_token`, {
-            method: "POST", headers: { ...sbHeaders(), "Content-Type": "application/json" },
-            body: JSON.stringify({ refresh_token: AUTH.refresh_token }),
-          });
-          if (!r.ok) {
-            if (r.status === 400 || r.status === 401) clearAuth();
-            return null;
-          }
-          const d = await r.json();
-          saveAuth({ access_token: d.access_token, refresh_token: d.refresh_token,
-                     expires_at: Math.floor(Date.now() / 1000) + (d.expires_in || 3600), user: d.user });
-          return AUTH.access_token;
-        } catch (e) {
-          return (AUTH && AUTH.expires_at && Date.now() / 1000 < AUTH.expires_at) ? AUTH.access_token : null;
-        }
-      })().finally(() => { refreshPromise = null; });
+      refreshPromise = (navigator.locks?.request
+        ? navigator.locks.request("combibet_auth_refresh", () => _doRefreshSession())
+        : _doRefreshSession()
+      ).finally(() => { refreshPromise = null; });
     }
     return refreshPromise;
   }
@@ -158,7 +180,7 @@ async function setReaction(key, emoji) {
   }
 }
 /* Selettore delle reazioni: si apre tenendo premuto (telefono) o restando col mouse su "Mi piace" (computer) */
-let RX_POP = null, rxHoldT = 0, rxHideT = 0, rxLongDone = false;
+let RX_POP = null, rxHoldT = 0, rxHideT = 0, rxLongDone = false, rxY0 = 0;
 function closeReactPicker() { if (RX_POP) { RX_POP.remove(); RX_POP = null; } }
 function openReactPicker(btn) {
   closeReactPicker();
@@ -180,11 +202,11 @@ document.addEventListener("pointerdown", e => {
   if (RX_POP && !e.target.closest(".rx-pop")) closeReactPicker();
   const b = e.target.closest?.("[data-rx]");
   if (!b || e.pointerType === "mouse") return;
-  rxLongDone = false; clearTimeout(rxHoldT);
+  rxLongDone = false; rxY0 = e.clientY; clearTimeout(rxHoldT);
   rxHoldT = setTimeout(() => { rxLongDone = true; navigator.vibrate?.(12); openReactPicker(b); }, 420);
 }, true);
 ["pointerup", "pointercancel"].forEach(ev => document.addEventListener(ev, () => clearTimeout(rxHoldT), true));
-document.addEventListener("pointermove", e => { if (e.pointerType !== "mouse" && Math.abs(e.movementY || 0) > 6) clearTimeout(rxHoldT); }, true);
+document.addEventListener("pointermove", e => { if (e.pointerType !== "mouse" && Math.abs(e.clientY - rxY0) > 10) clearTimeout(rxHoldT); }, true);
 document.addEventListener("contextmenu", e => { if (e.target.closest?.("[data-rx]")) e.preventDefault(); });
 document.addEventListener("pointerover", e => {
   if (e.pointerType !== "mouse") return;
@@ -375,6 +397,8 @@ function openAuthModal(mode = "login", { edit = false } = {}) {
   authMode = mode; authEdit = edit && mode === "profile";
   const profile = mode === "profile", signup = mode === "signup";
   if ($("authModal").hidden) overlayOpened();
+  if (emailConfirmT) { clearTimeout(emailConfirmT); emailConfirmT = 0; }
+  $("authForm").style.display = "grid";
   $("authErr").hidden = true; if ($("authOk")) $("authOk").hidden = true;
   $("authModal").hidden = false; syncBodyLock();
   $("authTitle").textContent = authEdit ? "Il tuo profilo" : profile ? "Benvenuto in CombiBet!" : "Area Giocatori";
@@ -538,7 +562,7 @@ async function startOAuthLogin(provider = "google") {
     const verifier = b64url(crypto.getRandomValues(new Uint8Array(48)));
     const challenge = b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
     localStorage.setItem(PKCE_KEY, JSON.stringify({ v: verifier, t: Date.now() }));
-    const redirect = IS_NATIVE_APP ? NATIVE_OAUTH_REDIRECT : location.origin + location.pathname;
+    const redirect = IS_PACKAGED_APP ? NATIVE_OAUTH_REDIRECT : location.origin + location.pathname;
     const qs = new URLSearchParams({ provider, redirect_to: redirect, code_challenge: challenge, code_challenge_method: "s256" });
     if (provider === "facebook") qs.set("scopes", "email public_profile");
     location.assign(`${SB_URL}/auth/v1/authorize?${qs}`);
@@ -739,6 +763,7 @@ $("onbSkip").onclick = () => {
   finishOnboarding();
 };
 /* Link di conferma dell'email (?conferma=...): conferma l'account ed entra subito */
+let emailConfirmT = 0;
 async function handleEmailConfirm() {
   const url = new URL(location.href);
   const tokenHash = url.searchParams.get("conferma");
@@ -760,12 +785,15 @@ async function handleEmailConfirm() {
     $("authOk").textContent = "Email confermata: il tuo account è attivo, buon divertimento!";
     $("authOk").hidden = false;
     $("authTitle").textContent = "Benvenuto in CombiBet!";
-    setTimeout(() => { $("authForm").style.display = "grid"; closeAuthModal(); }, 2500);
+    if (emailConfirmT) clearTimeout(emailConfirmT);
+    emailConfirmT = setTimeout(() => { emailConfirmT = 0; $("authForm").style.display = "grid"; closeAuthModal(); }, 2500);
   } catch (err) {
     showAuthError("Il link di conferma è scaduto o è già stato usato. Se non riesci ad accedere, registrati di nuovo con la stessa email per riceverne uno nuovo.");
   }
 }
 function closeAuthModal(fromPop = false) {
+  if (emailConfirmT) { clearTimeout(emailConfirmT); emailConfirmT = 0; }
+  if ($("authForm")) $("authForm").style.display = "grid";
   if ($("authModal").hidden) return;
   $("authModal").hidden = true; syncBodyLock();
   if (!fromPop) overlayClosed();

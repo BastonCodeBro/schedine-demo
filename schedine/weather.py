@@ -139,10 +139,30 @@ _DISAMBIG = {
 }
 # Chiavi squadra valide solo se il paese coincide (evita Inter Miami->Milano, Sporting Gijon->Lisbona, QPR->Glasgow, Wigan Athletic->Bilbao)
 _COUNTRY_GUARD = {
-    "inter": ("italia", "italy", ""),
-    "sporting": ("portogallo", "portugal", ""),
-    "rangers": ("scozia", "scotland", "uk", ""),
-    "athletic": ("spagna", "spain", ""),
+    "inter": ("italia", "italy", "europa", "europe", ""),
+    "sporting": ("portogallo", "portugal", "europa", "europe", ""),
+    "rangers": ("scozia", "scotland", "uk", "europa", "europe", ""),
+    "athletic": ("spagna", "spain", "europa", "europe", ""),
+}
+
+_COUNTRY_ALIASES = {
+    "italia": ("it", "italy", "italia"), "italy": ("it", "italy", "italia"),
+    "spagna": ("es", "spain", "spaña", "spagna", "españa"), "spain": ("es", "spain", "spagna", "españa"),
+    "inghilterra": ("gb", "uk", "united kingdom", "england"), "england": ("gb", "uk", "united kingdom", "england"),
+    "germania": ("de", "germany", "deutschland", "germania"), "germany": ("de", "germany", "deutschland"),
+    "francia": ("fr", "france", "francia"), "france": ("fr", "france"),
+    "portogallo": ("pt", "portugal", "portogallo"), "portugal": ("pt", "portugal"),
+    "olanda": ("nl", "netherlands", "olanda"), "netherlands": ("nl", "netherlands"),
+    "brasile": ("br", "brazil", "brasile"), "brazil": ("br", "brazil"),
+    "argentina": ("ar", "argentina"),
+    "turchia": ("tr", "turkey", "türkiye", "turchia"), "turkey": ("tr", "turkey", "türkiye"),
+    "grecia": ("gr", "greece", "grecia"), "greece": ("gr", "greece"),
+    "scozia": ("gb", "scotland", "united kingdom"), "scotland": ("gb", "scotland", "united kingdom"),
+    "belgio": ("be", "belgium", "belgio"), "belgium": ("be", "belgium"),
+    "svizzera": ("ch", "switzerland", "svizzera"), "switzerland": ("ch", "switzerland"),
+    "austria": ("at", "austria"),
+    "stati uniti": ("us", "usa", "united states"), "usa": ("us", "usa", "united states"),
+    "messico": ("mx", "mexico", "messico"), "mexico": ("mx", "mexico"),
 }
 
 
@@ -161,7 +181,7 @@ def resolve_coords(city, country, home_team, db, geo_cache=None):
         low = raw.lower()
         if not low:
             continue
-        if "as monaco" in low or (low == "monaco" and ctry in ("francia", "france", "monaco")):
+        if "as monaco" in low or (low == "monaco" and ctry in ("francia", "france", "monaco", "europa", "europe")):
             return 43.728, 7.416, city_s or "Monaco"
         if (low, ctry) in _DISAMBIG:
             lat, lon = _DISAMBIG[(low, ctry)]
@@ -208,8 +228,20 @@ def resolve_coords(city, country, home_team, db, geo_cache=None):
     fetched_ok = False
     try:
         q = urllib.parse.quote(query)
-        data = _http_json(f"https://geocoding-api.open-meteo.com/v1/search?name={q}&count=1&language=it&format=json", timeout=5)
-        res = (data.get("results") or [None])[0]
+        data = _http_json(f"https://geocoding-api.open-meteo.com/v1/search?name={q}&count=5&language=it&format=json", timeout=5)
+        results = data.get("results") or []
+        res = None
+        if results:
+            aliases = _COUNTRY_ALIASES.get(ctry) or ((ctry,) if ctry and ctry not in ("europa", "europe", "world") else ())
+            if aliases:
+                for cand in results:
+                    cc = str(cand.get("country_code") or "").lower()
+                    cn = str(cand.get("country") or "").lower()
+                    if cc in aliases or any(a in cn for a in aliases if len(a) > 2):
+                        res = cand
+                        break
+            if res is None:
+                res = results[0]
         val = (round(float(res["latitude"]), 3), round(float(res["longitude"]), 3), res.get("name") or query) if res else None
         fetched_ok = True
     except Exception as e:
@@ -221,6 +253,8 @@ def resolve_coords(city, country, home_team, db, geo_cache=None):
         with _GEO_LOCK:
             if geo_cache is not None:
                 geo_cache[cache_key] = entry
+                if isinstance(geo_cache, dict):
+                    geo_cache["__dirty__"] = True
             else:
                 gcache = db.get_meta("geo_cache") or {}
                 if len(gcache) > 500:
@@ -298,8 +332,58 @@ def fetch_match_weather(ev, db, geo_cache=None, weather_cache=None):
     }
 
 
+def _parse_hourly_forecast(data):
+    hourly = (data or {}).get("hourly") or {}
+    times = hourly.get("time") or []
+    temps = hourly.get("temperature_2m") or []
+    rains = hourly.get("precipitation") or []
+    winds = hourly.get("wind_speed_10m") or []
+    codes = hourly.get("weather_code") or []
+    forecast = {}
+    for i, ts in enumerate(times):
+        forecast[str(ts)[:13]] = [
+            round(float(temps[i]), 1) if i < len(temps) and temps[i] is not None else None,
+            round(float(rains[i]), 1) if i < len(rains) and rains[i] is not None else 0.0,
+            round(float(winds[i]), 1) if i < len(winds) and winds[i] is not None else 0.0,
+            int(codes[i]) if i < len(codes) and codes[i] is not None else 0,
+        ]
+    return forecast
+
+
+def _fetch_forecasts_batch(coords_list, weather_cache, now):
+    """Scarica in poche chiamate multi-coordinata le previsioni mancanti (max 25 coordinate per richiesta)."""
+    unique = []
+    seen = set()
+    for lat, lon in coords_list:
+        wkey = f"{round(lat, 1)},{round(lon, 1)}"
+        entry = weather_cache.get(wkey)
+        if wkey in seen or (entry and now - entry.get("t", 0) < CACHE_TTL):
+            continue
+        seen.add(wkey)
+        unique.append((wkey, round(lat, 2), round(lon, 2)))
+    dirty = False
+    for i in range(0, len(unique), 25):
+        chunk = unique[i:i + 25]
+        lats = ",".join(str(x[1]) for x in chunk)
+        lons = ",".join(str(x[2]) for x in chunk)
+        url = (
+            f"https://api.open-meteo.com/v1/forecast?latitude={lats}&longitude={lons}"
+            "&hourly=temperature_2m,precipitation,wind_speed_10m,weather_code&timezone=UTC&forecast_days=7"
+        )
+        try:
+            payload = _http_json(url, timeout=10)
+            items = payload if isinstance(payload, list) else [payload]
+            for (wkey, _la, _lo), item in zip(chunk, items):
+                if isinstance(item, dict) and item.get("hourly"):
+                    weather_cache[wkey] = {"t": now, "data": _parse_hourly_forecast(item)}
+                    dirty = True
+        except Exception as e:
+            print(f"[meteo] batch forecast ({len(chunk)} coord): {type(e).__name__}: {e}")
+    return dirty
+
+
 def batch_weather(db, events, limit=40, horizon_h=72):
-    """Recupera il meteo per le partite Core League imminenti. Fallimento silenzioso."""
+    """Recupera il meteo per le partite Core League imminenti con chiamate Open-Meteo accorpate."""
     now_dt = datetime.now(timezone.utc)
     lo = (now_dt - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M")
     hi = (now_dt + timedelta(hours=horizon_h)).strftime("%Y-%m-%dT%H:%M")
@@ -310,26 +394,53 @@ def batch_weather(db, events, limit=40, horizon_h=72):
     if not targets:
         return {}
     geo_cache = dict(db.get_meta("geo_cache") or {})
-    geo_orig = len(geo_cache)
     now = time.time()
     weather_cache = {k: v for k, v in (db.get_meta("weather_cache") or {}).items() if now - v.get("t", 0) < CACHE_TTL}
-    w_orig = set(weather_cache)
-    out = {}
+    resolved = {}
     with ThreadPoolExecutor(max_workers=4) as pool:
-        futs = {pool.submit(fetch_match_weather, ev, db, geo_cache, weather_cache): ev["id"] for ev in targets}
+        futs = {
+            pool.submit(
+                resolve_coords,
+                (ev.get("extra") or {}).get("venue_city"),
+                (ev.get("extra") or {}).get("venue_country") or ev.get("country"),
+                ev.get("home"),
+                db,
+                geo_cache,
+            ): ev
+            for ev in targets
+        }
         for fut in as_completed(futs):
-            eid = futs[fut]
+            ev = futs[fut]
             try:
-                w = fut.result()
-                if w:
-                    out[eid] = w
+                c = fut.result()
+                if c:
+                    resolved[ev["id"]] = c
             except Exception as e:
-                print(f"[meteo] previsione non riuscita: {type(e).__name__}: {e}")
-    # Un solo salvataggio per cache alla fine del batch invece di scritture ad ogni partita
-    if len(geo_cache) != geo_orig:
+                print(f"[meteo] geocoding non riuscito per {ev.get('home')}: {type(e).__name__}: {e}")
+
+    w_dirty = _fetch_forecasts_batch([(c[0], c[1]) for c in resolved.values()], weather_cache, now)
+    out = {}
+    for ev in targets:
+        c = resolved.get(ev["id"])
+        if not c:
+            continue
+        kick_str = str(ev.get("kickoff") or "")[:13]
+        wkey = f"{round(c[0], 1)},{round(c[1], 1)}"
+        entry = weather_cache.get(wkey)
+        row = (entry.get("data") or {}).get(kick_str) if entry else None
+        if not row:
+            continue
+        temp_c, rain_mm, wind_kmh, code = row
+        label, icon, adverse = _describe_wmo(code, rain_mm or 0.0, wind_kmh or 0.0)
+        out[ev["id"]] = {
+            "temp_c": temp_c, "rain_mm": rain_mm, "wind_kmh": wind_kmh,
+            "code": code, "label": label, "icon": icon, "adverse": adverse, "city": c[2],
+        }
+    geo_dirty = bool(geo_cache.pop("__dirty__", False))
+    if geo_dirty:
         if len(geo_cache) > 500:
             geo_cache = dict(list(geo_cache.items())[-300:])
         db.set_meta("geo_cache", geo_cache)
-    if set(weather_cache) != w_orig:
+    if w_dirty:
         db.set_meta("weather_cache", weather_cache)
     return out

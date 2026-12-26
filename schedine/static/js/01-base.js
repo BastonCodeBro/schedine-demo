@@ -6,6 +6,7 @@ const PUBLIC_URL = "https://bastoncodebro.github.io/schedine-demo/";
 const IS_DESKTOP_APP = /CombiBetDesktop\//.test(navigator.userAgent || "");
 const IS_ANDROID_APP = /CombiBetApp\//.test(navigator.userAgent || "") && /Android/i.test(navigator.userAgent || "");
 const IS_NATIVE_APP = IS_ANDROID_APP;
+const IS_PACKAGED_APP = IS_NATIVE_APP || IS_DESKTOP_APP;
 const safeJson = r => r.json().catch(() => ({}));
 let RELOAD_CFG = { threshold: 50, amount: 250, cooldown_days: 7 };
 const COLORS = { value: "#047857", favoriti: "#6D28D9", goal: "#C2410C", ia: "#1D4ED8", caos: "#BE185D", decision: "#0E7490",
@@ -621,11 +622,12 @@ function copyDeepLink(url, btn) {
   const u = String(url || location.href);
   const done = () => {
     if (btn) {
-      const prev = btn.textContent;
+      if (!btn.dataset.origTxt) btn.dataset.origTxt = btn.textContent;
+      clearTimeout(Number(btn.dataset.resetT || 0));
       btn.textContent = "✓ Copiato";
-      setTimeout(() => { btn.textContent = prev; }, 1600);
+      btn.dataset.resetT = String(setTimeout(() => { btn.textContent = btn.dataset.origTxt; }, 1600));
     }
-    if (typeof showToast === "function") showToast("Link copiato negli appunti!");
+    if (typeof showToast === "function") showToast({ kind: "system", title: "Link copiato negli appunti!", body: "" });
   };
   if (navigator.clipboard?.writeText) navigator.clipboard.writeText(u).then(done).catch(() => { try { prompt("Copia link:", u); } catch (e) {} });
   else { try { prompt("Copia link:", u); } catch (e) {} }
@@ -815,6 +817,7 @@ function evalLiveLeg(market, sel, h, a) {
   if (market === "DNB") return h === a ? null : (sel === "1" ? h > a : a > h);
   if (market.startsWith("OU")) {
     const line = parseFloat(market.slice(2));
+    if (tot === line) return null;
     return sel === "Over" ? tot > line : tot < line;
   }
   if (market === "GGNG") return sel === "GG" ? (h > 0 && a > 0) : !(h > 0 && a > 0);
@@ -846,11 +849,14 @@ let SLIPS_GEN = "";  // giro del motore a cui appartengono le schedine in memori
 function liveLegStatus(l) {
   if (l.status && l.status !== "pending") return l.status;
   const m = LIVE_BY_ID[l.event_id];
-  if (!m || m.state !== "post" || !FINAL_90.has(m.statusName) || m.h == null || m.a == null) return "pending";
+  const sp = String(l.sport || m?.sport || "soccer");
+  const isFinal = m && m.state === "post" && (FINAL_90.has(m.statusName) || (sp !== "soccer" && m.statusName === "STATUS_FINAL_OT"));
+  if (!isFinal || m.h == null || m.a == null) return "pending";
   const mk = String(l.market || ""), sel = String(l.selection || "");
   if (mk === "DNB" && m.h === m.a) return "void";
   const ah = mk.match(/^AH([+-]\d+(?:\.\d+)?)$/);
   if (ah && m.h + Number(ah[1]) === m.a) return "void";
+  if (mk.startsWith("OU") && (m.h + m.a) === parseFloat(mk.slice(2))) return "void";
   const r = evalLiveLeg(mk, sel, m.h, m.a);
   return r === true ? "won" : r === false ? "lost" : "pending";
 }

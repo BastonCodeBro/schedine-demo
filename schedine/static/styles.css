@@ -197,7 +197,7 @@ h2 small { font-size: 13px; color: var(--muted); font-weight: 500; }
 /* reazioni stile social */
 .soc-sum { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 30px; padding: 0 4px 6px; margin-bottom: 4px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--muted); }
 .soc-sum:empty { display: none; }
-.rx-sum { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; padding: 0; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; }
+.rx-sum { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; border: 0; background: none; padding: 0; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; max-width: 100%; }
 span.rx-sum { cursor: default; }
 .rx-sum:hover span:last-child { text-decoration: underline; }
 .rx-ics { display: inline-flex; }

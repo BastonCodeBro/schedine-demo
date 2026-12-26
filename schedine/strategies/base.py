@@ -12,9 +12,13 @@ SHARP_BOOKS = ("Pinnacle",)
 DK = "DraftKings"   # quote ESPN in tempo reale (le altre sono una fotografia giornaliera)
 
 
-def _sharp_probs(sels):
+def _sharp_probs(sels, mkt=""):
     """Probabilita' 'giuste' di un mercato dai bookmaker sharp (Pinnacle, poi exchange) con power method."""
     names = list(sels)
+    from ..markets import MARKETS
+    expected_n = len(MARKETS[mkt].sels) if mkt in MARKETS else (3 if mkt in ("1X2", "DC", "HT1X2") else 2)
+    if len(names) < expected_n:
+        return None, None
     for group in (SHARP_BOOKS, None):
         books = [b for b in set().union(*[set(v) for v in sels.values()])
                  if (b in group if group else "(exchange)" in b)]
@@ -59,7 +63,7 @@ def build_candidates(events):
     for ev in events:
         fair = consensus_probabilities(ev["odds"])
         for mkt, sels in ev["odds"].items():
-            sharp, src = _sharp_probs(sels) if is_exclusive(mkt) and len(sels) > 1 else (None, None)
+            sharp, src = _sharp_probs(sels, mkt) if is_exclusive(mkt) and len(sels) > 1 else (None, None)
             for sel, books in sels.items():
                 p = fair.get(mkt, {}).get(sel)
                 if not p or not books:
@@ -336,7 +340,9 @@ def _view_probs(c, p_view, cache, min_delta=0.008):
     key = (c.event["id"], c.market, c.sel, round(delta, 3))
     if key in cache:
         return cache[key]
-    p0 = (market_probabilities(lh, la).get(c.market) or {}).get(c.sel)
+    ht_sh = ex.get("ht_share", 0.45)
+    rho_v = ex.get("rho", -0.08)
+    p0 = (market_probabilities(lh, la, ht_share=ht_sh, rho=rho_v).get(c.market) or {}).get(c.sel)
     if p0 is None:
         cache[key] = None
         return None
@@ -354,7 +360,7 @@ def _view_probs(c, p_view, cache, min_delta=0.008):
         return lh, la * e
 
     def _with_scorers(l_h, l_a):
-        probs = market_probabilities(l_h, l_a)
+        probs = market_probabilities(l_h, l_a, ht_share=ht_sh, rho=rho_v)
         sc_meta = ex.get("scorers") or {}
         if sc_meta:
             probs["SCORER"] = {
@@ -370,7 +376,7 @@ def _view_probs(c, p_view, cache, min_delta=0.008):
     lo, hi = (0.0, 0.8) if sgn > 0 else (-0.8, 0.0)
     for _ in range(14):
         mid = (lo + hi) / 2
-        p = market_probabilities(*lam(mid))[c.market][c.sel]
+        p = market_probabilities(*lam(mid), ht_share=ht_sh, rho=rho_v)[c.market][c.sel]
         if (p < target) == (sgn > 0):
             lo = mid
         else:
@@ -418,7 +424,7 @@ def _family_penalty(ctx, bot_id, market):
 
 
 def _express(bot_id, c, p, ev, sm, ctx, mcache, *, odds_rng, p_rng, min_ev, exclude=(), max_ratio=1.3,
-             align=0.01, min_delta=0.008, p_weight=0.0, commit=False):
+             align=0.01, min_delta=0.008, p_weight=0.0, commit=False, real_only=False):
     """Sceglie il mercato con cui giocare la stessa lettura della partita.
 
     c, p, ev, sm: la selezione trovata dal portafoglio sul mercato principale. Restituisce
@@ -436,6 +442,8 @@ def _express(bot_id, c, p, ev, sm, ctx, mcache, *, odds_rng, p_rng, min_ev, excl
         base = _view_probs(c, c.sharp or c.prob, ctx["_view_cache"], min_delta=0.0) if ex.get("lh") else None
         for a in (ctx.get("by_event") or {}).get(eid, ()):
             if a.market == c.market:
+                continue
+            if real_only and not a.real:
                 continue
             pv = (view.get(a.market) or {}).get(a.sel)
             pm = a.sharp or a.prob

@@ -40,5 +40,9 @@ Root: HKCU; Subkey: "Software\Classes\combibet"; ValueType: string; ValueName: "
 Root: HKCU; Subkey: "Software\Classes\combibet\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\CombiBet.exe"",0"
 Root: HKCU; Subkey: "Software\Classes\combibet\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\CombiBet.exe"" ""%1"""
 
+[UninstallDelete]
+Type: filesandordirs; Name: "{localappdata}\CombiBet\WebView2Data"
+Type: files; Name: "{localappdata}\CombiBet\update_check.txt"
+
 [Run]
 Filename: "{app}\CombiBet.exe"; Description: "{cm:LaunchProgram,CombiBet}"; Flags: nowait postinstall skipifsilent

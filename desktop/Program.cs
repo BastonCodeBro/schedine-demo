@@ -304,7 +304,6 @@ internal static class Program
                     var age = DateTime.UtcNow - File.GetLastWriteTimeUtc(stampFile);
                     if (age.TotalHours < 24) return;
                 }
-                File.WriteAllText(stampFile, DateTime.UtcNow.ToString("O"));
 
                 using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
                 http.DefaultRequestHeaders.UserAgent.ParseAdd($"CombiBetDesktop/{GetAppVersion()}");
@@ -313,28 +312,52 @@ internal static class Program
                 if (!resp.IsSuccessStatusCode) return;
 
                 string body = await resp.Content.ReadAsStringAsync();
+                File.WriteAllText(stampFile, DateTime.UtcNow.ToString("O"));
                 if (!(new JavaScriptSerializer().DeserializeObject(body) is Dictionary<string, object> rel)) return;
                 string tag = (rel.TryGetValue("tag_name", out var tEl) ? tEl as string ?? "" : "").Trim();
                 string htmlUrl = (rel.TryGetValue("html_url", out var uEl) ? uEl as string : null)
                     ?? "https://github.com/BastonCodeBro/schedine-demo/releases/latest";
+                if (rel.TryGetValue("assets", out var aObj) && aObj is object[] assets)
+                {
+                    foreach (var item in assets)
+                    {
+                        if (item is Dictionary<string, object> a
+                            && a.TryGetValue("name", out var nEl) && string.Equals(nEl as string, "versions.json", StringComparison.Ordinal)
+                            && a.TryGetValue("browser_download_url", out var dlEl) && dlEl is string vUrl
+                            && Uri.TryCreate(vUrl, UriKind.Absolute, out var vUri)
+                            && HasAllowedPrefix(vUri, GithubHost, GithubRepoPrefix, ignoreCasePath: true))
+                        {
+                            try
+                            {
+                                string vBody = await http.GetStringAsync(vUri);
+                                if (new JavaScriptSerializer().DeserializeObject(vBody) is Dictionary<string, object> vj
+                                    && vj.TryGetValue("windows", out var wv) && wv is string ws && !string.IsNullOrWhiteSpace(ws))
+                                {
+                                    tag = ws.Trim();
+                                }
+                            }
+                            catch { }
+                            break;
+                        }
+                    }
+                }
                 if (string.IsNullOrEmpty(tag) || CompareSemver(tag, GetAppVersion()) <= 0) return;
 
                 if (IsDisposed || !IsHandleCreated) return;
                 BeginInvoke(new Action(() =>
                 {
+                    if (IsDisposed) return;
                     var res = MessageBox.Show(
                         this,
                         $"È disponibile CombiBet {tag} (versione attuale: {GetAppVersion()}).\nVuoi aprire la pagina di download?",
                         "Aggiornamento disponibile",
                         MessageBoxButtons.YesNo,
                         MessageBoxIcon.Information);
-                    if (res == DialogResult.Yes)
+                    if (res == DialogResult.Yes
+                        && Uri.TryCreate(htmlUrl, UriKind.Absolute, out var safeUri)
+                        && IsAllowedExternal(safeUri))
                     {
-                        try
-                        {
-                            Process.Start(new ProcessStartInfo(htmlUrl) { UseShellExecute = true });
-                        }
-                        catch { }
+                        OpenExternal(safeUri);
                     }
                 }));
             }
@@ -415,7 +438,9 @@ internal static class Program
             base.OnHandleCreated(e);
             try
             {
-                int dark = 1;
+                using var pKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+                int isLight = pKey?.GetValue("AppsUseLightTheme") is int lv ? lv : 1;
+                int dark = isLight == 0 ? 1 : 0;
                 DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int));
             }
             catch
@@ -480,7 +505,8 @@ internal static class Program
 
                 core.PermissionRequested += (_, args) =>
                 {
-                    if (args.PermissionKind == CoreWebView2PermissionKind.Microphone
+                    if ((args.PermissionKind == CoreWebView2PermissionKind.Microphone
+                            || args.PermissionKind == CoreWebView2PermissionKind.Notifications)
                         && Uri.TryCreate(args.Uri, UriKind.Absolute, out var pu)
                         && IsAllowedInApp(pu))
                     {

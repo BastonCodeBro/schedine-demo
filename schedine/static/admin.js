@@ -458,7 +458,23 @@ function sortable(tableEl, rows, cols, rowHtml, onClick) {
 const D = { ov: null, users: [], sessions: [], api: null, content: null, settings: {}, runs: null, bots: [], days: 30,
   extra: null, state: null, botSlips: [], social: [], follows: [], ins: null };
 const pub = name => fetch(`data/${name}?t=${Date.now()}`, { cache: "no-store" }).then(r => r.ok ? r.json() : null);
+function unpackCompactSlips(d) {
+  if (Array.isArray(d)) return d;
+  const ev = d?.events || {};
+  return (d?.slips || []).map(s => ({
+    ...s,
+    legs: (s.legs || []).map(({ _no, ...l }) => {
+      const leg = { slip_id: s.id, ...(ev[l.event_id] || {}), ...l };
+      for (const k of _no || []) delete leg[k];
+      return leg;
+    }),
+  }));
+}
+let loadSeq = 0;
+let trafficFilter = { q: "", f: "all" };
+let gameFilter = { s: "all", q: "" };
 async function loadAll() {
+  const seq = ++loadSeq;
   D.days = Number($("period").value) || 30;
   $("reload").disabled = true; $("updated").textContent = "Carico i dati…";
   const res = await Promise.allSettled([
@@ -471,11 +487,12 @@ async function loadAll() {
     worker("/admin/runs"),
     pub("state.json"),
     rpc("admin_extra", { p_days: D.days }),
-    pub("slips.json"),
+    pub("slips_compact.json").then(d => d ? unpackCompactSlips(d) : pub("slips.json")).catch(() => pub("slips.json")),
     pub("social.json"),
     pub("follows.json"),
     rpc("admin_insights", { p_days: D.days }),
   ]);
+  if (seq !== loadSeq) return;
   const val = (i, d) => res[i].status === "fulfilled" ? res[i].value : (console.warn(res[i].reason), d);
   D.ov = val(0, null); D.users = val(1, []) || []; D.sessions = val(2, []) || []; D.api = val(3, null);
   D.content = val(4, null); D.runs = val(6, null);
@@ -495,7 +512,13 @@ async function loadAll() {
 }
 function renderAll() {
   const fns = { overview: renderOverview, users: renderUsers, traffic: renderTraffic, agents: renderAgents, api: renderApi, game: renderGame, settings: renderSettings, audit: renderAudit };
-  for (const [k, fn] of Object.entries(fns)) { try { fn(); } catch (e) { console.error(k, e); $("tab-" + k).innerHTML = `<div class="card err">Errore nel disegnare questa sezione: ${esc(e.message)}</div>`; } }
+  const ae = document.activeElement;
+  const editingIn = ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.tagName === "SELECT");
+  for (const [k, fn] of Object.entries(fns)) {
+    const secEl = $("tab-" + k);
+    if (editingIn && secEl && secEl.contains(ae)) continue;
+    try { fn(); } catch (e) { console.error(k, e); secEl.innerHTML = `<div class="card err">Errore nel disegnare questa sezione: ${esc(e.message)}</div>`; }
+  }
 }
 
 // ------------------------------------------------------------------ Panoramica
@@ -1080,8 +1103,12 @@ function renderTraffic() {
     <div class="toolbar"><input class="in" id="sQ" type="search" placeholder="Filtra per nome, città, modello, browser…" aria-label="Filtra sessioni">
       <select class="in" id="sF"><option value="all">Tutti</option><option value="users">Solo iscritti</option><option value="anon">Solo anonimi</option></select></div>
     <div id="sTbl"></div>`;
+  $("sQ").value = trafficFilter.q;
+  $("sF").value = trafficFilter.f;
   const draw = () => {
-    const q = $("sQ").value.toLowerCase(), f = $("sF").value;
+    trafficFilter.q = $("sQ").value;
+    trafficFilter.f = $("sF").value;
+    const q = trafficFilter.q.toLowerCase(), f = trafficFilter.f;
     const rows = D.sessions.filter(s => (f === "all" || (f === "users" ? s.user_id : !s.user_id)) &&
       (!q || [s.username, s.city, s.country, s.model, s.browser, s.os, s.isp, s.ref_host, s.utm_source].some(x => String(x || "").toLowerCase().includes(q))));
     $("sTbl").innerHTML = sessionsTable(rows.slice(0, 300));
@@ -1534,8 +1561,11 @@ function renderGame() {
     ${c.shares.length ? `<div class="tw"><table><thead><tr><th>Quando</th><th>Chi</th><th>Testo</th><th>Post</th><th></th></tr></thead><tbody>${c.shares.map(s => `
       <tr><td class="nw">${esc(dt(s.created_at))}</td><td>${esc(s.username)}</td><td>${esc(s.body || "")}</td><td class="mono dim">${esc(s.post_key)}</td>
       <td><button class="btn sm danger" type="button" data-del="share" data-id="${s.id}">Elimina</button></td></tr>`).join("")}</tbody></table></div>` : `<div class="card empty">Nessuna condivisione</div>`}`;
+  $("gF").value = gameFilter.s;
+  $("cQ").value = gameFilter.q;
   const drawSlips = () => {
-    const f = $("gF").value;
+    gameFilter.s = $("gF").value;
+    const f = gameFilter.s;
     const rows = c.slips.filter(s => f === "all" || (f === "stale" ? s.status === "pending" && s.first_kickoff && Date.now() - ts(s.first_kickoff) > 3 * 86400000 : s.status === f));
     $("gSl").innerHTML = rows.length ? `<div class="tw"><table><thead><tr><th>#</th><th>Quando</th><th>Chi</th><th>Partite</th><th class="n">Puntata</th><th class="n">Quota</th><th class="n">Vincita</th><th>Stato</th><th></th></tr></thead><tbody>${rows.map(s => {
       const st = ST[s.status] || ["", s.status];
@@ -1548,7 +1578,8 @@ function renderGame() {
     $("gSl").querySelectorAll("[data-user]").forEach(a => a.onclick = e => { e.preventDefault(); openUser(a.dataset.user); });
   };
   const drawComments = () => {
-    const q = $("cQ").value.toLowerCase();
+    gameFilter.q = $("cQ").value;
+    const q = gameFilter.q.toLowerCase();
     $("gCm").innerHTML = commentsList(c.comments.filter(x => !q || String(x.body).toLowerCase().includes(q) || String(x.username).toLowerCase().includes(q)));
     wireCommentActions($("gCm"));
   };
@@ -1633,9 +1664,17 @@ function renderSettings() {
   $("numForm").onsubmit = async e => {
     e.preventDefault();
     const f = e.target, n = k => Math.max(0, Number(f[k].value) || 0);
-    await save("signup_bonus", n("signup_bonus"), null);
-    await save("max_pending_slips", Math.max(1, Math.round(n("max_pending_slips"))), null);
-    await save("reload", { amount: n("amount"), threshold: n("threshold"), cooldown_days: Math.round(n("cooldown_days")) }, "Valori salvati");
+    const subBtn = e.submitter || f.querySelector("button[type=submit]");
+    if (subBtn) subBtn.disabled = true;
+    try {
+      const r1 = await save("signup_bonus", n("signup_bonus"), null);
+      const r2 = await save("max_pending_slips", Math.max(1, Math.round(n("max_pending_slips"))), null);
+      const r3 = await save("reload", { amount: n("amount"), threshold: n("threshold"), cooldown_days: Math.round(n("cooldown_days")) }, null);
+      if (r1 && r2 && r3) toast("Valori salvati");
+      else toast("Alcuni valori non sono stati salvati");
+    } finally {
+      if (subBtn) subBtn.disabled = false;
+    }
   };
   $("setNotifyAll").onclick = () => notifyDialog(null);
 }

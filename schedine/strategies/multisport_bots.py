@@ -308,8 +308,9 @@ class Fabio(Bot):
                 cross.append(per_sp[sp].pop(0))
         leftovers = sorted([x for lst in per_sp.values() for x in lst], key=lambda x: x[0], reverse=True)
         if len(cross) < 2:
-            cross.extend(leftovers[: 2 - len(cross)])
-            leftovers = leftovers[max(0, 2 - len(cross)):]
+            need = 2 - len(cross)
+            cross.extend(leftovers[:need])
+            leftovers = leftovers[need:]
 
         out = []
         if len(cross) >= 2:

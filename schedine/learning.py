@@ -77,7 +77,8 @@ class BotProfile:
                LEFT JOIN events e ON e.id=l.event_id
                WHERE s.bot_id=? AND s.created_at >= ?
                  AND (l.status IN ('won','lost')
-                      OR (l.close_prob IS NOT NULL AND l.close_prob > 0))""",
+                      OR (l.close_prob IS NOT NULL AND l.close_prob > 0))
+               ORDER BY COALESCE(s.settled_at, s.created_at) ASC, l.id ASC""",
             (bot_id, cutoff),
         )
         # Se nella finestra 90gg ci sono meno di 20 leg, usa tutto lo storico disponibile
@@ -90,7 +91,8 @@ class BotProfile:
                    LEFT JOIN events e ON e.id=l.event_id
                    WHERE s.bot_id=?
                      AND (l.status IN ('won','lost')
-                          OR (l.close_prob IS NOT NULL AND l.close_prob > 0))""",
+                          OR (l.close_prob IS NOT NULL AND l.close_prob > 0))
+                   ORDER BY COALESCE(s.settled_at, s.created_at) ASC, l.id ASC""",
                 (bot_id,),
             )
         for r in rows:
@@ -114,7 +116,7 @@ class BotProfile:
                     t["n_closed"] += 1
                     t["won"] += int(won)
                     t["flat"] += delta
-                    if ts > prev_ts:
+                    if ts >= prev_ts:
                         if prev_ts > 0 and (ts - prev_ts) >= (_COOLDOWN_DAYS * 86400):
                             t["recent_profits"] = [delta]
                         else:
@@ -319,9 +321,23 @@ def summary_for_ai(db, bot_id="ia"):
     return "\n".join(lines)
 
 
+_intel_cal_cache = {}
+
+
 def intel_calibration(db):
     """Misura sui risultati reali il miglioramento medio di Brier Score delle stime di Gemini sulle notizie,
     usando la stessa trasformazione esponenziale di intel.news_delta e lo storico preservato prima del prune."""
+    if not db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='intel'"):
+        return {"samples": 0, "hits": 0, "hit_rate": None, "brier_gain": None, "scale": 1.0, "prompt_note": ""}
+    sig = db.one(
+        """SELECT COUNT(*) AS n, MAX(i.at) AS ma,
+                  SUM(CASE WHEN COALESCE(e.score_json, i.score_json) IS NOT NULL THEN 1 ELSE 0 END) AS s
+           FROM intel i LEFT JOIN events e ON e.id=i.event_id"""
+    ) or {"n": 0, "ma": None, "s": 0}
+    ck = (id(db), getattr(db, "path", ""), sig["n"], sig["ma"], sig["s"])
+    with _cache_lock:
+        if ck in _intel_cal_cache:
+            return _intel_cal_cache[ck]
     rows = db.q(
         """SELECT i.data,
                   COALESCE(e.score_json, i.score_json) AS score_json,
@@ -360,7 +376,11 @@ def intel_calibration(db):
         if brier_adj < brier_base:
             hits += 1
     if samples < 20:
-        return {"samples": samples, "hits": hits, "hit_rate": None, "brier_gain": None, "scale": 1.0, "prompt_note": ""}
+        out_ic = {"samples": samples, "hits": hits, "hit_rate": None, "brier_gain": None, "scale": 1.0, "prompt_note": ""}
+        with _cache_lock:
+            _intel_cal_cache.clear()
+            _intel_cal_cache[ck] = out_ic
+        return out_ic
     rate = hits / samples
     mean_gain = brier_gain_sum / samples  # > 0 significa che le notizie migliorano il mercato
     if mean_gain <= 0.0:
@@ -378,10 +398,14 @@ def intel_calibration(db):
     elif scale > 1.08:
         note = (f"\nCALIBRAZIONE STORICA: le tue stime stanno migliorando il mercato "
                 f"(delta Brier {mean_gain:+.4f}, hit {rate * 100:.0f}% su {samples} gare). Continua con lo stesso rigore.")
-    return {
+    out_ic = {
         "samples": samples, "hits": hits, "hit_rate": round(rate * 100, 1),
         "brier_gain": round(mean_gain, 5), "scale": scale, "prompt_note": note,
     }
+    with _cache_lock:
+        _intel_cal_cache.clear()
+        _intel_cal_cache[ck] = out_ic
+    return out_ic
 
 
 def _brier_1x2(probs, res):
@@ -678,7 +702,7 @@ def decision_calibration(db):
     bin_specs = [("<25%", 0.0, 0.25), ("25–40%", 0.25, 0.40), ("40–55%", 0.40, 0.55),
                  ("55–70%", 0.55, 0.70), ("≥70%", 0.70, 1.01)]
     bins_acc = [{"label": lbl, "n": 0, "p_sum": 0.0, "hit_sum": 0} for lbl, _, _ in bin_specs]
-    view_acc = defaultdict(lambda: [0, 0.0, 0.0])  # n, brier grezzo, brier calibrato out-of-sample
+    view_acc = defaultdict(lambda: [0, 0.0, 0.0, 0.0])  # n, brier grezzo, brier cal oos, brier mercato subset
 
     for i, (d, o) in enumerate(samples):
         res = o["1X2"]
@@ -710,6 +734,7 @@ def decision_calibration(db):
                 acc[1] += _brier_1x2(pv, res)
                 pvc = (oos_views[i].get(v) or {}).get("1X2") or pv
                 acc[2] += _brier_1x2(pvc, res)
+                acc[3] += bm
 
         p_dix = (d.get("model_snap") or {}).get("1X2")
         if p_dix and all(k in p_dix for k in ("1", "X", "2")):
@@ -772,8 +797,15 @@ def decision_calibration(db):
         }
         for b in bins_acc if b["n"] > 0
     ]
-    views_out = {v: {"n": a[0], "brier": round(a[1] / a[0], 4), "brier_calibrated": round(a[2] / a[0], 4)}
-                 for v, a in view_acc.items() if a[0]}
+    views_out = {
+        v: {
+            "n": a[0],
+            "brier": round(a[1] / a[0], 4),
+            "brier_calibrated": round(a[2] / a[0], 4),
+            "brier_market": round(a[3] / a[0], 4),
+        }
+        for v, a in view_acc.items() if a[0]
+    }
     diff = avg_b_cal - avg_b_mkt
     status_txt = "migliore" if diff < -0.003 else ("in linea con" if abs(diff) <= 0.003 else "più alto del")
     t1 = ((by_model_cal.get(bench_model) or {}).get("ens") or {}).get("1X2", {}).get("a")

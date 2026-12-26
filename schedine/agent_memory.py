@@ -32,17 +32,16 @@ MAX_PEOPLE = 40
 MAX_RIVALS = 10
 
 
-_ENSURED_CONNS = set()
-
-
 def ensure_table(db):
-    cid = id(db.conn)
-    if cid in _ENSURED_CONNS:
+    if getattr(db, "_agent_memory_ready", False):
         return
     with db.lock:
         db.conn.execute(SCHEMA_SQL)
         db.conn.commit()
-    _ENSURED_CONNS.add(cid)
+    try:
+        db._agent_memory_ready = True
+    except Exception as _ign:
+        ignored("agent_memory.ensure_table", _ign)
 
 
 def _loads(raw, default):
@@ -203,7 +202,7 @@ def _backed_team(market, selection, home, away):
     """Restituisce la squadra effettivamente appoggiata dalla giocata, oppure None per mercati neutri."""
     m = str(market or "").strip()
     s = str(selection or "").strip()
-    if m in ("1X2", "DNB", "HT1X2"):
+    if m in ("1X2", "ML", "DNB", "HT1X2"):
         if s == "1":
             return home
         if s == "2":
@@ -368,18 +367,24 @@ def sync_factual_memory(db, force=False):
                     break
 
         existing_ids = {e.get("id") for e in mem["episodic"] if isinstance(e, dict) and e.get("id")}
-        # Evita loop di evizione: non re-inserire schedine con id <= massimo gia' registrato in memoria
-        max_seen_slip = 0
+        # Traccia gli ultimi 200 slip_id gia' processati per bot (evita di perdere schedine multi-giorno fuori ordine)
+        seen_map = diary_meta.setdefault("seen_slips", {}) if isinstance(diary_meta, dict) else {}
+        bot_seen = [int(x) for x in (seen_map.get(bid) or []) if str(x).isdigit()]
+        bot_seen_set = set(bot_seen)
         for eid_str in existing_ids:
             if isinstance(eid_str, str) and eid_str.startswith("slip:"):
-                try:
-                    max_seen_slip = max(max_seen_slip, int(eid_str.split(":", 1)[1]))
-                except ValueError:
-                    pass
+                raw_id = eid_str.split(":", 1)[1]
+                if raw_id.isdigit() and int(raw_id) not in bot_seen_set:
+                    bot_seen.append(int(raw_id))
+                    bot_seen_set.add(int(raw_id))
         for s in reversed(recent[:8]):
-            if int(s["id"]) <= max_seen_slip:
+            sid_int = int(s["id"])
+            if sid_int in bot_seen_set:
                 continue
-            ev_key = f"slip:{s['id']}"
+            bot_seen.append(sid_int)
+            bot_seen_set.add(sid_int)
+            diary_dirty = True
+            ev_key = f"slip:{sid_int}"
             if ev_key in existing_ids:
                 continue
             legs = db.q(
@@ -415,6 +420,7 @@ def sync_factual_memory(db, force=False):
             if note:
                 mem["episodic"].append({"id": ev_key, "kind": "slip", "text": note, "at": now_ts})
                 existing_ids.add(ev_key)
+        seen_map[bid] = bot_seen[-200:]
 
         if (streak_kind == "won" and streak >= 3) or (streak_kind == "lost" and streak >= 4):
             sk = f"streak:{streak_kind}"
@@ -670,7 +676,7 @@ def _merge_person_records(people, focus_user_id=None, focus_username=None):
     name = focus_username or newest.get("name") or next((r.get("name") for r in matched if r.get("name")), "Giocatore")
     return {
         "name": name,
-        "interactions": max(int(r.get("interactions") or 0) for r in matched),
+        "interactions": sum(int(r.get("interactions") or 0) for r in matched),
         "notes": merged_notes[-4:],
         "last_user_msg": last_msg,
         "last_at": float(newest.get("last_at") or 0.0),

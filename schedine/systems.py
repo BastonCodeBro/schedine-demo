@@ -101,6 +101,12 @@ def respec_for_stake(spec, odds_list, total_stake):
     )
 
 
+_PRESET_LEGS = {
+    "2/3": 3, "3/4": 4, "4/5": 5, "3/5": 5, "2/4": 4, "4/6": 6, "5/6": 6,
+    "3/4+4/4": 4, "4/5+5/5": 5, "trixie": 3, "patent": 3, "yankee": 4, "canadian": 5,
+}
+
+
 def adapt_system(code, odds_list, total_stake, bankers=0):
     """Adatta con grazia la richiesta di Sofia al numero effettivo di selezioni sopravvissute.
 
@@ -118,9 +124,11 @@ def adapt_system(code, odds_list, total_stake, bankers=0):
             return make_system("fisse", odds_list, total_stake, bankers=b)
         b = 0
     if c in SYSTEM_PRESETS:
-        ks, _, _ = SYSTEM_PRESETS[c]
-        if all(1 <= k <= n_legs for k in ks):
-            return make_system(c, odds_list, total_stake, bankers=0)
+        exp_n = _PRESET_LEGS.get(c)
+        if exp_n is None or n_legs == exp_n:
+            ks, _, _ = SYSTEM_PRESETS[c]
+            if all(1 <= k <= n_legs for k in ks):
+                return make_system(c, odds_list, total_stake, bankers=0)
     # Fallback al sistema naturale per n_legs
     if n_legs == 3:
         return make_system("trixie" if c in ("yankee", "canadian", "trixie", "patent") else "2/3", odds_list, total_stake)

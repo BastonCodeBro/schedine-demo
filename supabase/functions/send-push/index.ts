@@ -9,8 +9,15 @@ const SITE = "https://bastoncodebro.github.io/schedine-demo/";
 
 const VAPID_PUBLIC = Deno.env.get("VAPID_PUBLIC_KEY") ?? "";
 const VAPID_PRIVATE = Deno.env.get("VAPID_PRIVATE_KEY") ?? "";
-const WEBPUSH_READY = Boolean(VAPID_PUBLIC && VAPID_PRIVATE);
-if (WEBPUSH_READY) webpush.setVapidDetails(SITE, VAPID_PUBLIC, VAPID_PRIVATE);
+let WEBPUSH_READY = Boolean(VAPID_PUBLIC && VAPID_PRIVATE);
+if (WEBPUSH_READY) {
+  try {
+    webpush.setVapidDetails(SITE, VAPID_PUBLIC, VAPID_PRIVATE);
+  } catch (e) {
+    console.error("VAPID non valido (FCM resta attivo):", String(e).slice(0, 120));
+    WEBPUSH_READY = false;
+  }
+}
 
 // App Android: avvisi nativi con Firebase Cloud Messaging (HTTP v1). Il secret FCM_SERVICE_ACCOUNT_B64 (JSON in base64) contiene
 // {project_id, client_email, private_key, private_key_id}; il token OAuth dura un'ora e si riusa fra le chiamate.
@@ -82,7 +89,8 @@ async function sendFcm(sa: any, token: string, data: Record<string, string>, ttl
       fcmCache = null;
       continue;
     }
-    if (r.status === 404 || /UNREGISTERED|registration token is not a valid/i.test(t)) return "gone";
+    if (/UNREGISTERED|registration token is not a valid|Requested entity was not found/i.test(t)
+        || (r.status === 404 && /NOT_FOUND|UNREGISTERED/i.test(t))) return "gone";
     throw new Error(`FCM ${r.status}: ${t.slice(0, 200)}`);
   }
   throw new Error("FCM 401 persistente");
@@ -144,7 +152,9 @@ Deno.serve(async (req: Request) => {
     if (!subs?.length) return Response.json({ ok: true, sent: 0 });
 
     const { title, body: text } = message(n);
-    const tag = n.kind === "goal" ? String(n.post_key || `n${n.id}`) : `n${n.id}`;
+    const tag = n.kind === "goal"
+      ? String(n.post_key || `n${n.id}`).replace(/^(goal:[^:]+):\d+-\d+$/, "$1")
+      : `n${n.id}`;
     const payload = JSON.stringify({ title, body: text, tag, url: `${SITE}?notif=${n.id}`, nid: String(n.id), kind: n.kind });
 
     let sent = 0, gone = 0;

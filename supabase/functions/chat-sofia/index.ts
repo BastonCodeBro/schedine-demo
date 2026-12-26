@@ -7,6 +7,7 @@ const json = jsonFor();
 
 type CatalogEvent = {
   id: string;
+  sport?: string;
   home: string;
   away: string;
   league: string;
@@ -51,7 +52,7 @@ async function loadContext(): Promise<CtxData> {
   if (cacheCtx && Date.now() - cacheAt < cacheTtl) return cacheCtx;
   const ts = Date.now();
   const compactR = await fetchJson(`${DATA_BASE}/chat_context.json?t=${ts}`, 8_000);
-  if (compactR.ok && compactR.data && Array.isArray(compactR.data.events) && compactR.data.events.length > 0) {
+  if (compactR.ok && compactR.data && Array.isArray(compactR.data.events)) {
     const c = compactR.data;
     const data: CtxData = {
       dossiers: c.dossiers && typeof c.dossiers === "object" ? c.dossiers : {},
@@ -64,7 +65,7 @@ async function loadContext(): Promise<CtxData> {
     };
     cacheCtx = data;
     cacheAt = Date.now();
-    cacheTtl = 5 * 60_000;
+    cacheTtl = data.events.length > 0 ? 5 * 60_000 : 60_000;
     return data;
   }
   const [dosR, intlR, slpR, stR, catR] = await Promise.all([
@@ -132,19 +133,31 @@ function playableEventsMap(ctx: CtxData): Map<string, CatalogEvent> {
   return map;
 }
 
+function findOddKey(obj: Record<string, any> | undefined, raw: string): string | null {
+  if (!obj || !raw) return null;
+  if (Object.hasOwn(obj, raw)) return raw;
+  const low = raw.toLowerCase();
+  for (const k of Object.keys(obj)) {
+    if (k.toLowerCase() === low) return k;
+  }
+  return null;
+}
+
 function validatePicks(rawPicks: any, ctx: CtxData) {
   if (!Array.isArray(rawPicks)) return [];
   const evMap = playableEventsMap(ctx);
   const seen = new Set<string>();
   const out: Array<Record<string, unknown>> = [];
-  for (const item of rawPicks.slice(0, 10)) {
+  for (const item of rawPicks.slice(0, 12)) {
     const eid = String(item?.event_id || "").trim();
-    const market = String(item?.market || "").trim();
-    const selection = String(item?.selection || "").trim();
+    const rawMarket = String(item?.market || "").trim();
+    const rawSelection = String(item?.selection || "").trim();
     if (!eid || seen.has(eid)) continue;
     const ev = evMap.get(eid);
-    const pk = ev?.odds?.[market]?.[selection];
-    if (!ev || !pk || !Number.isFinite(pk.o) || pk.o <= 1 || pk.o > 500) continue;
+    const mKey = findOddKey(ev?.odds, rawMarket);
+    const sKey = mKey ? findOddKey(ev?.odds?.[mKey], rawSelection) : null;
+    const pk = mKey && sKey ? ev?.odds?.[mKey]?.[sKey] : null;
+    if (!ev || !mKey || !sKey || !pk || !Number.isFinite(pk.o) || pk.o <= 1 || pk.o > 500) continue;
     seen.add(eid);
     out.push({
       event_id: ev.id,
@@ -152,10 +165,10 @@ function validatePicks(rawPicks: any, ctx: CtxData) {
       away: ev.away,
       league: ev.league,
       kickoff: ev.kickoff,
-      market,
-      market_label: ctx.labels[market] || market,
-      selection,
-      pick_label: pickLabel(market, selection),
+      market: mKey,
+      market_label: ctx.labels[mKey] || mKey,
+      selection: sKey,
+      pick_label: pickLabel(mKey, sKey),
       odds: Math.round(pk.o * 100) / 100,
       bookmaker: pk.b,
       estimated: Boolean(pk.e),
@@ -231,36 +244,74 @@ const GEMINI_CHAT_FALLBACK = [
 
 async function askGemini(
   apiKey: string,
-  prompt: string,
+  messages: ChatMsg[],
   deadlineMs = Date.now() + 18_000,
   dynModels?: string[],
+  cool?: Map<string, number>,
 ): Promise<{ text: string; model: string } | null> {
   // Modelli Gemini veloci ordinati dal piu' intelligente al meno intelligente (aggiornati dinamicamente da chat_context.json)
   const models = Array.isArray(dynModels) && dynModels.length
     ? [...new Set([...dynModels.filter((m) => typeof m === "string" && m.trim()), ...GEMINI_CHAT_FALLBACK])]
     : GEMINI_CHAT_FALLBACK;
-  const cool = await loadCooldowns();
+  const cd = cool || await loadCooldowns();
   const started = Date.now();
   const BUDGET = Math.min(18_000, Math.max(0, deadlineMs - started));
+  const sysText = messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
+  const convMsgs = messages.filter((m) => m.role !== "system");
+  let nonJsonFallback: { text: string; model: string } | null = null;
   for (const model of models) {
-    if ((cool.get(model) || 0) > Date.now()) continue; // in pausa: lo si salta senza chiamarlo
+    if ((cd.get(model) || 0) > Date.now()) continue; // in pausa: lo si salta senza chiamarlo
     const left = Math.min(BUDGET - (Date.now() - started), deadlineMs - Date.now());
     if (left < 4_000) break;
-    // i modelli flash hanno bisogno di qualche secondo in piu' rispetto ai 6s precedenti
     const timeoutMs = Math.min(left, 9_000);
+    const isGemma = /gemma/i.test(model);
+    const reqBody: Record<string, unknown> = isGemma
+      ? {
+          contents: convMsgs.map((m, idx) => ({
+            role: m.role === "assistant" ? "model" : "user",
+            parts: [{ text: idx === 0 && sysText ? `${sysText}\n\n${m.content}` : m.content }],
+          })),
+          generationConfig: { maxOutputTokens: 2048, temperature: 0.4 },
+        }
+      : {
+          systemInstruction: sysText ? { parts: [{ text: sysText }] } : undefined,
+          contents: convMsgs.map((m) => ({
+            role: m.role === "assistant" ? "model" : "user",
+            parts: [{ text: m.content }],
+          })),
+          generationConfig: {
+            maxOutputTokens: 2048,
+            temperature: 0.4,
+            responseMimeType: "application/json",
+            thinkingConfig: { thinkingLevel: "low" },
+          },
+        };
     try {
-      const r = await fetch(
+      let r = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
         {
           method: "POST",
-          signal: AbortSignal.timeout(Math.min(timeoutMs, BUDGET - (Date.now() - started))),
+          signal: AbortSignal.timeout(Math.min(timeoutMs, Math.max(1000, BUDGET - (Date.now() - started)))),
           headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: { maxOutputTokens: 1000, temperature: 0.4 },
-          }),
+          body: JSON.stringify(reqBody),
         },
       );
+      if (!r.ok && r.status === 400 && !isGemma) {
+        await r.body?.cancel().catch(() => {});
+        const retryLeft = Math.min(BUDGET - (Date.now() - started), deadlineMs - Date.now());
+        if (retryLeft >= 2_500) {
+          reqBody.generationConfig = { maxOutputTokens: 2048, temperature: 0.4 };
+          r = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+            {
+              method: "POST",
+              signal: AbortSignal.timeout(Math.min(timeoutMs, retryLeft)),
+              headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+              body: JSON.stringify(reqBody),
+            },
+          );
+        }
+      }
       if (!r.ok) {
         const errTxt = (await r.text()).slice(0, 400);
         console.error("chat gemini error:", model, r.status, errTxt.slice(0, 220));
@@ -270,14 +321,17 @@ async function askGemini(
       const d = await r.json();
       const parts = d?.candidates?.[0]?.content?.parts || [];
       const txt = parts.filter((p: any) => !p.thought).map((p: any) => p.text || "").join("").trim();
-      if (txt) return { text: txt, model };
+      if (txt) {
+        if (parseChatJson(txt).ok) return { text: txt, model };
+        if (!nonJsonFallback) nonJsonFallback = { text: txt, model };
+      }
     } catch (e) {
       console.error("chat gemini exception:", model, String(e).slice(0, 200));
       if (/timeout|timed out|abort/i.test(String(e))) pauseModel(model, 10 * 60_000, "troppo lento");
       continue;
     }
   }
-  return null;
+  return nonJsonFallback;
 }
 
 // --- Capire cosa chiede la persona: squadre, campionati, giocatori, mercati, giorno ---------------
@@ -470,6 +524,11 @@ const LEAGUE_WORDS: Record<string, string[]> = {
   "spagna": ["spanish"], "inghilterra": ["english"], "germania": ["german"], "francia": ["french"], "italia": ["italian"],
   "belgio": ["belgian"], "austria": ["austrian"], "svizzera": ["swiss"], "grecia": ["greek"], "giappone": ["japanese"],
   "saudita": ["saudi"], "femminile": ["women"], "donne": ["women"], "nazionali": ["fifa", "uefa nations", "friendly"],
+  "nba": ["nba"], "basket": ["nba", "euroleague", "eurocup", "ncaa", "wnba", "basketball", "basket"],
+  "pallacanestro": ["nba", "euroleague", "eurocup", "ncaa", "wnba", "basketball"],
+  "eurolega": ["euroleague"], "euroleague": ["euroleague"], "eurocup": ["eurocup"],
+  "ncaa": ["ncaa"], "wnba": ["wnba"],
+  "tennis": ["atp", "wta", "tennis"], "atp": ["atp"], "wta": ["wta"],
 };
 
 const MARKET_HINTS: Array<[RegExp, string[]]> = [
@@ -578,7 +637,9 @@ function readWish(message: string): Wish {
   const count = readCount(message);
   const minLeg = readMinLeg(message);
   const strict = /\bsolo\b|\bsoltanto\b|\bunicamente\b/.test(raw) && markets.length > 0;
-  const wantsSlip = target !== null || count !== null ||
+  const asksSingleOpinion = target !== null && target < 2.2 && count === null &&
+    /\?|pensi|conviene|valuta|buona|alta|bassa|parere|che ne dici/.test(raw);
+  const wantsSlip = (target !== null && !asksSingleOpinion) || count !== null ||
     /schedin|multipl|bollett|consigli|propon|cosa gioc|da giocare|pronostic|singol|tripla|\bdoppia\b(?! chance)|combinat|marcator/.test(raw);
   return { tokens, leagues, markets, day, target, count, minLeg, strict, wantsSlip };
 }
@@ -590,16 +651,18 @@ function romeDayOffset(iso: string): number {
 
 const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+const SHORT_SPORT_TOKENS = new Set(["nba", "atp", "wta", "mls", "nbl"]);
+
 function wishScore(ev: CatalogEvent, w: Wish): number {
   if (w.day !== null && romeDayOffset(ev.kickoff) !== w.day) return 0;
   const teams = ` ${norm(ev.home)} ${norm(ev.away)} `;
-  const lg = norm(`${ev.league} ${ev.country}`);
+  const lg = norm(`${ev.league} ${ev.country} ${ev.sport || ""}`);
   const players = Object.keys(ev.odds?.SCORER || {}).map(norm);
   let sc = 0;
   for (const t of w.tokens) {
     if (t.includes(" ") ? teams.includes(` ${t}`) : new RegExp(`\\b${esc(t)}`).test(teams)) sc += 3;
     else if (players.some((p) => p.split(" ").some((x) => x.length >= 4 && x === t))) sc += 3;
-    else if (t.length >= 4 && new RegExp(`\\b${esc(t)}`).test(lg)) sc += 1;
+    else if ((t.length >= 4 || SHORT_SPORT_TOKENS.has(t)) && new RegExp(`\\b${esc(t)}\\b`).test(lg)) sc += 1;
   }
   // nomi di piu' parole scritti per intero ("real madrid", "manchester city") contano molto di piu'
   for (let k = 0; k + 1 < w.tokens.length; k++) {
@@ -609,9 +672,22 @@ function wishScore(ev: CatalogEvent, w: Wish): number {
   return sc;
 }
 
+function expandMarketsForEvent(ev: CatalogEvent, markets: string[]): string[] {
+  const keys = Object.keys(ev.odds || {});
+  const out = [...markets];
+  const wantDyn = ev.sport === "basketball" || ev.sport === "tennis" ||
+    markets.includes("ML") || markets.some((m) => /^(?:OU|AH)/.test(m));
+  if (wantDyn) {
+    for (const k of keys) {
+      if (/^(?:AH|OU)[+-]?\d/.test(k) && !out.includes(k)) out.push(k);
+    }
+  }
+  return out;
+}
+
 function optionsFor(ev: CatalogEvent, markets: string[], max: number, wantPlayer: string[] = []): string[] {
   const opts: string[] = [];
-  for (const m of markets) {
+  for (const m of expandMarketsForEvent(ev, markets)) {
     const mOdds = ev.odds?.[m];
     if (!mOdds) continue;
     let entries = Object.entries(mOdds).filter(([, v]) => v && Number.isFinite(v.o) && v.o >= 1.05 && v.o <= 26);
@@ -678,7 +754,7 @@ type Leg = { ev: CatalogEvent; opt: Opt };
 
 function eventOptions(ev: CatalogEvent, markets: string[], minO: number, maxO: number): Opt[] {
   const out: Opt[] = [];
-  for (const m of markets) {
+  for (const m of expandMarketsForEvent(ev, markets)) {
     for (const [sel, v] of Object.entries(ev.odds?.[m] || {})) {
       if (!v || !Number.isFinite(v.o) || v.o < minO || v.o > maxO || sel === "Altro") continue;
       out.push({ market: m, selection: sel, odds: v.o, est: Boolean(v.e) });
@@ -828,8 +904,8 @@ function localFallbackReply(
       }
       const warns: string[] = [];
       const pros: string[] = [];
-      const isHome = (c.market === "1X2" || c.market === "DNB") && c.selection === "1" || (c.market === "DC" && c.selection === "1X");
-      const isAway = (c.market === "1X2" || c.market === "DNB") && c.selection === "2" || (c.market === "DC" && c.selection === "X2");
+      const isHome = ((c.market === "1X2" || c.market === "DNB" || c.market === "ML") && c.selection === "1") || (c.market === "DC" && c.selection === "1X");
+      const isAway = ((c.market === "1X2" || c.market === "DNB" || c.market === "ML") && c.selection === "2") || (c.market === "DC" && c.selection === "X2");
       const isUnder = (c.market.startsWith("OU") && c.selection === "Under") || (c.market === "GGNG" && c.selection === "NG");
       const isOver = (c.market.startsWith("OU") && c.selection === "Over") || (c.market === "GGNG" && c.selection === "GG");
       const flags = new Set<string>(dos?.flags || []);
@@ -889,7 +965,10 @@ function localFallbackReply(
         const it = ctx.intel.find((r) => r?.event_id === ev.id) || dos?.intel;
         const when = new Date(ev.kickoff).toLocaleString("it-IT", { timeZone: "Europe/Rome", weekday: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" });
         const o1 = ev.odds?.["1X2"];
-        const qStr = o1?.["1"] && o1?.["X"] && o1?.["2"] ? ` (1 @${o1["1"].o.toFixed(2)}, X @${o1["X"].o.toFixed(2)}, 2 @${o1["2"].o.toFixed(2)})` : "";
+        const oml = ev.odds?.["ML"];
+        const qStr = o1?.["1"] && o1?.["X"] && o1?.["2"]
+          ? ` (1 @${o1["1"].o.toFixed(2)}, X @${o1["X"].o.toFixed(2)}, 2 @${o1["2"].o.toFixed(2)})`
+          : (oml?.["1"] && oml?.["2"] ? ` (1 @${oml["1"].o.toFixed(2)}, 2 @${oml["2"].o.toFixed(2)})` : "");
         const note = it?.sintesi ? ` — ${String(it.sintesi).slice(0, 90)}` : "";
         return `• **${ev.home} – ${ev.away}** (${when})${qStr}${note}`;
       });
@@ -963,13 +1042,23 @@ async function loadOpenRouterCatalog(): Promise<{ freeIds: string[]; ranked: str
 }
 
 async function openRouterModels(chatModels?: ChatModelsCfg): Promise<string[]> {
+  const dyn = Array.isArray(chatModels?.openrouter)
+    ? chatModels!.openrouter.filter((m) => typeof m === "string" && m.endsWith(":free"))
+    : [];
+  const ttl = orCatalogCache && (orCatalogCache as any).ok === false ? 60_000 : 6 * 3600_000;
+  const cacheFresh = Boolean(orCatalogCache && Date.now() - orCatalogCache.at < ttl);
+  if (dyn.length) {
+    if (!cacheFresh) {
+      const warm = loadOpenRouterCatalog().catch(() => {});
+      (globalThis as any).EdgeRuntime?.waitUntil?.(warm);
+    }
+    const liveSet = orCatalogCache?.freeIds?.length ? new Set(orCatalogCache.freeIds) : null;
+    const dynOk = liveSet ? dyn.filter((m) => liveSet.has(m)) : dyn;
+    const merged = [...new Set([...dynOk, ...(orCatalogCache?.ranked || [])])];
+    return merged.length ? merged.slice(0, 6) : dyn.slice(0, 6);
+  }
   const cat = await loadOpenRouterCatalog();
-  const liveSet = new Set(cat.freeIds);
-  const dyn = Array.isArray(chatModels?.openrouter) ? chatModels!.openrouter.filter((m) => typeof m === "string" && m.endsWith(":free")) : [];
-  // Prima i modelli ordinati da Artificial Analysis (confermati live se il catalogo e' raggiungibile), poi il resto live
-  const dynOk = liveSet.size ? dyn.filter((m) => liveSet.has(m)) : dyn;
-  const merged = [...new Set([...dynOk, ...cat.ranked])];
-  return merged.length ? merged.slice(0, 6) : OR_FALLBACK;
+  return cat.ranked.length ? cat.ranked.slice(0, 6) : OR_FALLBACK;
 }
 
 let orKeyCache: { at: number; key: string; ok: boolean } | null = null;
@@ -1004,21 +1093,25 @@ async function askOpenRouter(
   budgetMs: number,
   deadlineMs = Date.now() + budgetMs,
   chatModels?: ChatModelsCfg,
+  cool?: Map<string, number>,
+  triedModels?: Set<string>,
 ): Promise<{ text: string; model: string } | null> {
   const key = await openRouterKey();
   if (!key) return null;
-  const cool = await loadCooldowns();
-  if ((cool.get("openrouter") || 0) > Date.now()) return null; // quota gratuita del giorno finita
+  const cd = cool || await loadCooldowns();
+  if ((cd.get("openrouter") || 0) > Date.now()) return null; // quota gratuita del giorno finita
   const started = Date.now();
   const models = await openRouterModels(chatModels);
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
     const tag = `or:${model}`.slice(0, 80);
-    if ((cool.get(tag) || 0) > Date.now()) continue;
+    if (triedModels?.has(tag)) continue;
+    if ((cd.get(tag) || 0) > Date.now()) continue;
     const left = Math.min(budgetMs - (Date.now() - started), deadlineMs - Date.now());
     if (left < 5000) break;
+    triedModels?.add(tag);
     const res = await askCompat("openrouter", key, model, messages, Math.min(left, 10_000));
-    if (res) return res;
+    if (res && parseChatJson(res.text).ok) return res;
     if ((localCool.get("openrouter") || 0) > Date.now()) return null;
   }
   return null;
@@ -1052,7 +1145,7 @@ async function groqKey(): Promise<string> {
   return key;
 }
 
-async function pickFastModels(cool: Map<string, number>, chatModels?: ChatModelsCfg): Promise<{ smart: string; quick: string }> {
+async function pickFastModels(cool: Map<string, number>, chatModels?: ChatModelsCfg): Promise<{ smart: string; quick: string; gqList: string[] }> {
   const free = (tag: string) => (cool.get(tag.slice(0, 80)) || 0) <= Date.now();
   const orList = await openRouterModels(chatModels);
   const smart = orList.find((m) => free(`or:${m}`)) || orList[0] || FAST_SMART_FALLBACK;
@@ -1060,8 +1153,11 @@ async function pickFastModels(cool: Map<string, number>, chatModels?: ChatModels
     ? [...new Set([...chatModels!.groq.filter((m) => typeof m === "string" && m.trim()), ...FAST_QUICK_FALLBACK])]
     : FAST_QUICK_FALLBACK;
   const quick = gqList.find((m) => free(`groq:${m}`)) || gqList[0];
-  return { smart, quick };
+  return { smart, quick, gqList };
 }
+
+const groqNoReasoningFmt = new Set<string>();
+const noJsonMode = new Set<string>();
 
 function compatText(d: any): string {
   const txt = d?.choices?.[0]?.message?.content;
@@ -1069,15 +1165,14 @@ function compatText(d: any): string {
 }
 
 function compactMessagesForGroq(messages: ChatMsg[], maxHist = 6, maxCtxChars = 9000): ChatMsg[] {
-  if (messages.length <= 2) {
-    return messages.map((m) => ({ role: m.role, content: m.content.slice(0, maxCtxChars) }));
-  }
   const sys = messages[0];
-  const hist = messages.slice(1, -1).slice(-maxHist).map((m) => ({
-    role: m.role,
-    content: m.content.length > 320 ? m.content.slice(0, 320) + "…" : m.content,
-  }));
-  let ctxMsg = messages[messages.length - 1].content;
+  const hist = messages.length > 2
+    ? messages.slice(1, -1).slice(-maxHist).map((m) => ({
+        role: m.role,
+        content: m.content.length > 320 ? m.content.slice(0, 320) + "…" : m.content,
+      }))
+    : [];
+  let ctxMsg = messages.length >= 2 ? messages[messages.length - 1].content : "";
   if (ctxMsg.length > maxCtxChars) {
     const marker = "<messaggio_utente>";
     const uIdx = ctxMsg.lastIndexOf(marker);
@@ -1096,7 +1191,7 @@ function compactMessagesForGroq(messages: ChatMsg[], maxHist = 6, maxCtxChars = 
       }
     }
   }
-  return [sys, ...hist, { role: "user", content: ctxMsg }];
+  return messages.length >= 2 ? [sys, ...hist, { role: "user", content: ctxMsg }] : [sys];
 }
 
 /** Una chiamata a un'API compatibile OpenAI, con pausa condivisa se il modello fallisce. */
@@ -1113,18 +1208,22 @@ async function askCompat(
   const headers: Record<string, string> = { "Content-Type": "application/json", Authorization: `Bearer ${key}` };
   let sendMsgs = provider === "groq" ? compactMessagesForGroq(messages, 6, 9000) : messages;
   const body: Record<string, unknown> = { model, messages: sendMsgs, max_tokens: 1500, temperature: 0.3 };
+  if (!noJsonMode.has(tag)) {
+    body.response_format = { type: "json_object" };
+  }
   if (provider === "openrouter") {
     headers["HTTP-Referer"] = "https://bastoncodebro.github.io/schedine-demo/";
     headers["X-Title"] = "CombiBet";
     body.reasoning = { effort: "low", exclude: true };
-  } else {
-    body.reasoning_format = "hidden"; // Qwen su Groq: solo la risposta, senza il ragionamento nel testo
+  } else if (/(?:qwen|deepseek|r1|qwq|gpt-oss)/i.test(model) && !groqNoReasoningFmt.has(model)) {
+    body.reasoning_format = "hidden"; // solo modelli reasoning su Groq
   }
   const mkSignal = (ms: number) => extSignal ? AbortSignal.any([AbortSignal.timeout(ms), extSignal]) : AbortSignal.timeout(ms);
   const started = Date.now();
   try {
     let r = await fetch(url, { method: "POST", signal: mkSignal(timeoutMs), headers, body: JSON.stringify(body) });
     if (!r.ok && r.status === 413 && provider === "groq") {
+      await r.body?.cancel().catch(() => {});
       const retryMs = timeoutMs - (Date.now() - started);
       if (retryMs >= 2000) {
         sendMsgs = compactMessagesForGroq(messages, 2, 5000);
@@ -1135,10 +1234,24 @@ async function askCompat(
       }
     }
     if (!r.ok && r.status === 400 && (provider === "groq" || provider === "openrouter")) {
-      if (provider === "groq") delete body.reasoning_format; // modello senza questa opzione: si riprova una volta senza
-      else delete body.reasoning;
+      await r.body?.cancel().catch(() => {});
+      let stripped = false;
+      if (provider === "groq" && body.reasoning_format) {
+        delete body.reasoning_format;
+        groqNoReasoningFmt.add(model);
+        stripped = true;
+      }
+      if (provider === "openrouter" && body.reasoning) {
+        delete body.reasoning;
+        stripped = true;
+      }
+      if (body.response_format) {
+        delete body.response_format;
+        noJsonMode.add(tag);
+        stripped = true;
+      }
       const retryMs = timeoutMs - (Date.now() - started);
-      if (retryMs >= 2000) {
+      if (stripped && retryMs >= 2000) {
         r = await fetch(url, {
           method: "POST", signal: mkSignal(retryMs), headers, body: JSON.stringify(body),
         });
@@ -1147,6 +1260,14 @@ async function askCompat(
     if (!r.ok) {
       const errTxt = (await r.text()).slice(0, 400);
       console.error(`chat ${provider} error:`, model, r.status, errTxt.slice(0, 220));
+      const isTooLarge = /request too large|request_too_large|tokens per minute/i.test(errTxt);
+      const isCtxLen = /context_length_exceeded|maximum context length|too many tokens/i.test(errTxt);
+      if (r.status === 429 && isTooLarge) {
+        return null;
+      }
+      if (r.status === 400 && isCtxLen) {
+        return null;
+      }
       if (r.status === 429 && /per-day|per day|daily|free-models-per-day|tokens per day/i.test(errTxt)) {
         pauseModel(tag, msToUtcMidnight(), "quota gratuita del giorno");
         if (provider === "openrouter" && /per-day|per day|daily|free-models-per-day/i.test(errTxt)) {
@@ -1176,26 +1297,53 @@ async function askFast(
   messages: ChatMsg[],
   deadlineMs = Date.now() + 14_000,
   chatModels?: ChatModelsCfg,
+  cool?: Map<string, number>,
+  triedModels?: Set<string>,
 ): Promise<{ text: string; model: string } | null> {
-  const [orKey, gqKey, cool] = await Promise.all([openRouterKey(), groqKey(), loadCooldowns()]);
-  const { smart: smartModel, quick: quickModel } = await pickFastModels(cool, chatModels);
+  const [orKey, gqKey, cd] = await Promise.all([
+    openRouterKey(),
+    groqKey(),
+    cool ? Promise.resolve(cool) : loadCooldowns(),
+  ]);
+  const { smart: smartModel, quick: quickModel, gqList } = await pickFastModels(cd, chatModels);
   const leftMs = deadlineMs - Date.now();
   if (leftMs < 3_000) return null;
-  const free = (tag: string) => (cool.get(tag.slice(0, 80)) || 0) <= Date.now();
+  const free = (tag: string) => (cd.get(tag.slice(0, 80)) || 0) <= Date.now();
   const canSmart = Boolean(orKey && free("openrouter") && free(`or:${smartModel}`));
   const canQuick = Boolean(gqKey && free(`groq:${quickModel}`));
-  if (!canSmart && !canQuick) return null;
+  const tryExtraGroq = async (): Promise<{ text: string; model: string } | null> => {
+    if (!gqKey) return null;
+    let triedExtra = 0;
+    for (const gm of gqList) {
+      if (triedExtra >= 2) break;
+      const gtag = `groq:${gm}`.slice(0, 80);
+      if (triedModels?.has(gtag) || !free(gtag)) continue;
+      const rem = Math.min(FAST_QUICK_MS, deadlineMs - Date.now());
+      if (rem < 3_500) break;
+      triedExtra++;
+      triedModels?.add(gtag);
+      const res = await askCompat("groq", gqKey, gm, messages, rem);
+      if (res && parseChatJson(res.text).ok) return res;
+    }
+    return null;
+  };
+  if (!canSmart && !canQuick) return tryExtraGroq();
   const smartMs = Math.min(FAST_SMART_MS, leftMs);
   const quickMs = Math.min(FAST_QUICK_MS, leftMs);
   if (!canSmart) {
+    triedModels?.add(`groq:${quickModel}`.slice(0, 80));
     const res = await askCompat("groq", gqKey, quickModel, messages, quickMs);
-    return res && parseChatJson(res.text).ok ? res : null;
+    if (res && parseChatJson(res.text).ok) return res;
+    return tryExtraGroq();
   }
   if (!canQuick) {
+    triedModels?.add(`or:${smartModel}`.slice(0, 80));
     const res = await askCompat("openrouter", orKey, smartModel, messages, smartMs);
-    return res && parseChatJson(res.text).ok ? res : null;
+    if (res && parseChatJson(res.text).ok) return res;
+    return tryExtraGroq();
   }
 
+  triedModels?.add(`or:${smartModel}`.slice(0, 80));
   const smartCtrl = new AbortController();
   const smartP = askCompat("openrouter", orKey, smartModel, messages, smartMs, smartCtrl.signal);
   const HEDGE = Symbol("hedge");
@@ -1211,11 +1359,14 @@ async function askFast(
     if (first && parseChatJson(first.text).ok) return first;
     const remMs = Math.min(FAST_QUICK_MS, deadlineMs - Date.now());
     if (remMs < 2_500) return null;
+    triedModels?.add(`groq:${quickModel}`.slice(0, 80));
     const quickRes = await askCompat("groq", gqKey, quickModel, messages, remMs);
-    return quickRes && parseChatJson(quickRes.text).ok ? quickRes : null;
+    if (quickRes && parseChatJson(quickRes.text).ok) return quickRes;
+    return tryExtraGroq();
   }
 
   // Oltre 3.5s: lanciamo Groq in parallelo e prendiamo la prima risposta JSON valida, annullando l'altra
+  triedModels?.add(`groq:${quickModel}`.slice(0, 80));
   const quickCtrl = new AbortController();
   const quickP = askCompat("groq", gqKey, quickModel, messages, Math.min(FAST_QUICK_MS, Math.max(2000, deadlineMs - Date.now())), quickCtrl.signal);
   const winner = await Promise.race([
@@ -1228,7 +1379,8 @@ async function askFast(
     return winner.res;
   }
   const other = await (winner.who === "smart" ? quickP : smartP);
-  return other && parseChatJson(other.text).ok ? other : null;
+  if (other && parseChatJson(other.text).ok) return other;
+  return tryExtraGroq();
 }
 
 type MemoryUpdate = {
@@ -1297,19 +1449,6 @@ function sanitizeReply(text: string): string {
   return cleaned;
 }
 
-function sanitizeHistory(raw: any): Array<{ role: "user" | "bot"; text: string; picks: any[] }> {
-  if (!Array.isArray(raw)) return [];
-  return raw.slice(-16).map((m: any) => ({
-    role: m?.role === "user" ? "user" as const : "bot" as const,
-    text: escapeUserText(m?.text, 600),
-    picks: Array.isArray(m?.picks) ? m.picks.slice(0, 12).map((p: any) => ({
-      event_id: String(p?.event_id || "").replace(/[\r\n\t<>]+/g, "").trim().slice(0, 80),
-      market: String(p?.market || "").replace(/[\r\n\t<>]+/g, "").trim().slice(0, 20),
-      selection: String(p?.selection || "").replace(/[\r\n\t<>]+/g, "").trim().slice(0, 60),
-    })) : [],
-  })).filter((m) => m.text);
-}
-
 function formatHistoryPicks(picks: any[], evMap: Map<string, CatalogEvent>): string[] {
   return picks.map((p) => {
     const ev = evMap.get(p.event_id);
@@ -1332,6 +1471,7 @@ type UserCtx = {
   openSlips: string[];
   autoStyle: string;
   memory: StoredMemory;
+  memoryLoaded: boolean;
   serverHistory: Array<{ role: "user" | "bot"; text: string; picks: any[] }>;
 };
 
@@ -1388,7 +1528,12 @@ function computeAutoPlayStyle(slips: any[]): string {
 
 async function loadUserCtx(admin: any, userId: string): Promise<UserCtx | null> {
   try {
-    const [{ data: prof }, { data: memRow }, { data: slips }, { data: msgs }] = await Promise.all([
+    const [
+      { data: prof, error: profErr },
+      { data: memRow, error: memErr },
+      { data: slips, error: slipsErr },
+      { data: msgs, error: msgsErr },
+    ] = await Promise.all([
       admin.from("profiles").select("username,bankroll").eq("id", userId).maybeSingle(),
       admin.from("chat_agent_memory").select("preferred_name,play_style,preferences,notes").eq("user_id", userId).maybeSingle(),
       admin
@@ -1404,6 +1549,10 @@ async function loadUserCtx(admin: any, userId: string): Promise<UserCtx | null> 
         .order("id", { ascending: false })
         .limit(16),
     ]);
+    if (profErr) console.error("loadUserCtx profiles error:", profErr.message);
+    if (memErr) console.error("loadUserCtx memory error:", memErr.message);
+    if (slipsErr) console.error("loadUserCtx slips error:", slipsErr.message);
+    if (msgsErr) console.error("loadUserCtx messages error:", msgsErr.message);
     const username = cleanMemItem(prof?.username || "", 24);
     const memory: StoredMemory = {
       preferred_name: cleanMemItem(memRow?.preferred_name || "", 30),
@@ -1431,6 +1580,7 @@ async function loadUserCtx(admin: any, userId: string): Promise<UserCtx | null> 
       openSlips,
       autoStyle: computeAutoPlayStyle(allSlips),
       memory,
+      memoryLoaded: !memErr,
       serverHistory,
     };
   } catch (_e) {
@@ -1438,14 +1588,13 @@ async function loadUserCtx(admin: any, userId: string): Promise<UserCtx | null> 
   }
 }
 
-async function applyMemoryUpdate(admin: any, userId: string, cur: StoredMemory, upd: MemoryUpdate | null): Promise<StoredMemory> {
-  if (!upd) return cur;
+function mergeMemoryUpdate(base: StoredMemory, upd: MemoryUpdate): { next: StoredMemory; dirty: boolean } {
   let dirty = false;
   const next: StoredMemory = {
-    preferred_name: cur.preferred_name,
-    play_style: cur.play_style,
-    preferences: [...cur.preferences],
-    notes: [...cur.notes],
+    preferred_name: base.preferred_name,
+    play_style: base.play_style,
+    preferences: [...base.preferences],
+    notes: [...base.notes],
   };
   const newName = cleanMemItem(upd.name, 30);
   if (newName && newName.toLowerCase() !== next.preferred_name.toLowerCase()) {
@@ -1483,26 +1632,57 @@ async function applyMemoryUpdate(admin: any, userId: string, cur: StoredMemory, 
     }
     if (next.notes.length > 15) next.notes = next.notes.slice(-15);
   }
-  if (dirty) {
-    try {
-      const { error: upErr } = await admin.from("chat_agent_memory").upsert({
-        user_id: userId,
-        preferred_name: next.preferred_name || null,
-        play_style: next.play_style || null,
-        preferences: next.preferences,
-        notes: next.notes,
-        updated_at: new Date().toISOString(),
-      }, { onConflict: "user_id" });
-      if (upErr) {
-        console.error("save memory db error:", upErr.message);
-        return cur;
-      }
-    } catch (e) {
-      console.error("save memory error:", String(e).slice(0, 160));
+  return { next, dirty };
+}
+
+async function applyMemoryUpdate(
+  admin: any,
+  userId: string,
+  cur: StoredMemory,
+  upd: MemoryUpdate | null,
+  memoryLoaded = true,
+): Promise<StoredMemory> {
+  if (!upd || !memoryLoaded) return cur;
+  const preview = mergeMemoryUpdate(cur, upd);
+  if (!preview.dirty) return cur;
+  try {
+    // Rilegge la riga aggiornata prima di fare upsert per non perdere modifiche concorrenti
+    const { data: freshRow, error: readErr } = await admin
+      .from("chat_agent_memory")
+      .select("preferred_name,play_style,preferences,notes")
+      .eq("user_id", userId)
+      .maybeSingle();
+    if (readErr) {
+      console.error("reread memory db error:", readErr.message);
       return cur;
     }
+    const base: StoredMemory = freshRow
+      ? {
+          preferred_name: cleanMemItem(freshRow.preferred_name || "", 30),
+          play_style: cleanMemItem(freshRow.play_style || "", 200),
+          preferences: Array.isArray(freshRow.preferences) ? freshRow.preferences.map((x: any) => cleanMemItem(x, 120)).filter(Boolean).slice(0, 20) : [],
+          notes: Array.isArray(freshRow.notes) ? freshRow.notes.map((x: any) => cleanMemItem(x, 120)).filter(Boolean).slice(0, 15) : [],
+        }
+      : cur;
+    const { next, dirty } = mergeMemoryUpdate(base, upd);
+    if (!dirty) return base;
+    const { error: upErr } = await admin.from("chat_agent_memory").upsert({
+      user_id: userId,
+      preferred_name: next.preferred_name || null,
+      play_style: next.play_style || null,
+      preferences: next.preferences,
+      notes: next.notes,
+      updated_at: new Date().toISOString(),
+    }, { onConflict: "user_id" });
+    if (upErr) {
+      console.error("save memory db error:", upErr.message);
+      return cur;
+    }
+    return next;
+  } catch (e) {
+    console.error("save memory error:", String(e).slice(0, 160));
+    return cur;
   }
-  return next;
 }
 
 async function persistChatTurn(admin: any, userId: string, userMsg: string, botReply: string, picks: any[], model: string) {
@@ -1566,7 +1746,8 @@ Deno.serve(async (req: Request) => {
       return json(req, { error: "Leo è momentaneamente in pausa, riprova più tardi." }, 503);
     }
 
-    const body = await req.json().catch(() => ({}));
+    const rawBody = await req.json().catch(() => null);
+    const body = rawBody && typeof rawBody === "object" && !Array.isArray(rawBody) ? rawBody as Record<string, any> : {};
     const gemKey = (Deno.env.get("GEMINI_API_KEY") || "").trim().replace(/^["']|["']$/g, "");
 
     const { data: allowed, error: rlErr } = await admin.rpc("check_rate_limit", {
@@ -1630,7 +1811,8 @@ Deno.serve(async (req: Request) => {
       ? rawActiveId
       : "";
 
-    const lastBotPicks = [...history].reverse().find((m) => m.role === "bot" && m.picks.length)?.picks || [];
+    const recentHist = history.slice(-4);
+    const lastBotPicks = [...recentHist].reverse().find((m) => m.role === "bot" && m.picks.length)?.picks || [];
     const mentionedBots = detectMentionedBots(message);
     const wish = readWish(message);
     if (mentionedBots.length) {
@@ -1650,7 +1832,7 @@ Deno.serve(async (req: Request) => {
         else wish.count = lastBotPicks.length;
         wish.wantsSlip = true;
       } else if (!/\b(?:aggiung|togli|leva)/i.test(message)) {
-        const prev = [...history].reverse().find((m) => m.role === "user" && (readTarget(m.text) !== null || readCount(m.text) !== null));
+        const prev = [...recentHist].reverse().find((m) => m.role === "user" && (readTarget(m.text) !== null || readCount(m.text) !== null));
         if (prev) {
           if (wish.target === null) wish.target = readTarget(prev.text);
           if (wish.count === null && wish.target === readTarget(prev.text)) wish.count = readCount(prev.text) ?? (lastBotPicks.length || null);
@@ -1670,7 +1852,7 @@ Deno.serve(async (req: Request) => {
         : "");
 
     const reasons = new Map<string, string>();
-    const needsExact = wish.target !== null || (wish.count !== null && wish.wantsSlip);
+    const needsExact = wish.wantsSlip && (wish.target !== null || wish.count !== null);
     const base = needsExact
       ? buildTargetSlip(ctx, { ...wish, target: wish.target || Math.pow(1.85, wish.count || 2) }, anchorIds, reasons)
       : null;
@@ -1797,17 +1979,15 @@ ${message}
     }
     messages.push({ role: "user", content: contextMsg });
 
-    let ai = await askFast(messages, requestDeadline, ctx.chat_models);
+    const cool = await loadCooldowns();
+    const triedModels = new Set<string>();
+    let ai = await askFast(messages, requestDeadline, ctx.chat_models, cool, triedModels);
     if (!ai && gemKey && Date.now() < requestDeadline - 4_000) {
-      const histFlat = history.map((m) => {
-        const ps = formatHistoryPicks(m.picks, evMap);
-        const bodyTxt = m.role === "user" ? `<messaggio_utente>${m.text}</messaggio_utente>` : m.text;
-        return `${m.role === "user" ? "Utente" : "Leo"}: ${bodyTxt}${ps.length ? `\n[selezioni proposte: ${ps.join("; ")}]` : ""}`;
-      }).join("\n");
-      const flat = `${system}\n\nCONVERSAZIONE PRECEDENTE:\n${histFlat || "(nessuna)"}\n\n${contextMsg}`;
-      ai = await askGemini(gemKey, flat, requestDeadline, ctx.chat_models?.gemini);
+      ai = await askGemini(gemKey, messages, requestDeadline, ctx.chat_models?.gemini, cool);
     }
-    if (!ai && Date.now() < requestDeadline - 5_000) ai = await askOpenRouter(messages, 15_000, requestDeadline, ctx.chat_models);
+    if (!ai && Date.now() < requestDeadline - 5_000) {
+      ai = await askOpenRouter(messages, 15_000, requestDeadline, ctx.chat_models, cool, triedModels);
+    }
     if (!ai) {
       const fb = localFallbackReply(message, ctx, cart, wish, mentionedBots, displayName);
       const cleanFb = sanitizeReply(fb.reply);
@@ -1872,7 +2052,7 @@ ${message}
     // Salva sia la memoria aggiornata dell'utente sia i 2 messaggi della chat su Supabase (mai persi!)
     const curMem: StoredMemory = userCtx?.memory || { preferred_name: "", play_style: "", preferences: [], notes: [] };
     const [updatedMem] = await Promise.all([
-      applyMemoryUpdate(admin, who.id, curMem, parsed.memory),
+      applyMemoryUpdate(admin, who.id, curMem, parsed.memory, Boolean(userCtx?.memoryLoaded)),
       persistChatTurn(admin, who.id, message, reply, picks, ai.model),
     ]);
 

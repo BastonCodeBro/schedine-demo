@@ -109,7 +109,9 @@ jobs:
         shell: pwsh
         run: |
           $isccCmd = Get-Command iscc -ErrorAction SilentlyContinue
-          $iscc = if ($isccCmd) { $isccCmd.Source } else { "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
+          $iscc = if ($isccCmd) { $isccCmd.Source }
+                  elseif (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") { "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
+                  else { "C:\Program Files\Inno Setup 6\ISCC.exe" }
           if (-not (Test-Path $iscc)) {
             choco install innosetup --version=6.4.1 -y --no-progress
             if ($LASTEXITCODE -ne 0) {
@@ -134,14 +136,25 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            android/app/build.gradle
+            desktop/CombiBet.csproj
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: dist
           merge-multiple: true
 
-      - name: Generate SHA-256 checksums
-        working-directory: dist
-        run: sha256sum CombiBet.apk CombiBet-Admin.apk CombiBet-Windows-Setup.exe > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Generate versions.json and SHA-256 checksums
+        run: |
+          AND_VER=$(grep -oE 'versionName\s+"[^"]+"' android/app/build.gradle | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' || echo "1.0.0")
+          WIN_VER=$(grep -oE '<Version>[^<]+</Version>' desktop/CombiBet.csproj | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' || echo "1.0.0")
+          printf '{"android":"%s","windows":"%s"}\n' "$AND_VER" "$WIN_VER" > dist/versions.json
+          cat dist/versions.json
+          cd dist && sha256sum CombiBet.apk CombiBet-Admin.apk CombiBet-Windows-Setup.exe versions.json > SHA256SUMS.txt && cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
         env:
@@ -150,10 +163,10 @@ jobs:
         run: |
           NOTES="Download diretto per CombiBet (Android APK firmato e Installer Windows 10/11) e per CombiBet Admin (dashboard di amministrazione, Android). Verifica sempre SHA256SUMS.txt."
           if gh release view app-latest --repo "$REPO" >/dev/null 2>&1; then
-            gh release upload app-latest dist/CombiBet.apk dist/CombiBet-Admin.apk dist/CombiBet-Windows-Setup.exe dist/SHA256SUMS.txt \
+            gh release upload app-latest dist/CombiBet.apk dist/CombiBet-Admin.apk dist/CombiBet-Windows-Setup.exe dist/versions.json dist/SHA256SUMS.txt \
               --repo "$REPO" --clobber
             gh release edit app-latest --repo "$REPO" --title "CombiBet App (Android APK & Windows)" --notes "$NOTES"
           else
-            gh release create app-latest dist/CombiBet.apk dist/CombiBet-Admin.apk dist/CombiBet-Windows-Setup.exe dist/SHA256SUMS.txt \
+            gh release create app-latest dist/CombiBet.apk dist/CombiBet-Admin.apk dist/CombiBet-Windows-Setup.exe dist/versions.json dist/SHA256SUMS.txt \
               --repo "$REPO" --title "CombiBet App (Android APK & Windows)" --notes "$NOTES"
           fi

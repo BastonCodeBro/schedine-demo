@@ -61,6 +61,7 @@ CREATE INDEX IF NOT EXISTS ix_history_bot ON history(bot_id);
 CREATE TABLE IF NOT EXISTS slip_posts (
     slip_id INTEGER PRIMARY KEY, post TEXT, reaction TEXT, model TEXT, at REAL, tries INTEGER DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS decision_cls (key TEXT PRIMARY KEY, at REAL, data TEXT);
 CREATE TABLE IF NOT EXISTS agent_memory (
     bot_id TEXT PRIMARY KEY, mood TEXT, episodic_json TEXT, people_json TEXT,
     teams_json TEXT, rivals_json TEXT, bio_diary TEXT, updated_at REAL
@@ -223,4 +224,9 @@ class DB:
             self.conn.execute(
                 "DELETE FROM event_odds WHERE event_id NOT IN "
                 "(SELECT id FROM events WHERE status='open')")
+            try:
+                import time as _t
+                self.conn.execute("DELETE FROM decision_cls WHERE at < ?", (_t.time() - 30 * 86400,))
+            except sqlite3.OperationalError:
+                pass
             self.conn.commit()

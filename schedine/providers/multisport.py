@@ -98,7 +98,7 @@ def _parse_wl(rec):
     return w / (w + l)
 
 
-def _parse_basket_odds(comp, p_home_fallback=0.54):
+def _parse_basket_odds(comp, p_home_fallback=0.54, include_lines=True):
     """Estrae quote ML, Spread (AH) e Totale (OU) da ESPN pickcenter/odds, con fallback stimato pulito."""
     odds = {}
     for o in comp.get("odds") or []:
@@ -116,28 +116,31 @@ def _parse_basket_odds(comp, p_home_fallback=0.54):
             odds.setdefault("ML", {}).setdefault("1", {})[book] = h_ml
             odds.setdefault("ML", {}).setdefault("2", {})[book] = a_ml
 
-        # Spread casa (es. -4.5 -> AH-4.5)
-        sp_val = o.get("spread")
-        ps = o.get("pointSpread") or {}
-        h_sp_line = _half_line((ps.get("home") or {}).get("close", {}).get("line") or sp_val)
-        if h_sp_line is not None and abs(h_sp_line) <= 28.5:
-            h_sp_odds = _us_to_dec((ps.get("home") or {}).get("close", {}).get("odds")
-                                   or (o.get("homeTeamOdds") or {}).get("spreadOdds")) or 1.91
-            a_sp_odds = _us_to_dec((ps.get("away") or {}).get("close", {}).get("odds")
-                                   or (o.get("awayTeamOdds") or {}).get("spreadOdds")) or 1.91
-            mkt_ah = f"AH{h_sp_line:+g}"
-            odds.setdefault(mkt_ah, {}).setdefault("1", {})[book] = h_sp_odds
-            odds.setdefault(mkt_ah, {}).setdefault("2", {})[book] = a_sp_odds
+        if include_lines:
+            # Spread casa (es. -4.5 -> AH-4.5): richiede quote reali per entrambi i lati (mai fallback 1.91 finti)
+            sp_val = o.get("spread")
+            ps = o.get("pointSpread") or {}
+            h_sp_line = _half_line((ps.get("home") or {}).get("close", {}).get("line") or sp_val)
+            if h_sp_line is not None and abs(h_sp_line) <= 28.5:
+                h_sp_odds = _us_to_dec((ps.get("home") or {}).get("close", {}).get("odds")
+                                       or (o.get("homeTeamOdds") or {}).get("spreadOdds"))
+                a_sp_odds = _us_to_dec((ps.get("away") or {}).get("close", {}).get("odds")
+                                       or (o.get("awayTeamOdds") or {}).get("spreadOdds"))
+                if h_sp_odds and a_sp_odds:
+                    mkt_ah = f"AH{h_sp_line:+g}"
+                    odds.setdefault(mkt_ah, {}).setdefault("1", {})[book] = h_sp_odds
+                    odds.setdefault(mkt_ah, {}).setdefault("2", {})[book] = a_sp_odds
 
-        # Over/Under punti totali (es. 224.5 -> OU224.5)
-        tot_line = _half_line(o.get("overUnder"))
-        if tot_line is not None and 90.5 <= tot_line <= 285.5:
-            tot_obj = o.get("total") or {}
-            ov_odds = _us_to_dec((tot_obj.get("over") or {}).get("close", {}).get("odds") or o.get("overOdds")) or 1.91
-            un_odds = _us_to_dec((tot_obj.get("under") or {}).get("close", {}).get("odds") or o.get("underOdds")) or 1.91
-            mkt_ou = f"OU{tot_line:g}"
-            odds.setdefault(mkt_ou, {}).setdefault("Over", {})[book] = ov_odds
-            odds.setdefault(mkt_ou, {}).setdefault("Under", {})[book] = un_odds
+            # Over/Under punti totali (es. 224.5 -> OU224.5): richiede quote reali per entrambi i lati
+            tot_line = _half_line(o.get("overUnder"))
+            if tot_line is not None and 90.5 <= tot_line <= 285.5:
+                tot_obj = o.get("total") or {}
+                ov_odds = _us_to_dec((tot_obj.get("over") or {}).get("close", {}).get("odds") or o.get("overOdds"))
+                un_odds = _us_to_dec((tot_obj.get("under") or {}).get("close", {}).get("odds") or o.get("underOdds"))
+                if ov_odds and un_odds:
+                    mkt_ou = f"OU{tot_line:g}"
+                    odds.setdefault(mkt_ou, {}).setdefault("Over", {})[book] = ov_odds
+                    odds.setdefault(mkt_ou, {}).setdefault("Under", {})[book] = un_odds
 
     if "ML" not in odds:
         odds["ML"] = _est_two_way(p_home_fallback)
@@ -238,16 +241,22 @@ def _fetch_nba_games(db, now, horizon_h=96):
     with ThreadPoolExecutor(max_workers=4) as pool:
         fetched = list(pool.map(_sb, days))
 
-    played_by_day = {}  # date_str -> set(team_id)
+    team_kicks = {}  # team_id -> list[(event_id, kick_utc)]
     raw_events = []
-    for day_str, data in fetched:
+    for _day_str, data in fetched:
         for e in (data or {}).get("events") or []:
+            eid_raw = str(e.get("id") or "")
+            try:
+                ek = datetime.strptime(e["date"][:16], "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
+            except Exception:
+                ek = None
             comp = (e.get("competitions") or [{}])[0]
             comps = comp.get("competitors") or []
-            for c in comps:
-                tid = str((c.get("team") or {}).get("id") or "")
-                if tid:
-                    played_by_day.setdefault(day_str, set()).add(tid)
+            if ek is not None:
+                for c in comps:
+                    tid = str((c.get("team") or {}).get("id") or "")
+                    if tid:
+                        team_kicks.setdefault(tid, []).append((eid_raw, ek))
             if (e.get("status") or {}).get("type", {}).get("state") == "pre":
                 raw_events.append(e)
 
@@ -256,6 +265,18 @@ def _fetch_nba_games(db, now, horizon_h=96):
     now_ts = time.time()
     summ_cache = {k: v for k, v in summ_cache.items() if now_ts - float((v or {}).get("t") or 0) < SUMMARY_TTL}
     need_summary = []
+
+    def _rest_info(tid, cur_eid, cur_kick):
+        """Calcola (b2b, rest_days) dalla distanza reale in ore UTC dalla partita precedente."""
+        prevs = [k for oid, k in team_kicks.get(tid, ()) if oid != cur_eid and k < cur_kick]
+        if not prevs:
+            return False, 3
+        dt_h = (cur_kick - max(prevs)).total_seconds() / 3600.0
+        if 12.0 <= dt_h <= 34.0:
+            return True, 1
+        if 34.0 < dt_h <= 60.0:
+            return False, 2
+        return False, 3
 
     for e in raw_events:
         try:
@@ -275,13 +296,8 @@ def _fetch_nba_games(db, now, horizon_h=96):
             if h_wp is not None and a_wp is not None:
                 p_home_fb = max(0.18, min(0.84, 0.54 + 0.65 * (h_wp - a_wp)))
 
-            gday = kick.date()
-            prev_day = (gday - timedelta(days=1)).isoformat()
-            prev2_day = (gday - timedelta(days=2)).isoformat()
-            h_b2b = hid in played_by_day.get(prev_day, set())
-            a_b2b = aid in played_by_day.get(prev_day, set())
-            h_rest = 1 if h_b2b else (2 if hid in played_by_day.get(prev2_day, set()) else 3)
-            a_rest = 1 if a_b2b else (2 if aid in played_by_day.get(prev2_day, set()) else 3)
+            h_b2b, h_rest = _rest_info(hid, str(e.get("id") or ""), kick)
+            a_b2b, a_rest = _rest_info(aid, str(e.get("id") or ""), kick)
 
             ev_id = "espn-nba-" + str(e["id"])
             odds = _parse_basket_odds(comp, p_home_fallback=p_home_fb)
@@ -371,7 +387,7 @@ def _fetch_nba_games(db, now, horizon_h=96):
 
 def _fetch_ncaab_games(now, horizon_h=48, max_games=20):
     """Scarica le principali gare NCAA Basketball (con quote reali ESPN o squadre rankate)."""
-    days = [now, now + timedelta(days=1)]
+    days = ([now - timedelta(days=1)] if now.hour < 7 else []) + [now, now + timedelta(days=1)]
     out = []
     seen = set()
     for day in days:
@@ -433,7 +449,7 @@ def _fetch_ncaab_games(now, horizon_h=48, max_games=20):
 
 def _fetch_espn_basket_league(slug, prefix, league_key, league_name, country, now, horizon_h=72, require_odds=False, max_games=14):
     """Scarica gare imminenti da una lega basket ESPN aggiuntiva (WNBA, NCAAW, G League, NBL, FIBA)."""
-    days = [now, now + timedelta(days=1), now + timedelta(days=2)]
+    days = ([now - timedelta(days=1)] if now.hour < 7 else []) + [now, now + timedelta(days=1), now + timedelta(days=2)]
     base = ESPN_BASKET_SB.format(slug=slug)
     out, seen = [], set()
     for day in days:
@@ -730,7 +746,7 @@ def _fetch_tennis_tour(tour, url, now, horizon_h=72):
 
                     r1, r2 = _rk(c1), _rk(c2)
                     p1 = _tennis_prob_from_ranks(r1, r2)
-                    odds = _parse_basket_odds(comp, p_home_fallback=p1)
+                    odds = _parse_basket_odds(comp, p_home_fallback=p1, include_lines=False)
                     # Set handicap stimato solo se best-of-3 e non gia' quotato
                     if best_of == 3 and "AH-1.5" not in odds:
                         p_20 = max(0.08, min(0.75, p1 * (0.45 + 0.38 * p1)))
@@ -827,8 +843,9 @@ def upcoming(db, now=None, catalog_h=96):
     return events
 
 
-def _parse_tennis_sets(comp):
-    """Calcola set vinti (h_sets, a_sets) per una competizione tennis finita. None se ritiro/walkover."""
+def _parse_tennis_sets(comp, allow_winner_only=False):
+    """Calcola set vinti (h_sets, a_sets) per una competizione tennis finita.
+    Non fabbrica mai 2-0 se mancano i linescores: restituisce None (o winner_only oltre la finestra di grazia)."""
     st_name = ((comp.get("status") or {}).get("type") or {}).get("name", "")
     st_detail = str(((comp.get("status") or {}).get("type") or {}).get("shortDetail") or "").lower()
     if st_name in DEAD_STATUSES or "ret" in st_detail or "w/o" in st_detail or "walkover" in st_detail:
@@ -839,15 +856,17 @@ def _parse_tennis_sets(comp):
     ls1 = comps[0].get("linescores") or []
     ls2 = comps[1].get("linescores") or []
     if not ls1 or not ls2:
-        # Fallback su flag winner se linescores assenti ma stato completato regolare
-        if comps[0].get("winner") is True:
-            return {"h": 2, "a": 0, "hth": None, "hta": None}
-        if comps[1].get("winner") is True:
-            return {"h": 0, "a": 2, "hth": None, "hta": None}
+        if allow_winner_only:
+            if comps[0].get("winner") is True:
+                return {"h": 1, "a": 0, "hth": None, "hta": None, "winner_only": True}
+            if comps[1].get("winner") is True:
+                return {"h": 0, "a": 1, "hth": None, "hta": None, "winner_only": True}
         return None
     s1 = s2 = 0
     for a, b in zip(ls1, ls2):
         va, vb = float(a.get("value") or 0), float(b.get("value") or 0)
+        if max(va, vb) < 6:
+            return None  # set incompleto / ritiro non segnalato
         if va > vb:
             s1 += 1
         elif vb > va:
@@ -874,7 +893,13 @@ def _finish_espn_basket_comp(db, ev, comp, st):
         ac = next((t for t in comps if t.get("homeAway") == "away"), None)
         if hc and ac:
             try:
-                score = {"h": int(hc.get("score") or 0), "a": int(ac.get("score") or 0), "hth": None, "hta": None}
+                hs_raw, as_raw = hc.get("score"), ac.get("score")
+                if hs_raw is None or str(hs_raw).strip() == "" or as_raw is None or str(as_raw).strip() == "":
+                    return None
+                h, a = int(float(hs_raw)), int(float(as_raw))
+                if h <= 0 or a <= 0 or h == a:
+                    return None
+                score = {"h": h, "a": a, "hth": None, "hta": None}
                 db.finish_event(ev["id"], score, status="finished", commit=False)
                 return "done"
             except (TypeError, ValueError):
@@ -886,6 +911,7 @@ def resolve_events(db, due_events):
     """Referta gli eventi Basket (ESPN + Eurolega/EuroCup) e Tennis scaduti."""
     if not due_events:
         return 0
+    now = datetime.now(timezone.utc)
     basket_by_path = {}  # espn_sport_path -> {map: {espn_id: ev}, days: set}
     euro_due = []        # eventi Eurolega / EuroCup (el-* / ec-*)
     tennis_by_tour = {}  # atp|wta -> {map: {comp_id: ev}, days: set}
@@ -975,9 +1001,11 @@ def resolve_events(db, due_events):
             rs = (g.get("road") or {}).get("score")
             if ls is not None and rs is not None:
                 try:
-                    score = {"h": int(ls), "a": int(rs), "hth": None, "hta": None}
-                    db.finish_event(ev["id"], score, status="finished", commit=False)
-                    done += 1
+                    h, a = int(ls), int(rs)
+                    if h > 0 and a > 0 and h != a:
+                        score = {"h": h, "a": a, "hth": None, "hta": None}
+                        db.finish_event(ev["id"], score, status="finished", commit=False)
+                        done += 1
                 except (TypeError, ValueError):
                     pass
 
@@ -1005,13 +1033,23 @@ def resolve_events(db, due_events):
                             cancelled += 1
                             resolved_ids.add(cid)
                         elif st.get("completed"):
-                            score = _parse_tennis_sets(comp)
-                            db.finish_event(ev["id"], score, status="finished" if score else "cancelled", commit=False)
+                            ko_dt = None
+                            try:
+                                ko_dt = datetime.fromisoformat(str(ev.get("kickoff") or "").replace("Z", "+00:00"))
+                                if ko_dt.tzinfo is None:
+                                    ko_dt = ko_dt.replace(tzinfo=timezone.utc)
+                            except Exception:
+                                ko_dt = None
+                            allow_wo = bool(ko_dt and (now - ko_dt).total_seconds() >= 6 * 3600)
+                            score = _parse_tennis_sets(comp, allow_winner_only=allow_wo)
                             if score:
+                                db.finish_event(ev["id"], score, status="finished", commit=False)
                                 done += 1
-                            else:
+                                resolved_ids.add(cid)
+                            elif allow_wo:
+                                db.finish_event(ev["id"], None, status="cancelled", commit=False)
                                 cancelled += 1
-                            resolved_ids.add(cid)
+                                resolved_ids.add(cid)
 
     if done or cancelled:
         db.commit()

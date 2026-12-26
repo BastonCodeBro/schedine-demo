@@ -44,15 +44,22 @@ def notify(db):
         last_slip = int(top["m"] or 0) if top else 0
         db.set_meta("tg_last_slip_id", last_slip)
 
-    new_slips = db.q(
-        """SELECT s.id, s.bot_id, b.name AS bot_name, s.stake, s.total_odds, s.note
-           FROM slips s JOIN bots b ON b.id=s.bot_id
-           WHERE s.id > ? AND s.status='pending'
-           ORDER BY s.id ASC LIMIT 4""",
-        (last_slip,),
-    )
+    try:
+        from . import usage
+        hidden = usage.bots_hidden()
+    except Exception:
+        hidden = set()
+    new_slips = [
+        s for s in db.q(
+            """SELECT s.id, s.bot_id, b.name AS bot_name, s.stake, s.total_odds, s.note
+               FROM slips s JOIN bots b ON b.id=s.bot_id
+               WHERE s.id > ? AND s.status='pending'
+               ORDER BY s.id ASC LIMIT 12""",
+            (last_slip,),
+        )
+        if s.get("bot_id") not in hidden
+    ][:4]
     max_sent = last_slip
-    had_fail = False
     for s in new_slips:
         legs = db.q(
             """SELECT e.home, e.away, l.market, l.selection, l.odds
@@ -72,13 +79,12 @@ def notify(db):
         try:
             res = _tg_post_json(token, "sendMessage", {"chat_id": chat_id, "text": msg, "parse_mode": "HTML", "disable_web_page_preview": True})
             if isinstance(res, dict) and res.get("ok"):
-                if not had_fail:
-                    max_sent = max(max_sent, s["id"])
+                max_sent = max(max_sent, s["id"])
             else:
-                had_fail = True
+                break  # ferma subito per non mandare doppioni al giro dopo
         except Exception as e:
-            had_fail = True
             print(f"[telegram] sendMessage errore: {_mask(e)}")
+            break
     if max_sent > last_slip:
         db.set_meta("tg_last_slip_id", max_sent)
 
@@ -93,17 +99,24 @@ def notify(db):
         notified_won = [int(r["id"]) for r in reversed(seed_rows)]
         db.set_meta("tg_notified_won_ids", notified_won)
     notified_set = {int(x) for x in notified_won}
-
-    won_slips = [
-        s for s in db.q(
-            """SELECT s.id, s.bot_id, b.name AS bot_name, s.stake, s.payout, s.total_odds
-               FROM slips s JOIN bots b ON b.id=s.bot_id
-               WHERE s.status='won' AND s.payout > s.stake
-                 AND datetime(s.settled_at) >= datetime('now', '-7 days')
-               ORDER BY s.settled_at ASC, s.id ASC LIMIT 40"""
-        )
-        if int(s["id"]) not in notified_set
-    ][:4]
+    # Esclude direttamente in SQL gli ID gia' notificati e i bot nascosti (nessun taglio prematuro a LIMIT 40!)
+    if notified_set:
+        ph = ",".join("?" * len(notified_set))
+        won_sql = f"""SELECT s.id, s.bot_id, b.name AS bot_name, s.stake, s.payout, s.total_odds
+                      FROM slips s JOIN bots b ON b.id=s.bot_id
+                      WHERE s.status='won' AND s.payout > s.stake + 0.004
+                        AND datetime(s.settled_at) >= datetime('now', '-7 days')
+                        AND s.id NOT IN ({ph})
+                      ORDER BY s.settled_at ASC, s.id ASC LIMIT 20"""
+        won_args = tuple(notified_set)
+    else:
+        won_sql = """SELECT s.id, s.bot_id, b.name AS bot_name, s.stake, s.payout, s.total_odds
+                     FROM slips s JOIN bots b ON b.id=s.bot_id
+                     WHERE s.status='won' AND s.payout > s.stake + 0.004
+                       AND datetime(s.settled_at) >= datetime('now', '-7 days')
+                     ORDER BY s.settled_at ASC, s.id ASC LIMIT 20"""
+        won_args = ()
+    won_slips = [s for s in db.q(won_sql, won_args) if s.get("bot_id") not in hidden][:4]
     sent_won = False
     for s in won_slips:
         profit = s["payout"] - s["stake"]

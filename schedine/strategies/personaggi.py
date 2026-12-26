@@ -272,12 +272,14 @@ class Matteo(Bot):
         db = ctx.get("db")
         if not db:
             return []
-        board = db.q(
+        from .. import usage
+        hidden = usage.bots_hidden()
+        board = [r for r in db.q(
             """SELECT b.id, b.name,
                       b.bankroll + COALESCE((SELECT SUM(s.stake) FROM slips s WHERE s.bot_id=b.id AND s.status='pending'), 0) AS equity
                FROM bots b WHERE b.id != ? ORDER BY equity DESC""",
             (self.id,),
-        )
+        ) if r["id"] not in hidden]
         by_event = ctx.get("by_event") or {}
         for leader in board[:3]:
             legs = []

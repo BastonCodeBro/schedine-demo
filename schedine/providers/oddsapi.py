@@ -267,9 +267,8 @@ def fetch_daily(db, key, espn_events, log=print):
             return (bare, len(evs))
 
         order = sorted(by_sport.items(), key=prio, reverse=True)
-        picked = order[:budget // COST_PER_LEAGUE]
-        matched, spent = 0, 0
-        for sport, evs in picked:
+        matched, spent, downloaded = 0, 0, 0
+        for sport, evs in order:
             is_tennis = sport.startswith("tennis_")
             is_basket = sport.startswith("basketball_")
             req_mkts = "h2h" if is_tennis else ("h2h,spreads,totals" if is_basket else "h2h,totals")
@@ -289,6 +288,7 @@ def fetch_daily(db, key, espn_events, log=print):
                 log(f"[odds-api] errore {type(e).__name__}: {safe_msg}")
                 continue
             spent += cost
+            downloaded += 1
             if remaining is not None:
                 db.set_meta("api_remaining", remaining)
                 db.set_meta("oa_rem_month", month)
@@ -314,10 +314,11 @@ def fetch_daily(db, key, espn_events, log=print):
                         cache["odds"][best["id"]] = conv
                         cache["ko"][best["id"]] = best["kickoff"][:16]
                         matched += 1
-        db.set_meta("oa_spent", {"date": today, "n": used_today + spent})
-        cache.update({"date": today, "slot": slot, "t": time.time()})
-        db.set_meta("oa_cache", cache)
-        log(f"[odds-api] {len(picked)} campionati scaricati ({spent} crediti, oggi {used_today + spent}), "
-            f"{matched} partite abbinate, {len(order) - len(picked)} rimandati per budget; "
+        if spent > 0:
+            db.set_meta("oa_spent", {"date": today, "n": used_today + spent})
+            cache.update({"date": today, "slot": slot, "t": time.time()})
+            db.set_meta("oa_cache", cache)
+        log(f"[odds-api] {downloaded} campionati scaricati ({spent} crediti, oggi {used_today + spent}), "
+            f"{matched} partite abbinate, {len(order) - downloaded} rimandati per budget; "
             f"crediti rimasti {db.get_meta('api_remaining')}")
     return cache.get("odds", {})

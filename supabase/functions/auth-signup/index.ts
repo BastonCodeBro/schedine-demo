@@ -90,7 +90,8 @@ Deno.serve(async (req: Request) => {
     }
     const bonus = Number.isFinite(Number(cfg.signup_bonus)) && Number(cfg.signup_bonus) >= 0 ? Number(cfg.signup_bonus) : 1000;
 
-    const body = await req.json().catch(() => ({}));
+    const rawBody = await req.json().catch(() => null);
+    const body = rawBody && typeof rawBody === "object" ? rawBody : {};
     const username = String(body.username || "").trim();
     const email = String(body.email || "").trim().toLowerCase();
     const password = String(body.password || "");
@@ -156,8 +157,24 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    // Tetto globale orario sull'invio email Brevo (protegge la quota gratuita giornaliera prima di toccare account).
+    // Account email mai confermato: si puo' sostituire solo se creato da >= 15 min (anti-hijack)
     if (MAILER_ON) {
+      if (!pendingId) {
+        const { data: pid } = await admin.rpc("pending_signup_user", { p_email: email });
+        if (pid) pendingId = String(pid);
+      }
+      if (pendingId) {
+        const { data: pUser } = await admin.auth.admin.getUserById(pendingId);
+        const createdMs = Date.parse(pUser?.user?.created_at || "");
+        if (Number.isFinite(createdMs) && Date.now() - createdMs < 15 * 60_000) {
+          return json(req, { error: "Un'email di conferma è già stata inviata di recente: controlla la casella o riprova tra 15 minuti." }, 429);
+        }
+        const { error: delErr } = await admin.auth.admin.deleteUser(pendingId);
+        if (delErr) {
+          console.error("auth-signup delete pending error:", delErr.message);
+          return json(req, { error: "Registrazione momentaneamente non disponibile, riprova tra poco" }, 503);
+        }
+      }
       const { data: brevoAllowed, error: rlBrevoErr } = await admin.rpc("check_rate_limit", {
         p_bucket: "brevo:global_hour",
         p_limit: 50,
@@ -169,15 +186,6 @@ Deno.serve(async (req: Request) => {
       }
       if (brevoAllowed === false) {
         return json(req, { error: "Servizio email temporaneamente saturo, riprova tra qualche minuto" }, 503);
-      }
-      // Un account email mai confermato con questo indirizzo: ora che tutti i controlli sono passati si puo' sostituire.
-      if (!pendingId) {
-        const { data: pid } = await admin.rpc("pending_signup_user", { p_email: email });
-        if (pid) pendingId = String(pid);
-      }
-      if (pendingId) {
-        const { error: delErr } = await admin.auth.admin.deleteUser(pendingId);
-        if (delErr) console.error("auth-signup delete pending error:", delErr.message);
       }
     }
 
@@ -201,6 +209,7 @@ Deno.serve(async (req: Request) => {
     }
 
     if (authErr || !created?.user || (MAILER_ON && !tokenHash)) {
+      await admin.rpc("revoke_signup_ticket", { p_email: email }).catch(() => {});
       const msg = (authErr?.message || "").toLowerCase();
       if (msg.includes("already") || msg.includes("registered")) {
         return json(req, { error: "Questa email è già registrata: prova ad accedere" }, 409);

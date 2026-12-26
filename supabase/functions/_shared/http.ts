@@ -6,6 +6,8 @@ const ALLOWED_ORIGINS = new Set([
   SITE_ORIGIN,
   "http://127.0.0.1:8000",
   "http://localhost:8000",
+  "http://127.0.0.1:8765",
+  "http://localhost:8765",
 ]);
 
 /** Intestazioni CORS: solo il sito (e la versione locale) possono chiamare le funzioni dal browser. */
@@ -46,27 +48,41 @@ export function getAdminClient() {
 }
 
 export function clientIp(req: Request): string {
+  const cfIp = (req.headers.get("cf-connecting-ip") || "").trim();
+  if (cfIp) return cfIp.slice(0, 64);
+  const realIp = (req.headers.get("x-real-ip") || "").trim();
+  if (realIp) return realIp.slice(0, 64);
   const xff = (req.headers.get("x-forwarded-for") || "").split(",").map((s) => s.trim()).filter(Boolean);
-  return (req.headers.get("x-real-ip") || xff[0] || "unknown").trim().slice(0, 64);
+  return (xff[xff.length - 1] || "unknown").slice(0, 64);
 }
 
-/** Verifica x-cron-secret contro una o piu' chiavi con rate-limit per IP sui soli tentativi falliti. */
+/** Verifica x-cron-secret contro una o piu' chiavi con pre-check rate-limit per IP sui soli tentativi falliti. */
 export async function verifyCronSecret(
   req: Request,
   admin: any,
   keys: string[],
   bucketPrefix: string,
 ): Promise<{ ok: boolean; status: number }> {
+  const bucket = `cron_fail:${bucketPrefix}:${clientIp(req)}`;
+  try {
+    const { data: limited, error: rlErr } = await admin.rpc("is_rate_limited", {
+      p_bucket: bucket,
+      p_limit: 20,
+      p_window_sec: 3600,
+    });
+    if (!rlErr && limited === true) return { ok: false, status: 429 };
+  } catch (_e) { /* prosegui */ }
   const raw = (req.headers.get("x-cron-secret") || "").trim();
   if (!raw || raw.length > 256) return { ok: false, status: 401 };
   const hex = await sha256Hex(raw);
   for (const key of keys) {
-    const { data } = await admin.rpc("verify_cron_secret", { p_key: key, p_sha256_hex: hex });
+    const { data, error } = await admin.rpc("verify_cron_secret", { p_key: key, p_sha256_hex: hex });
+    if (error) return { ok: false, status: 503 };
     if (data === true) return { ok: true, status: 200 };
   }
   try {
     const { data: allowed } = await admin.rpc("check_rate_limit", {
-      p_bucket: `cron_fail:${bucketPrefix}:${clientIp(req)}`,
+      p_bucket: bucket,
       p_limit: 20,
       p_window_sec: 3600,
     });
@@ -83,6 +99,7 @@ const service = (u: string) =>
   : u.includes("api.brevo.com") ? "brevo"
   : (u.includes("fcm.googleapis.com") || u.includes("oauth2.googleapis.com")) ? "fcm"
   : u.includes("espn.com") ? "espn"
+  : u.includes("euroleague.net") ? "euroleague"
   : u.includes("github.io") ? "github-pages"
   : u.includes("pwnedpasswords.com") ? "hibp" : "";
 

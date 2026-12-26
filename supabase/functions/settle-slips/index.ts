@@ -28,7 +28,7 @@ const ESPN_ATP = "https://site.api.espn.com/apis/site/v2/sports/tennis/atp/score
 const ESPN_WTA = "https://site.api.espn.com/apis/site/v2/sports/tennis/wta/scoreboard";
 const ESPN_HEADERS = { "User-Agent": "Mozilla/5.0 CombiBet/2.0", "Accept": "application/json" };
 
-type Score = { h: number; a: number; hth: number | null; hta: number | null; scorers?: string[] };
+type Score = { h: number; a: number; hth: number | null; hta: number | null; scorers?: string[]; winner_only?: boolean };
 
 function normPlayer(name: string): string {
   return String(name || "")
@@ -147,13 +147,14 @@ function parseBasketSummary(d: any): { dead?: boolean; score?: Score | null } | 
   const comps = comp.competitors || [];
   const hc = comps.find((c: any) => c.homeAway === "home");
   const ac = comps.find((c: any) => c.homeAway === "away");
-  if (!hc || !ac || hc.score == null || ac.score == null) return null;
+  if (!hc || !ac || hc.score == null || ac.score == null
+      || String(hc.score).trim() === "" || String(ac.score).trim() === "") return null;
   const hNum = Number(hc.score), aNum = Number(ac.score);
-  if (!Number.isInteger(hNum) || !Number.isInteger(aNum) || hNum < 0 || aNum < 0) return null;
+  if (!Number.isInteger(hNum) || !Number.isInteger(aNum) || hNum <= 0 || aNum <= 0 || hNum === aNum) return null;
   return { score: { h: hNum, a: aNum, hth: null, hta: null } };
 }
 
-function parseTennisComp(comp: any): { dead?: boolean; score?: Score | null } | null {
+function parseTennisComp(comp: any, allowWinnerOnly = false): { dead?: boolean; score?: Score | null } | null {
   const st = comp?.status?.type;
   if (!st) return null;
   const stName = String(st.name || "");
@@ -167,24 +168,29 @@ function parseTennisComp(comp: any): { dead?: boolean; score?: Score | null } | 
   const ls1 = comps[0]?.linescores || [];
   const ls2 = comps[1]?.linescores || [];
   if (!ls1.length || !ls2.length) {
-    if (comps[0]?.winner === true) return { score: { h: 2, a: 0, hth: null, hta: null } };
-    if (comps[1]?.winner === true) return { score: { h: 0, a: 2, hth: null, hta: null } };
-    return { dead: true };
+    // Mai fabbricare 2-0 se mancano i linescores: attendi entro 4h, poi winner_only (chiude ML, voida AH)
+    if (allowWinnerOnly) {
+      if (comps[0]?.winner === true) return { score: { h: 1, a: 0, hth: null, hta: null, winner_only: true } };
+      if (comps[1]?.winner === true) return { score: { h: 0, a: 1, hth: null, hta: null, winner_only: true } };
+    }
+    return null;
   }
   let s1 = 0, s2 = 0;
   for (let i = 0; i < Math.min(ls1.length, ls2.length); i++) {
     const v1 = Number(ls1[i]?.value ?? 0), v2 = Number(ls2[i]?.value ?? 0);
+    if (Math.max(v1, v2) < 6) return null;
     if (v1 > v2) s1++;
     else if (v2 > v1) s2++;
   }
   if ((s1 === 0 && s2 === 0) || (comps[0]?.winner === true && s1 <= s2) || (comps[1]?.winner === true && s2 <= s1)) {
-    return { dead: true };
+    return null;
   }
   return { score: { h: s1, a: s2, hth: null, hta: null } };
 }
 
 function settleOutcome(market: string, sel: string, sc: Score | null): "won" | "lost" | "void" {
   if (!sc) return "void";
+  if (sc.winner_only && market !== "ML") return "void";
   if (market === "SCORER") {
     if (!Array.isArray(sc.scorers)) return "void";
     const target = normPlayer(sel);
@@ -218,7 +224,7 @@ function settleOutcome(market: string, sel: string, sc: Score | null): "won" | "
   } else if (market === "DNB") {
     if (h === a) return "void";
     res = sel === "1" ? h > a : sel === "2" ? a > h : null;
-  } else if (market.startsWith("OU") || market.startsWith("HTOU")) {
+  } else if (/^(?:HT)?OU\d+(?:\.\d+)?$/.test(market)) {
     const line = Number(market.replace(/^H?T?OU/, ""));
     if (Number.isFinite(line)) {
       if (h + a === line) return "void";
@@ -229,7 +235,7 @@ function settleOutcome(market: string, sel: string, sc: Score | null): "won" | "
     res = sel === "GG" ? gg : sel === "NG" ? !gg : null;
   } else if (market === "PD") {
     res = sel === "Pari" ? (h + a) % 2 === 0 : sel === "Dispari" ? (h + a) % 2 === 1 : null;
-  } else if (market.startsWith("HOU") || market.startsWith("AOU")) {
+  } else if (/^[HA]OU\d+(?:\.\d+)?$/.test(market)) {
     const line = Number(market.slice(3));
     const val = market.startsWith("H") ? h : a;
     if (Number.isFinite(line)) {
@@ -246,11 +252,14 @@ function settleOutcome(market: string, sel: string, sc: Score | null): "won" | "
       if (m) res = h === Number(m[1]) && a === Number(m[2]);
     }
   } else if (market === "COMBO") {
-    const [r, ou] = sel.split("+");
-    const rOk = r === "1" ? h > a : r === "X" ? h === a : r === "2" ? h < a : false;
-    const oOk = ou === "Over" ? h + a > 2.5 : ou === "Under" ? h + a < 2.5 : false;
-    res = rOk && oOk;
-  } else if (market.startsWith("AH")) {
+    const m = /^([1X2])\+(Over|Under)$/.exec(sel);
+    if (m) {
+      const [, r, ou] = m;
+      const rOk = r === "1" ? h > a : r === "X" ? h === a : h < a;
+      const oOk = ou === "Over" ? h + a > 2.5 : h + a < 2.5;
+      res = rOk && oOk;
+    }
+  } else if (/^AH[+-]?\d+(?:\.\d+)?$/.test(market)) {
     const line = Number(market.slice(2));
     if (Number.isFinite(line)) {
       if (h + line === a) return "void";
@@ -266,16 +275,25 @@ const ymd = (ms: number) => new Date(ms).toISOString().slice(0, 10).replace(/-/g
 /** Gol in diretta: punteggi ESPN delle partite con giocate delle persone ancora aperte. */
 async function liveGoals(admin: any): Promise<number> {
   const now = Date.now();
-  const { data: legs } = await admin
-    .from("user_legs")
-    .select("event_id")
-    .eq("status", "pending")
-    .gt("kickoff", new Date(now - 150 * 60_000).toISOString())
-    .lt("kickoff", new Date(now + 2 * 60_000).toISOString())
-    .order("kickoff", { ascending: true })
-    .limit(500);
+  const { data: legs, error: legErr } = await admin.rpc("live_pending_soccer_events", {
+    p_from: new Date(now - 150 * 60_000).toISOString(),
+    p_to: new Date(now + 2 * 60_000).toISOString(),
+  });
+  let legRows = legs || [];
+  if (legErr) {
+    // fallback nel caso la migration v3 non sia ancora stata applicata
+    const { data: fb } = await admin
+      .from("user_legs")
+      .select("event_id")
+      .eq("status", "pending")
+      .gt("kickoff", new Date(now - 150 * 60_000).toISOString())
+      .lt("kickoff", new Date(now + 2 * 60_000).toISOString())
+      .order("kickoff", { ascending: true })
+      .limit(500);
+    legRows = fb || [];
+  }
   const fullId = new Map<string, string>();
-  for (const l of legs || []) {
+  for (const l of legRows) {
     const eid = String(l.event_id || "");
     // liveGoals interroga lo scoreboard calcio: salta gli eventi basket/tennis per evitare chiamate inutili
     if (!/^espn-\d+$/.test(eid)) continue;
@@ -313,7 +331,8 @@ async function liveGoals(admin: any): Promise<number> {
   for (let i = 0; i < liveUpdates.length; i += 6) {
     const batch = liveUpdates.slice(i, i + 6);
     const res = await Promise.all(batch.map(async (u) => {
-      const { data: n } = await admin.rpc("record_live_score", { p_event_id: u.eventId, p_h: u.h, p_a: u.a });
+      const { data: n, error: recErr } = await admin.rpc("record_live_score", { p_event_id: u.eventId, p_h: u.h, p_a: u.a });
+      if (recErr) console.error("record_live_score error:", u.eventId, recErr.message);
       return Number(n || 0);
     }));
     for (const n of res) notified += n;
@@ -339,7 +358,7 @@ Deno.serve(async (req: Request) => {
     .select("id, event_id, kickoff, market, selection")
     .eq("status", "pending")
     .lt("kickoff", cutoff)
-    .order("kickoff", { ascending: true })
+    .order("kickoff", { ascending: false })
     .limit(1000);
 
   if (qErr) {
@@ -360,7 +379,7 @@ Deno.serve(async (req: Request) => {
   const staleCutoff = Date.now() - 4 * 86_400_000;
   // nei giorni pieni si referta il piu' possibile entro ~45 secondi (il resto al controllo del minuto dopo)
   const deadline = Date.now() + 45_000;
-  // Prima gli eventi finiti di recente (ultime 12h) per evitare starvation da partite sospese nel backlog
+  // Prima gli eventi finiti di recente (ultime 12h), ordinati dal piu' vecchio finito al piu' recente
   const recentCutoff = Date.now() - 12 * 3600_000;
   const allEntries = Array.from(byEvent.entries());
   allEntries.sort((a, b) => {
@@ -368,7 +387,7 @@ Deno.serve(async (req: Request) => {
     const kb = Date.parse(b[1][0]?.kickoff || "") || 0;
     const ra = ka >= recentCutoff ? 0 : 1;
     const rb = kb >= recentCutoff ? 0 : 1;
-    return ra - rb || kb - ka;
+    return ra - rb || ka - kb;
   });
   const entries = allEntries.slice(0, 150);
   const CONCURRENCY = 6;
@@ -392,7 +411,10 @@ Deno.serve(async (req: Request) => {
       eventsChecked += 1;
       const kickMs = Date.parse(legs[0].kickoff);
       const stale = Number.isFinite(kickMs) && kickMs < staleCutoff;
+      const isSlowSport = /^(?:el|ec)-|^espn-(?:nba|ncaab|wnba|ncaaw|gleague|nbl|fiba|atp|wta)-/.test(eventId);
+      if (isSlowSport && Number.isFinite(kickMs) && Date.now() - kickMs < 130 * 60_000) return;
       let parsed: { dead?: boolean; score?: Score | null } | null = null;
+      let upstreamOk = false;
       try {
         const bMatch = /^espn-(nba|ncaab|wnba|ncaaw|gleague|nbl|fiba)-(.+)$/.exec(eventId);
         const elMatch = /^(el|ec)-([EU]\d{4})-(\d+)$/.exec(eventId);
@@ -403,10 +425,12 @@ Deno.serve(async (req: Request) => {
             signal: AbortSignal.timeout(8000),
           });
           if (r.ok) {
+            upstreamOk = true;
             const g = await r.json();
-            if (g?.played && g?.local?.score != null && g?.road?.score != null) {
-              const hNum = Number(g.local.score), aNum = Number(g.road.score);
-              if (Number.isInteger(hNum) && Number.isInteger(aNum) && hNum >= 0 && aNum >= 0) {
+            const lhRaw = g?.local?.score, raRaw = g?.road?.score;
+            if (g?.played && lhRaw != null && raRaw != null && String(lhRaw).trim() !== "" && String(raRaw).trim() !== "") {
+              const hNum = Number(lhRaw), aNum = Number(raRaw);
+              if (Number.isInteger(hNum) && Number.isInteger(aNum) && hNum > 0 && aNum > 0 && hNum !== aNum) {
                 parsed = { score: { h: hNum, a: aNum, hth: null, hta: null } };
               }
             }
@@ -418,8 +442,10 @@ Deno.serve(async (req: Request) => {
             headers: ESPN_HEADERS,
             signal: AbortSignal.timeout(8000),
           });
-          if (r.ok) parsed = parseBasketSummary(await r.json());
-          else if (diag.length < 5) diag.push(`${eventId}:http${r.status}`);
+          if (r.ok) {
+            upstreamOk = true;
+            parsed = parseBasketSummary(await r.json());
+          } else if (diag.length < 5) diag.push(`${eventId}:http${r.status}`);
         } else if (eventId.startsWith("espn-atp-") || eventId.startsWith("espn-wta-")) {
           const isAtp = eventId.startsWith("espn-atp-");
           const compId = eventId.replace(/^espn-(atp|wta)-/, "");
@@ -432,6 +458,7 @@ Deno.serve(async (req: Request) => {
           }
           urls.push(base);
           let lastHttp = 0;
+          const allowWinnerOnly = Number.isFinite(kickMs) && Date.now() - kickMs >= 4 * 3600_000;
           for (const url of urls) {
             const d = await fetchTennisBoard(url);
             if (!d) continue;
@@ -439,11 +466,12 @@ Deno.serve(async (req: Request) => {
               lastHttp = d._http;
               continue;
             }
+            upstreamOk = true;
             outer: for (const evT of d?.events || []) {
               for (const grp of evT?.groupings || []) {
                 for (const comp of grp?.competitions || []) {
                   if (String(comp?.id || "") === compId) {
-                    parsed = parseTennisComp(comp);
+                    parsed = parseTennisComp(comp, allowWinnerOnly);
                     break outer;
                   }
                 }
@@ -459,6 +487,7 @@ Deno.serve(async (req: Request) => {
             signal: AbortSignal.timeout(8000),
           });
           if (r.ok) {
+            upstreamOk = true;
             const d = await r.json();
             parsed = parseEspnSummary(d, kickMs);
             if (!parsed && diag.length < 5) diag.push(`${espnId}:${d?.header?.competitions?.[0]?.status?.type?.name || "?"}`);
@@ -466,10 +495,10 @@ Deno.serve(async (req: Request) => {
         }
       } catch (e) {
         if (diag.length < 5) diag.push(`${eventId}:err ${String(e).slice(0, 60)}`);
-        if (!stale) return;
+        return;
       }
-      // dopo 4 giorni senza un risultato valido si rimborsa (prima lo si cerca comunque: niente annulli alla cieca)
-      if (!parsed && stale) parsed = { dead: true };
+      // dopo 4 giorni senza un risultato valido si rimborsa SOLO se la fonte ha risposto (mai su 5xx/timeout transitorio)
+      if (!parsed && stale && upstreamOk) parsed = { dead: true };
       if (!parsed) return;
 
       // Raggruppa gli aggiornamenti per stato (won/lost/void): al massimo 3 query per evento invece di N

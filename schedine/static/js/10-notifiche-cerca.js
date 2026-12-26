@@ -145,6 +145,8 @@ function notifPlainText(n) {
   return { title: `${who} ha ricondiviso il tuo post`, body: n.preview || "Apri per vedere" };
 }
 function showToast(n) {
+  if (typeof n === "string") n = { kind: "system", title: n, body: "" };
+  if (!n || typeof n !== "object") return;
   const stack = $("toastStack");
   if (!stack || !prefOn("combibet_toasts")) return;
   const cp = notifCopy(n);
@@ -249,7 +251,7 @@ const APP_GOT_KEY = "combibet_app_got";
 const APK_URL = "https://github.com/BastonCodeBro/schedine-demo/releases/download/app-latest/CombiBet.apk";
 let relatedAppInstalled = false;
 function runningInApp() {
-  return IS_NATIVE_APP || navigator.standalone === true || !!window.matchMedia?.("(display-mode: standalone)").matches;
+  return IS_PACKAGED_APP || navigator.standalone === true || !!window.matchMedia?.("(display-mode: standalone)").matches;
 }
 function markAppGot() {
   try { localStorage.setItem(APP_GOT_KEY, String(Date.now())); } catch (e) {}
@@ -430,8 +432,8 @@ async function handleNotifClick(n) {
     return;
   }
   if (n.kind === "follow") {
-    if (modalOpen) closeNotifModal();
-    if (isBotId(n.actorId)) openDrawer(n.actorId); else openUserDrawer(n.actorId);
+    const open = () => isBotId(n.actorId) ? openDrawer(n.actorId) : openUserDrawer(n.actorId);
+    if (modalOpen) swapOverlay(closeNotifModal, open); else open();
     return;
   }
   // Post, commento, risposta, tag, reazione, condivisione, schedina chiusa: si apre proprio quel post
@@ -483,6 +485,7 @@ async function ensurePostLoaded(key) {
     }
   }));
   await Promise.all(jobs);
+  if (typeof rebuildSocialIndex === "function") rebuildSocialIndex();
   return Boolean(resolvePost(k));
 }
 function singlePostHTML(key) {

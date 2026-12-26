@@ -179,8 +179,12 @@ window.addEventListener("scroll", closeMentionBox, { passive: true });
 function renderComposer() {
   const el = $("postComposer");
   if (!el) return;
-  if (!ME) { el.hidden = true; el.innerHTML = ""; return; }
+  if (!ME) { el.hidden = true; el.dataset.me = ""; el.innerHTML = ""; return; }
   if (el.dataset.me === ME.id && el.innerHTML) { el.hidden = false; return; }
+  const prevTa = $("upostText");
+  const prevDraft = prevTa ? prevTa.value : "";
+  const prevMentions = prevTa?._mentions || null;
+  const wasFocused = prevTa && document.activeElement === prevTa;
   el.dataset.me = ME.id;
   el.hidden = false;
   el.innerHTML = `<div class="card upost-composer">
@@ -193,6 +197,8 @@ function renderComposer() {
       <div class="cmt-err" id="upostErr" hidden></div>
     </div>`;
   const ta = $("upostText");
+  if (prevDraft) { ta.value = prevDraft; if (prevMentions) ta._mentions = prevMentions; $("upostFoot").hidden = false; el.querySelector(".upost-composer").classList.add("open"); }
+  if (wasFocused) ta.focus();
   const box = el.querySelector(".upost-composer");
   ta.addEventListener("focus", () => { $("upostFoot").hidden = false; box.classList.add("open"); });
   ta.addEventListener("blur", () => setTimeout(() => {
@@ -526,8 +532,9 @@ async function sendShare(form) {
 async function undoShare(key) {
   const token = await ensureSession();
   if (!token || !ME) return;
-  await fetch(`${SB_URL}/rest/v1/post_shares?post_key=eq.${encodeURIComponent(key)}&user_id=eq.${encodeURIComponent(ME.id)}`,
-    { method: "DELETE", headers: sbHeaders(token) }).catch(() => {});
+  const r = await fetch(`${SB_URL}/rest/v1/post_shares?post_key=eq.${encodeURIComponent(key)}&user_id=eq.${encodeURIComponent(ME.id)}`,
+    { method: "DELETE", headers: sbHeaders(token) }).catch(() => null);
+  if (!r || !r.ok) return;
   USHARES = USHARES.filter(x => !(x.post_key === key && x.user_id === ME.id));
   rebuildSocialIndex();
   loadFeed();
@@ -536,8 +543,9 @@ async function undoShare(key) {
 async function deleteComment(id, key) {
   const token = await ensureSession();
   if (!token || !ME) return;
-  await fetch(`${SB_URL}/rest/v1/post_comments?id=eq.${encodeURIComponent(id)}&user_id=eq.${encodeURIComponent(ME.id)}`,
-    { method: "DELETE", headers: sbHeaders(token) }).catch(() => {});
+  const r = await fetch(`${SB_URL}/rest/v1/post_comments?id=eq.${encodeURIComponent(id)}&user_id=eq.${encodeURIComponent(ME.id)}`,
+    { method: "DELETE", headers: sbHeaders(token) }).catch(() => null);
+  if (!r || !r.ok) return;
   UCOMMENTS = UCOMMENTS.filter(x => String(x.id) !== String(id));
   rebuildSocialIndex();
   rerenderSocial(key);
@@ -856,12 +864,24 @@ function wireDossierButtons(root) {
   root.querySelectorAll("[data-copy-slip]").forEach(btn => btn.onclick = e => {
     e.stopPropagation();
     const s = SLIP_SHARE_MAP.get(btn.dataset.copySlip);
-    if (s) { if (drawerBot) closeDrawer(); if ($("postModal") && !$("postModal").hidden) closePostModal(); copySlip(s); }
+    if (s) {
+      const pmOpen = $("postModal") && !$("postModal").hidden;
+      if (pmOpen && drawerBot) { closePostModal(true); if (navDepth > 0) navDepth--; closeDrawer(); }
+      else if (pmOpen) closePostModal();
+      else if (drawerBot) closeDrawer();
+      copySlip(s);
+    }
   });
   root.querySelectorAll("[data-copy-smart]").forEach(btn => btn.onclick = e => {
     e.stopPropagation();
     const s = SLIP_SHARE_MAP.get(btn.dataset.copySmart);
-    if (s) { if (drawerBot) closeDrawer(); if ($("postModal") && !$("postModal").hidden) closePostModal(); copySlipSmart(s); }
+    if (s) {
+      const pmOpen = $("postModal") && !$("postModal").hidden;
+      if (pmOpen && drawerBot) { closePostModal(true); if (navDepth > 0) navDepth--; closeDrawer(); }
+      else if (pmOpen) closePostModal();
+      else if (drawerBot) closeDrawer();
+      copySlipSmart(s);
+    }
   });
   root.querySelectorAll("[data-bmk]").forEach(btn => btn.onclick = e => {
     e.stopPropagation();

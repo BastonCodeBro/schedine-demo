@@ -81,8 +81,19 @@ def _fetch_csv(day_str, timeout=6):
         return r.read(1_500_000).decode("utf-8-sig", "replace")
 
 
+_RESERVE_RE = re.compile(r"\b(ii|iii|b|u19|u20|u21|u23|reserves|youth|primavera|castilla)\b")
+_CLUBELO_CTRY = {
+    "ITA": ("italia", "italy"), "ESP": ("spagna", "spain"), "ENG": ("inghilterra", "england"),
+    "GER": ("germania", "germany"), "FRA": ("francia", "france"), "POR": ("portogallo", "portugal"),
+    "NED": ("olanda", "netherlands"), "BEL": ("belgio", "belgium"), "TUR": ("turchia", "turkey"),
+    "GRE": ("grecia", "greece"), "SCO": ("scozia", "scotland"), "AUT": ("austria",),
+    "SUI": ("svizzera", "switzerland"), "POL": ("polonia", "poland"), "CZE": ("rep ceca", "czech"),
+}
+
+
 def _parse_clubelo_csv(text):
     out = {}
+    meta = {}
     reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff")))
     for row in reader:
         club = (row.get("Club") or "").strip()
@@ -95,7 +106,14 @@ def _parse_clubelo_csv(text):
             continue
         if not math.isfinite(elo) or elo < 500:
             continue
-        out[_norm(club)] = round(elo, 1)
+        nk = _norm(club)
+        out[nk] = round(elo, 1)
+        ctry = (row.get("Country") or "").strip().upper()
+        if ctry:
+            meta[nk] = ctry
+    # Salva meta opzionale come attributo? Teniamo dict piatto per retrocompatibilita' con cache e test
+    if meta:
+        out["__ctry__"] = meta
     return out
 
 
@@ -112,16 +130,36 @@ def _elo_probs(elo_h, elo_a):
     return {"1": round(p1 / tot, 3), "X": round(p_draw / tot, 3), "2": round(p2 / tot, 3)}
 
 
-def _lookup(team_name, ratings_map):
+def _lookup(team_name, ratings_map, country=""):
     if not team_name or not ratings_map:
         return None
     nk = _norm(team_name)
-    if nk in ratings_map:
+    is_res = bool(_RESERVE_RE.search(nk))
+    ctry_map = ratings_map.get("__ctry__") if isinstance(ratings_map.get("__ctry__"), dict) else {}
+    ev_c = str(country or "").strip().lower()
+    ev_c_ok = bool(ev_c and ev_c not in ("europa", "europe", "world"))
+
+    def _ctry_matches(k):
+        if not ev_c_ok or k not in ctry_map:
+            return True
+        aliases = _CLUBELO_CTRY.get(ctry_map[k]) or ()
+        return any(a in ev_c for a in aliases) or ev_c == ctry_map[k].lower()
+
+    if nk in ratings_map and nk != "__ctry__" and _ctry_matches(nk):
         return ratings_map[nk]
     best_v, best_s = None, 0.0
     for k, v in ratings_map.items():
-        if nk and k and (nk in k or k in nk) and min(len(nk), len(k)) >= 5:
-            return v
+        if k == "__ctry__" or not isinstance(v, (int, float)):
+            continue
+        if not is_res and _RESERVE_RE.search(k):
+            continue
+        if not _ctry_matches(k):
+            continue
+        if nk and k and min(len(nk), len(k)) >= 5:
+            if re.search(rf"(?<![a-z0-9]){re.escape(k)}(?![a-z0-9])", nk) or re.search(
+                rf"(?<![a-z0-9]){re.escape(nk)}(?![a-z0-9])", k
+            ):
+                return v
         s = _sim(nk, k)
         if s > best_s:
             best_v, best_s = v, s
@@ -138,9 +176,10 @@ def fetch_daily(db, events, log=print):
     fails = int(cache.get("fails") or 0)
     # Backoff progressivo su fallimenti consecutivi (6h -> 12h -> 24h) se api.clubelo.com e' giu' da giorni
     backoff_s = min(24 * 3600, FAIL_TTL * (2 ** max(0, min(fails - 1, 2)))) if fails > 0 else FAIL_TTL
-    if cache.get("failed_at") and now - float(cache["failed_at"]) < backoff_s and not cache.get("now"):
+    in_backoff = bool(cache.get("failed_at") and now - float(cache["failed_at"]) < backoff_s)
+    if in_backoff and not cache.get("now"):
         return {}
-    if not (cache.get("now") and now - float(cache.get("t") or 0) < CACHE_TTL):
+    if not in_backoff and not (cache.get("now") and now - float(cache.get("t") or 0) < CACHE_TTL):
         today = datetime.now(timezone.utc)
         d_now = today.strftime("%Y-%m-%d")
         d_prev = (today - timedelta(days=30)).strftime("%Y-%m-%d")
@@ -174,12 +213,15 @@ def fetch_daily(db, events, log=print):
     prev_map = cache.get("prev") or {}
     out = {}
     for ev in events:
-        eh = _lookup(ev.get("home"), now_map)
-        ea = _lookup(ev.get("away"), now_map)
+        if ev.get("sport", "soccer") != "soccer":
+            continue
+        ctry = ev.get("country") or ""
+        eh = _lookup(ev.get("home"), now_map, country=ctry)
+        ea = _lookup(ev.get("away"), now_map, country=ctry)
         if eh is None or ea is None:
             continue
-        ph = _lookup(ev.get("home"), prev_map)
-        pa = _lookup(ev.get("away"), prev_map)
+        ph = _lookup(ev.get("home"), prev_map, country=ctry)
+        pa = _lookup(ev.get("away"), prev_map, country=ctry)
         out[ev["id"]] = {
             "elo_home": eh,
             "elo_away": ea,

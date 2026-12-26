@@ -254,6 +254,8 @@ def update_and_match(db, open_events, dossiers, cfg=None, key=None, max_calls=20
     now_ts = time.time()
     count = 0
     for ev in open_events:
+        if (ev.get("sport") or (ev.get("extra") or {}).get("sport") or "soccer") != "soccer":
+            continue
         eid = ev["id"]
         if eid not in dossiers:
             continue
@@ -289,13 +291,18 @@ def update_and_match(db, open_events, dossiers, cfg=None, key=None, max_calls=20
 
     # Legge solo i precedenti storici con vettori della stessa dimensione v2 (ignora vecchi 256-dim senza crash)
     hist_rows = []
-    for r in db.q("SELECT event_id, home, away, score_json, vec FROM match_embeddings WHERE score_json IS NOT NULL"):
+    for r in db.q("SELECT event_id, league_key, home, away, score_json, vec FROM match_embeddings WHERE score_json IS NOT NULL"):
+        lk = str(r.get("league_key") or "").lower()
+        if lk in ("nba", "ncaab", "euroleague", "eurocup", "wnba", "ncaaw", "gleague", "nbl", "fiba", "atp", "wta"):
+            continue
         vec = unpack_vec(r.get("vec"))
         if len(vec) != DIM:
             continue
         try:
             sc = json.loads(r["score_json"])
             if sc and "h" in sc and "a" in sc:
+                if int(sc.get("h") or 0) > 20 or int(sc.get("a") or 0) > 20:
+                    continue
                 hist_rows.append({
                     "event_id": r["event_id"],
                     "home": r["home"],

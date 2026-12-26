@@ -122,8 +122,38 @@ public class MainActivity extends Activity {
                     Uri uri = Uri.parse(extra);
                     if (isAllowedHomePath(uri) && webView != null) webView.loadUrl(extra);
                     else openOutside(uri);
+                    return false;
                 }
-                return false;
+                if (resultMsg == null || !(resultMsg.obj instanceof WebView.WebViewTransport)) {
+                    return false;
+                }
+                final WebView tmp = new WebView(MainActivity.this);
+                tmp.setWebViewClient(new WebViewClient() {
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                        Uri uri = req != null ? req.getUrl() : null;
+                        if (uri != null) {
+                            if (isAllowedHomePath(uri) && webView != null) webView.loadUrl(uri.toString());
+                            else openOutside(uri);
+                        }
+                        v.destroy();
+                        return true;
+                    }
+
+                    @Override
+                    public void onPageStarted(WebView v, String url, android.graphics.Bitmap favicon) {
+                        if (url != null && !"about:blank".equals(url)) {
+                            Uri uri = Uri.parse(url);
+                            if (isAllowedHomePath(uri) && webView != null) webView.loadUrl(url);
+                            else openOutside(uri);
+                            v.stopLoading();
+                            v.destroy();
+                        }
+                    }
+                });
+                ((WebView.WebViewTransport) resultMsg.obj).setWebView(tmp);
+                resultMsg.sendToTarget();
+                return true;
             }
         });
 

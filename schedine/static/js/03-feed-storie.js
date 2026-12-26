@@ -75,6 +75,8 @@ function drawChart(svg, box, tip, series, { W = 1000, Hh = 300, pad = { l: 54, r
   box.onmousemove = e => show(e.clientX);
   box.ontouchmove = e => { if (e.touches[0]) show(e.touches[0].clientX); };
   box.onmouseleave = () => { xhair.style.display = "none"; tip.hidden = true; };
+  box.ontouchend = () => { xhair.style.display = "none"; tip.hidden = true; };
+  box.ontouchcancel = () => { xhair.style.display = "none"; tip.hidden = true; };
 }
 
 /* ---------- pagina principale ---------- */
@@ -216,6 +218,7 @@ function storyItemHTML(it) {
     : `<div class="st-badge">🎟️ ${esc(kind)}</div>`;
   const sub = st === "won" ? `Incassati ${eur(sl.payout)} con ${eur(sl.stake)} giocati · netto ${netEur(slipNet(sl))}`
     : st === "lost" ? `${eur(sl.stake)} giocati`
+    : st === "void" ? `${eur(sl.stake)} rimborsati`
     : `${eur(sl.stake)} giocati · possibile vincita ${eur(sl.stake * sl.total_odds)}`;
   return `${badge}
     <div class="st-big">Quota ${odd(sl.total_odds)}</div>
@@ -260,25 +263,27 @@ function storyShow() {
   const openProf = e => { e.stopPropagation(); const id = b.id; swapOverlay(closeStories, () => isUser ? openUserDrawer(id) : openDrawer(id)); };
   $("storyProfile").onclick = openProf;
   $("storyWho").onclick = openProf;
-  if ($("storyCopy")) $("storyCopy").onclick = e => { e.stopPropagation(); const sl = it.s; closeStories(); copySlip(sl); };
+  if ($("storyCopy")) $("storyCopy").onclick = e => { e.stopPropagation(); const sl = it.s; swapOverlay(closeStories, () => copySlip(sl)); };
   st.elapsed = 0; st.t0 = performance.now(); st.paused = false;
   cancelAnimationFrame(st.raf);
   st.raf = requestAnimationFrame(storyTick);
 }
 function storyTick(now) {
   const st = storyState;
-  if (!st) return;
+  if (!st || !storyState) return;
   const el = st.paused ? st.elapsed : st.elapsed + (now - st.t0);
   const bar = $("storyBars").children[st.ii]?.firstElementChild;
+  const auto = prefOn("combibet_story_auto");
   if (bar) bar.style.width = Math.min(100, el / STORY_MS * 100) + "%";
-  if (!st.paused && el >= STORY_MS && prefOn("combibet_story_auto")) { storyNext(); return; }
+  if (!st.paused && el >= STORY_MS && auto) { storyNext(); return; }
+  if (st.paused || !auto || el >= STORY_MS) { st.raf = 0; return; }
   st.raf = requestAnimationFrame(storyTick);
 }
 function storyPause(on) {
   const st = storyState;
   if (!st || st.paused === on) return;
-  if (on) { st.elapsed += performance.now() - st.t0; st.paused = true; }
-  else { st.t0 = performance.now(); st.paused = false; }
+  if (on) { st.elapsed += performance.now() - st.t0; st.paused = true; if (st.raf) { cancelAnimationFrame(st.raf); st.raf = 0; } }
+  else { st.t0 = performance.now(); st.paused = false; if (!st.raf && prefOn("combibet_story_auto")) st.raf = requestAnimationFrame(storyTick); }
   if ($("storyPauseTag")) $("storyPauseTag").hidden = !on;
 }
 function storyNext() {
@@ -507,26 +512,37 @@ $("radarOnlyBets").onclick = () => { radarOnlyBets = !radarOnlyBets; $("radarOnl
 
 function lbRows(periodDays = null) {
   if (periodDays) {
-    const cutoff = Date.now() - periodDays * 86400_000;
-    const botAgg = new Map();
-    for (const b of (S?.bots || [])) {
-      botAgg.set(b.id, { kind: "bot", id: b.id, name: b.name, nick: b.nick || "Agente IA", c: col(b.id),
-                         start: b.start_bankroll || 1000, n: 0, won: 0, lost: 0, pending: 0, staked: 0, returned: 0, reloads: 0 });
+    const pBots = S?.period_bots?.[String(periodDays)];
+    let bots;
+    if (Array.isArray(pBots)) {
+      bots = pBots.map(b => ({
+        kind: "bot", id: b.id, name: b.name, nick: b.nick || "Agente IA", c: col(b.id),
+        start: b.start_bankroll || 1000, n: Number(b.n || 0), won: Number(b.won || 0), lost: Number(b.lost || 0),
+        pending: 0, staked: Number(b.staked || 0), returned: Number(b.returned || 0), reloads: 0,
+        equity: 1000 + Number(b.profit || 0), profit: Number(b.profit || 0), roi: Number(b.roi || 0),
+      }));
+    } else {
+      const cutoff = Date.now() - periodDays * 86400_000;
+      const botAgg = new Map();
+      for (const b of (S?.bots || [])) {
+        botAgg.set(b.id, { kind: "bot", id: b.id, name: b.name, nick: b.nick || "Agente IA", c: col(b.id),
+                           start: b.start_bankroll || 1000, n: 0, won: 0, lost: 0, pending: 0, staked: 0, returned: 0, reloads: 0 });
+      }
+      for (const s of (ALLSLIPS || [])) {
+        if (s.status === "pending") continue;
+        const ts = parseTS(s.settled_at || s.created_at);
+        if (isNaN(ts) || ts < cutoff) continue;
+        const g = botAgg.get(s.bot_id);
+        if (!g) continue;
+        g.n += 1; const es = slipEsito(s); if (es === "won") g.won += 1; if (es === "lost") g.lost += 1;
+        g.staked += Number(s.stake || 0); g.returned += Number(s.payout || 0);
+      }
+      bots = [...botAgg.values()].map(g => {
+        const profit = Math.round((g.returned - g.staked) * 100) / 100;
+        const roi = g.staked ? Math.round(10000 * profit / g.staked) / 100 : 0;
+        return { ...g, equity: 1000 + profit, profit, roi };
+      });
     }
-    for (const s of (ALLSLIPS || [])) {
-      if (s.status === "pending") continue;
-      const ts = parseTS(s.settled_at || s.created_at);
-      if (isNaN(ts) || ts < cutoff) continue;
-      const g = botAgg.get(s.bot_id);
-      if (!g) continue;
-      g.n += 1; const es = slipEsito(s); if (es === "won") g.won += 1; if (es === "lost") g.lost += 1;
-      g.staked += Number(s.stake || 0); g.returned += Number(s.payout || 0);
-    }
-    const bots = [...botAgg.values()].map(g => {
-      const profit = Math.round((g.returned - g.staked) * 100) / 100;
-      const roi = g.staked ? Math.round(10000 * profit / g.staked) / 100 : 0;
-      return { ...g, equity: 1000 + profit, profit, roi };
-    });
     const users = (PERIOD_LB || []).map(u => ({
       kind: "user", id: u.id, name: u.username, nick: "Giocatore", bio: u.bio || "", c: safeColor(u.color), start: 1000,
       equity: 1000 + Number(u.profit || 0), profit: Number(u.profit || 0), roi: Number(u.roi || 0),

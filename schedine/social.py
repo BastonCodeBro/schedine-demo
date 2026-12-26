@@ -333,7 +333,7 @@ def _standings(db, bots, followers):
     by_money = sorted(money, key=lambda b: -money[b])
     by_fol = sorted(bots, key=lambda b: -followers.get(b, 0))
     p24 = {r["bot_id"]: r["p"] or 0 for r in db.q(
-        """SELECT bot_id, SUM(CASE WHEN status='won' THEN payout-stake WHEN status='lost' THEN -stake ELSE 0 END) AS p
+        """SELECT bot_id, SUM(CASE WHEN status IN ('won','lost') THEN payout-stake ELSE 0 END) AS p
            FROM slips WHERE datetime(settled_at) >= datetime('now', '-24 hours') GROUP BY bot_id""")}
     streak = {}
     for b in bots:
@@ -558,7 +558,7 @@ def _slip_line(legs, limit=5, with_outcome=False):
 def _side(market, sel):
     """Direzione di una giocata su una partita, per capire se due agenti sono d'accordo."""
     m, s = market or "", sel or ""
-    if m in ("1X2", "DNB", "HT1X2") or m.startswith("AH"):
+    if m in ("1X2", "ML", "DNB", "HT1X2") or m.startswith("AH"):
         return {"1": "casa", "2": "ospite", "X": "pari"}.get(s)
     if m == "DC":
         return {"1X": "casa", "X2": "ospite"}.get(s)
@@ -879,6 +879,14 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True, deadline=None):
         if l["bot_id"] in open_legs:
             open_legs[l["bot_id"]].append(l)
 
+    # Evita 2 grosse chiamate ESPN ogni 15 min quando non c'e' nessuna leg calcio pendente in corso
+    has_live_soccer = bool(db.one(
+        """SELECT 1 FROM legs l JOIN slips s ON s.id=l.slip_id JOIN events e ON e.id=l.event_id
+           WHERE l.status='pending' AND s.status='pending'
+             AND COALESCE(json_extract(e.extra_json, '$.sport'), 'soccer') = 'soccer'
+             AND datetime(e.kickoff) BETWEEN datetime('now', '-150 minutes') AND datetime('now', '+15 minutes')
+           LIMIT 1"""
+    ))
     # Fetch parallelo delle tabelle Supabase e dei punteggi live (FUORI da db.lock!)
     from concurrent.futures import ThreadPoolExecutor
     fetch_jobs = {
@@ -890,7 +898,7 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True, deadline=None):
         "slips": lambda: _sb("user_slips?select=id,user_id,status,note,stake,total_odds,payout,created_at,settled_at,"
                              "user_legs(*),profiles(username)&order=id.desc&limit=100"),
         "users": lambda: _sb("leaderboard_users?select=id,username,equity,start_bankroll,n,created_at&order=created_at.desc&limit=200"),
-        "live": _live_scores,
+        "live": _live_scores if has_live_soccer else (lambda: {}),
     }
     fetched = {}
     with ThreadPoolExecutor(max_workers=6) as fpool:
@@ -1000,23 +1008,31 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True, deadline=None):
             _mark(db, key)
             continue
         asks = "?" in body or bool(mentioned)
-        cls = _read_comment(db, uc, body, prev_txt, bots, uid, cfg)
-        if cls and cls.get("asks", 0) >= 0.6:
-            asks = True
+        # Risolvi destinatario e silenzio PRIMA di chiamare la Decision API: utenti silenziati = 0 chiamate,
+        # destinatario gia' noto = niente lista di 30 agenti nel prompt (~80% token TPM risparmiati).
         if mentioned:
             target_bot = mentioned  # chi viene chiamato per nome risponde lui
         if not target_bot:
             target_bot = _post_owner_bot(db, pk)
         if not target_bot:
             for r in db.q("SELECT bot_id FROM social WHERE post_key=? AND kind!='react' ORDER BY id DESC", (pk,)):
-                if r["bot_id"] in PERSONAS and not _muted(db, r["bot_id"], uid):
+                if r["bot_id"] in bots_set and not _muted(db, r["bot_id"], uid):
                     target_bot = r["bot_id"]
                     break
-            if not target_bot and asks:
-                pool = [b for b in bots if not _muted(db, b, uid)]
-                best = (cls or {}).get("best_agent")
-                target_bot = best if best in pool else (rng.choice(pool) if pool else None)
-        if target_bot not in PERSONAS:
+        if target_bot and target_bot not in bots_set:
+            _mark(db, key)
+            continue
+        if target_bot and _muted(db, target_bot, uid):
+            _mark(db, key)
+            continue
+        cls = _read_comment(db, uc, body, prev_txt, None if target_bot else bots, uid, cfg)
+        if cls and cls.get("asks", 0) >= 0.6:
+            asks = True
+        if not target_bot and asks:
+            pool = [b for b in bots if not _muted(db, b, uid)]
+            best = (cls or {}).get("best_agent")
+            target_bot = best if best in pool else (rng.choice(pool) if pool else None)
+        if target_bot not in bots_set:
             _mark(db, key)
             continue
         if sig is None and cls:
@@ -1104,7 +1120,7 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True, deadline=None):
                 done_key=k2, must=True, intent=False, human_prio=True)
         # una domanda a "tutti"/"voi agenti": risponde anche un secondo agente, con un'idea diversa
         if asks and ALL_AGENTS_RE.search(body) and rng.random() < 0.7:
-            pool = [b for b in bots if b != target_bot and not _muted(db, b, uid)]
+            pool = [b for b in bots if b != target_bot and b not in tagged and not _muted(db, b, uid)]
             if pool:
                 b2 = rng.choice(pool)
                 umem2_txt = _focus_mem(b2, uid=uid, uname=uname)
@@ -1286,7 +1302,7 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True, deadline=None):
     for s in db.q("""SELECT * FROM slips WHERE status!='pending' AND datetime(settled_at) >= datetime('now', '-3 hours')
                      ORDER BY settled_at DESC"""):
         key = f"slip:{s['id']}"
-        if _done(db, key) or s["bot_id"] not in PERSONAS:
+        if _done(db, key) or s["bot_id"] not in bots_set:
             continue
         p = {"won": 0.8 if s["total_odds"] < 3 else 1.0, "lost": 0.45, "void": 0.15}.get(s["status"], 0)
         if n_upd >= MAX_UPDATES or s["bot_id"] in upd_bots:
@@ -1313,7 +1329,7 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True, deadline=None):
                      WHERE l.status IN ('won','lost') AND datetime(e.kickoff) >= datetime('now', '-8 hours')
                      ORDER BY l.id DESC"""):
         key = f"leg:{l['id']}"
-        if _done(db, key) or l["bot_id"] not in PERSONAS:
+        if _done(db, key) or l["bot_id"] not in bots_set:
             continue
         if _done(db, f"live:{l['id']}:{l['status']}"):
             _mark(db, key)
@@ -1368,7 +1384,7 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True, deadline=None):
         for l in agent_legs:
             sc = live.get(_eid(l["event_id"], l.get("extra_json")))
             v = sc and live_verdict(l["market"], l["selection"], sc["h"], sc["a"])
-            if not v or l["bot_id"] not in PERSONAS:
+            if not v or l["bot_id"] not in bots_set:
                 continue
             key = f"live:{l['id']}:{v}"
             if _done(db, key):
@@ -1508,7 +1524,7 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True, deadline=None):
                     "stake": float(u.get("stake") or 0), "legs": legs})
     for s in db.q("""SELECT * FROM slips WHERE status='won' AND datetime(settled_at) >= datetime('now', '-8 hours')
                      ORDER BY settled_at DESC LIMIT 20"""):
-        if s["bot_id"] in PERSONAS:
+        if s["bot_id"] in bots_set:
             won.append({"post_key": f"{s['bot_id']}:{s['id']}", "author": s["bot_id"], "name": NAMES[s["bot_id"]],
                         "human": False, "odds": s["total_odds"], "payout": s["payout"], "stake": s["stake"],
                         "legs": _legs(db, s["id"])})
@@ -1535,7 +1551,7 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True, deadline=None):
             ref = {"what": "won", "to": w["author"],
                    **({"to_user": w["author"], "to_username": w["name"]} if w["human"] else {})}
             umem_w = _focus_mem(b, uid=w["author"], uname=w["name"]) if w["human"] else _focus_mem(b, colleague=w["author"])
-            dk = key if reacted == 0 else None
+            dk = f"{key}:{b}"
             if not shared and rng.random() < WIN_SHARERS.get(b, 0) and n_sh < MAX_SHARES + 2:
                 add("share", b, w["post_key"], f"CONDIVISIONE di {NAMES[b]}: condivide la {what}. "
                     f"Frase di condivisione: {NAMES[b]} {tone}.{umem_w}",
@@ -1548,8 +1564,7 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True, deadline=None):
                 follow_human(b, w["author"], f"per la tua schedina vinta a quota {w['odds']:.2f}")
             reacted += 1
             n_win += 1
-        if reacted == 0:
-            _mark(db, key)
+        _mark(db, key)
 
     # 3) commenti degli agenti ai post nuovi: PRIMA gli utenti umani (zero starvation!), poi bot e status
     n_cm, per_bot = 0, {}
@@ -1572,13 +1587,13 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True, deadline=None):
                         "tags": _tagged_bots(p.get("body"), bots)})
     for s in db.q("""SELECT s.*, p.post FROM slips s LEFT JOIN slip_posts p ON p.slip_id=s.id
                      WHERE datetime(s.created_at) >= datetime('now', '-10 hours') ORDER BY s.id DESC LIMIT 20"""):
-        if s["bot_id"] in PERSONAS:
+        if s["bot_id"] in bots_set:
             targets.append({"post_key": f"{s['bot_id']}:{s['id']}", "author": s["bot_id"],
                             "author_name": NAMES[s["bot_id"]], "legs": _legs(db, s["id"]),
                             "text": s.get("post") or "", "human": False})
     for st in db.q("""SELECT * FROM social WHERE kind='status' AND datetime(created_at) >= datetime('now', '-10 hours')
                       ORDER BY id DESC LIMIT 12"""):
-        if st["bot_id"] in PERSONAS:
+        if st["bot_id"] in bots_set:
             try:
                 sref = json.loads(st.get("ref") or "{}")
             except Exception:
@@ -1708,7 +1723,7 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True, deadline=None):
         if target_bot in handled:
             _mark(db, key)
             continue
-        if not target_bot or target_bot == c["bot_id"] or target_bot not in PERSONAS:
+        if not target_bot or target_bot == c["bot_id"] or target_bot not in bots_set:
             _mark(db, key)
             continue
         talk, stamina, _lat, last_word, temp_txt = _temp(target_bot)
@@ -1842,7 +1857,11 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True, deadline=None):
         st_txt = "\n".join(x for x in (_standing_line(b, standings) for b in involved) if x) or "(non disponibile)"
         prompt = PROMPT.format(personas=personas, standings=st_txt,
                                tasks="\n".join(f"{t['id']}. {t['brief']}" for t in batch))
-        data, model = gemini_json(prompt, db, cfg, search=False, label="social", budget_s=batch_budget, role="posts")
+        data, model = gemini_json(
+            prompt, db, cfg, search=False, label="social", budget_s=batch_budget, role="posts",
+            system="Scrivi brevi post e commenti social in italiano naturale per gli agenti sportivi di CombiBet (gioco DEMO). "
+                   "Rispondi SOLO con JSON valido.",
+        )
         if model and data:
             models_used.append(str(model)[:60])
         if isinstance(data, dict):
@@ -1909,7 +1928,7 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True, deadline=None):
             saved += 1
         db.conn.execute("DELETE FROM social WHERE datetime(created_at) < datetime('now', '-10 days')")
         db.conn.execute("DELETE FROM social_done WHERE at < ? AND key NOT LIKE 'fb:%'", (time.time() - 12 * 86400,))
-        db.conn.execute("DELETE FROM social_tries WHERE n >= 3")
+        db.conn.execute("DELETE FROM social_tries WHERE key NOT IN (SELECT key FROM social_done) AND n >= ?", (MAX_TRIES + 4,))
         db.conn.commit()
     # Aggiorna la memoria degli agenti sulle persone con cui hanno appena parlato e sui ricordi estratti (risolvendo UUID!)
     try:
@@ -1928,9 +1947,11 @@ def update(db, cfg=None, budget_s=90, rng=None, sync_mem=True, deadline=None):
                 )
         for rec in all_memories[:16]:
             ag = str(rec.get("agente") or "").strip()
-            bid = ag if ag in PERSONAS else name_to_id.get(ag.lower())
+            bid = ag if ag in bots_set else name_to_id.get(ag.lower())
             nota = str(rec.get("nota") or "").strip()
             persona = str(rec.get("persona") or "").strip()
+            if persona.lower() in ("none", "null", "nessuno", "nessuna", "n/a", "-", "tutti") or persona.lower() in name_to_id:
+                persona = ""
             if bid and nota:
                 resolved_uid = user_id_by_name.get(persona.lower()) if persona else None
                 agent_memory.add_memory_note(db, bid, nota, user_id=resolved_uid, username=persona or None)

@@ -120,6 +120,9 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 currentUrl = url != null ? url : currentUrl;
                 swipeRefresh.setRefreshing(false);
+                if (currentUrl != null && currentUrl.startsWith(HOME_URL)) {
+                    drainPendingPushToken();
+                }
             }
 
             @Override
@@ -152,8 +155,38 @@ public class MainActivity extends Activity {
                     if (!handleUri(uri) && webView != null) {
                         webView.loadUrl(extra);
                     }
+                    return false;
                 }
-                return false;
+                if (resultMsg == null || !(resultMsg.obj instanceof WebView.WebViewTransport)) {
+                    return false;
+                }
+                final WebView tmp = new WebView(MainActivity.this);
+                tmp.setWebViewClient(new WebViewClient() {
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                        Uri uri = req != null ? req.getUrl() : null;
+                        if (uri != null && !handleUri(uri) && webView != null) {
+                            webView.loadUrl(uri.toString());
+                        }
+                        v.destroy();
+                        return true;
+                    }
+
+                    @Override
+                    public void onPageStarted(WebView v, String url, android.graphics.Bitmap favicon) {
+                        if (url != null && !"about:blank".equals(url)) {
+                            Uri uri = Uri.parse(url);
+                            if (!handleUri(uri) && webView != null) {
+                                webView.loadUrl(url);
+                            }
+                            v.stopLoading();
+                            v.destroy();
+                        }
+                    }
+                });
+                ((WebView.WebViewTransport) resultMsg.obj).setWebView(tmp);
+                resultMsg.sendToTarget();
+                return true;
             }
 
             @Override
@@ -233,7 +266,6 @@ public class MainActivity extends Activity {
                 long now = System.currentTimeMillis();
                 long last = prefs.getLong("update_check_ts", 0L);
                 if (now - last < 24L * 3600L * 1000L) return;
-                prefs.edit().putLong("update_check_ts", now).apply();
 
                 URL url = new URL("https://api.github.com/repos/BastonCodeBro/schedine-demo/releases/latest");
                 conn = (HttpURLConnection) url.openConnection();
@@ -249,9 +281,46 @@ public class MainActivity extends Activity {
                     String line;
                     while ((line = br.readLine()) != null) sb.append(line);
                 }
+                prefs.edit().putLong("update_check_ts", now).apply();
                 JSONObject json = new JSONObject(sb.toString());
-                String tag = json.optString("tag_name", "").trim();
+                String latestVer = json.optString("tag_name", "").trim();
                 String htmlUrl = json.optString("html_url", "https://github.com/BastonCodeBro/schedine-demo/releases/latest");
+                if (!hasAllowedPrefix(Uri.parse(htmlUrl), GITHUB_HOST, GITHUB_REPO_PREFIX)) {
+                    htmlUrl = "https://github.com/BastonCodeBro/schedine-demo/releases/latest";
+                }
+                org.json.JSONArray assets = json.optJSONArray("assets");
+                if (assets != null) {
+                    for (int i = 0; i < assets.length(); i++) {
+                        JSONObject a = assets.optJSONObject(i);
+                        if (a != null && "versions.json".equals(a.optString("name"))) {
+                            String vUrl = a.optString("browser_download_url", "");
+                            if (hasAllowedPrefix(Uri.parse(vUrl), GITHUB_HOST, GITHUB_REPO_PREFIX)) {
+                                HttpURLConnection vc = null;
+                                try {
+                                    vc = (HttpURLConnection) new URL(vUrl).openConnection();
+                                    vc.setConnectTimeout(4000);
+                                    vc.setReadTimeout(4000);
+                                    if (vc.getResponseCode() == 200) {
+                                        StringBuilder vsb = new StringBuilder();
+                                        try (BufferedReader vbr = new BufferedReader(new InputStreamReader(vc.getInputStream(), StandardCharsets.UTF_8))) {
+                                            String vl;
+                                            while ((vl = vbr.readLine()) != null) vsb.append(vl);
+                                        }
+                                        JSONObject vj = new JSONObject(vsb.toString());
+                                        String av = vj.optString("android", "").trim();
+                                        if (!av.isEmpty()) latestVer = av;
+                                    }
+                                } catch (Exception ignored) {
+                                } finally {
+                                    if (vc != null) vc.disconnect();
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+                final String tag = latestVer;
+                final String safeHtmlUrl = htmlUrl;
                 if (tag.isEmpty()) return;
                 if (compareSemver(tag, BuildConfig.VERSION_NAME) <= 0) return;
                 if (tag.equals(prefs.getString("update_dismissed", ""))) return;
@@ -263,7 +332,7 @@ public class MainActivity extends Activity {
                             .setMessage("È disponibile CombiBet " + tag + " (versione attuale: " + BuildConfig.VERSION_NAME + "). Vuoi scaricarla?")
                             .setPositiveButton("Scarica", (d, w) -> {
                                 try {
-                                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(htmlUrl)));
+                                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(safeHtmlUrl)));
                                 } catch (Exception ignored) { }
                             })
                             .setNegativeButton("Più tardi", (d, w) ->
@@ -359,16 +428,20 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void drainPendingPushToken() {
+        String pendingTok = getSharedPreferences("combibet", MODE_PRIVATE).getString("cb_fcm_pending", null);
+        if (pendingTok != null && !pendingTok.isEmpty() && currentUrl != null && currentUrl.startsWith(HOME_URL)) {
+            getSharedPreferences("combibet", MODE_PRIVATE).edit().remove("cb_fcm_pending").apply();
+            pushToJs(true, pendingTok, "granted", true);
+        }
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
         if (webView != null) {
             webView.onResume();
-            String pendingTok = getSharedPreferences("combibet", MODE_PRIVATE).getString("cb_fcm_pending", null);
-            if (pendingTok != null && !pendingTok.isEmpty() && currentUrl != null && currentUrl.startsWith(HOME_URL)) {
-                getSharedPreferences("combibet", MODE_PRIVATE).edit().remove("cb_fcm_pending").apply();
-                pushToJs(true, pendingTok, "granted", true);
-            }
+            drainPendingPushToken();
         }
     }
 
@@ -426,23 +499,29 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (intent != null && webView != null
-                && authReturnUrl(intent) == null
-                && openInAppUrl(intent) == null
-                && intent.getStringExtra(PushService.EXTRA_URL) != null
-                && currentUrl != null && currentUrl.startsWith(HOME_URL)) {
-            String rawNid = intent.getStringExtra(PushService.EXTRA_URL);
-            intent.removeExtra(PushService.EXTRA_URL);
-            String nid = (rawNid != null && rawNid.matches("[0-9]{1,18}")) ? rawNid : "1";
-            String js = !"1".equals(nid)
-                    ? "if(typeof openNotifById==='function'){openNotifById('" + nid + "');}else{location.href='" + HOME_URL + "?notif=" + nid + "';}"
-                    : "if(typeof openNotifModal==='function'){if(typeof loadNotifications==='function'&&typeof ME!=='undefined'&&ME)loadNotifications();openNotifModal();}else{location.href='" + HOME_URL + "?notif=1';}";
-            webView.evaluateJavascript(js, null);
+        if (intent == null || webView == null) return;
+        String authUrl = authReturnUrl(intent);
+        if (authUrl != null) {
+            webView.loadUrl(authUrl);
             return;
         }
-        String authUrl = startUrl(intent);
-        if (authUrl != null && webView != null) {
-            webView.loadUrl(authUrl);
+        String openUrl = openInAppUrl(intent);
+        if (openUrl != null) {
+            webView.loadUrl(openUrl);
+            return;
+        }
+        String rawNid = intent.getStringExtra(PushService.EXTRA_URL);
+        if (rawNid != null) {
+            intent.removeExtra(PushService.EXTRA_URL);
+            String nid = rawNid.matches("[0-9]{1,18}") ? rawNid : "1";
+            if (currentUrl != null && currentUrl.startsWith(HOME_URL)) {
+                String js = !"1".equals(nid)
+                        ? "if(typeof openNotifById==='function'){openNotifById('" + nid + "');}else{location.href='" + HOME_URL + "?notif=" + nid + "';}"
+                        : "if(typeof openNotifModal==='function'){if(typeof loadNotifications==='function'&&typeof ME!=='undefined'&&ME)loadNotifications();openNotifModal();}else{location.href='" + HOME_URL + "?notif=1';}";
+                webView.evaluateJavascript(js, null);
+            } else {
+                webView.loadUrl(HOME_URL + "?notif=" + nid);
+            }
         }
     }
 

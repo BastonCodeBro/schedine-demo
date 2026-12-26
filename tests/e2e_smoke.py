@@ -102,9 +102,10 @@ def run_e2e():
                                 break
                     assert picked >= 3, f"Selezionate solo {picked} partite"
                     page.wait_for_selector("#aiCheckBox", timeout=5000)
-                    sys_btn = page.locator('[data-sys="2/3"]')
-                    if sys_btn.count() > 0:
-                        sys_btn.first.click()
+                    page.select_option("#bsSys", "2/3")
+                    page.wait_for_selector("#bsSysHelp", timeout=5000)
+                    sys_help = page.locator("#bsSysHelp").inner_text()
+                    assert "3 colonne" in sys_help, f"Atteso '3 colonne' in #bsSysHelp, trovato: {sys_help}"
                     stake_inp = page.locator("#bsStake")
                     if stake_inp.count() > 0:
                         stake_inp.fill("15")

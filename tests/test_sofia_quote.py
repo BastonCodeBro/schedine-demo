@@ -210,7 +210,7 @@ class TestTimeoutsPerRole(_Base):
                "tag": "nvidia:moonshotai/kimi-k3.1-pro", "score": 43.0}
         paused = []
         with mock.patch.dict(os.environ, {"NVIDIA_API_KEY": "x"}), \
-                mock.patch("schedine.ai_agent._post", side_effect=TimeoutError("The read operation timed out")):
+                mock.patch("schedine.ai_agent._post_stream", side_effect=TimeoutError("The read operation timed out")):
             res = ai_agent._try_external(ent, "p", "posts", "post", 60, [], lambda *a: paused.append(a), self.db)
         self.assertIsNone(res)
         self.assertEqual(paused, [])
@@ -220,7 +220,7 @@ class TestTimeoutsPerRole(_Base):
         self.assertNotIn("sofia", skip["nvidia:moonshotai/kimi-k3.1-pro"])
         # con Sofia il timeout invece mette in pausa per tutti
         with mock.patch.dict(os.environ, {"NVIDIA_API_KEY": "x"}), \
-                mock.patch("schedine.ai_agent._post", side_effect=TimeoutError("timed out")):
+                mock.patch("schedine.ai_agent._post_stream", side_effect=TimeoutError("timed out")):
             ai_agent._try_external(dict(ent), "p", "sofia", "sofia", 300, [], lambda *a: paused.append(a), self.db)
         self.assertEqual(paused[0][0], "nvidia:moonshotai/kimi-k3.1-pro")
 

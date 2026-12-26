@@ -60,6 +60,14 @@ class TestMultisportAndUpgrades(unittest.TestCase):
                 "moneyline": {"home": {"close": {"odds": "-150"}}, "away": {"close": {"odds": "+130"}}},
                 "spread": -4.5,
                 "overUnder": 224.5,
+                "pointSpread": {
+                    "home": {"close": {"odds": "-110"}},
+                    "away": {"close": {"odds": "-110"}},
+                },
+                "total": {
+                    "over": {"close": {"odds": "-110"}},
+                    "under": {"close": {"odds": "-110"}},
+                },
             }]
         }
         odds = multisport._parse_basket_odds(comp)
@@ -68,6 +76,12 @@ class TestMultisportAndUpgrades(unittest.TestCase):
         self.assertIn("OU224.5", odds)
         self.assertAlmostEqual(odds["ML"]["1"]["ESPN BET"], 1.67, places=2)
         self.assertAlmostEqual(odds["ML"]["2"]["ESPN BET"], 2.30, places=2)
+        # Senza quote reali su spread/total non inventa 1.91
+        odds_bare = multisport._parse_basket_odds({
+            "odds": [{"provider": {"name": "ESPN BET"}, "spread": -4.5, "overUnder": 224.5}]
+        })
+        self.assertNotIn("AH-4.5", odds_bare)
+        self.assertNotIn("OU224.5", odds_bare)
 
         tennis_ok = {
             "status": {"type": {"name": "STATUS_FINAL", "completed": True, "shortDetail": "Final"}},
@@ -171,10 +185,10 @@ class TestMultisportAndUpgrades(unittest.TestCase):
                     calls["n"] += 1
                     if calls["n"] == 1:
                         return {"_model": "gemini-decision-2", "answers": {
-                            "red_flag": {"noul": 0.82}, "play_fit": {"score": 0.8}, "variance_trap": {"noul": 0.7},
+                            "red_flag_0": {"noul": 0.82}, "play_fit_0": {"score": 0.8}, "variance_trap_0": {"noul": 0.7},
                         }}, None
                     return {"_model": "gemini-decision-2", "answers": {
-                        "red_flag": {"noul": 0.15}, "play_fit": {"score": 2.6}, "variance_trap": {"noul": 0.2},
+                        "red_flag_0": {"noul": 0.15}, "play_fit_0": {"score": 2.6}, "variance_trap_0": {"noul": 0.2},
                     }}, None
 
                 with mock.patch("schedine.decision_agent.decision_key", return_value="fake-key"), \

@@ -136,6 +136,7 @@ function _aiDavideProb(dec, market, sel) {
 function _aiMarketProb(ev, dos, market, sel, odds) {
   const s = String(sel || "");
   if (market === "1X2" && dos?.market_1x2 && Number.isFinite(dos.market_1x2[s])) return dos.market_1x2[s];
+  if (market === "ML" && dos?.market_ml && Number.isFinite(dos.market_ml[s])) return dos.market_ml[s];
   if (market === "OU2.5" && dos?.market_ou25 && Number.isFinite(dos.market_ou25[s])) return dos.market_ou25[s];
   if (market === "DC" && dos?.market_1x2) {
     const m1 = dos.market_1x2;
@@ -150,7 +151,7 @@ function _aiMarketProb(ev, dos, market, sel, odds) {
   const mObj = ev?.odds?.[market];
   if (mObj && mObj[s]?.o > 1.01) {
     const entries = Object.entries(mObj).filter(([, pk]) => pk && pk.o > 1.01);
-    const exclusive = market === "1X2" || market === "GGNG" || market === "PD" || market === "DNB" || market === "HT1X2"
+    const exclusive = market === "1X2" || market === "ML" || market === "GGNG" || market === "PD" || market === "DNB" || market === "HT1X2"
       || /^(?:HT|[HA])?OU/.test(market) || /^AH/.test(market);
     if (exclusive && entries.length >= 2) {
       const invSum = entries.reduce((acc, [, pk]) => acc + 1 / pk.o, 0);
@@ -166,7 +167,7 @@ function _aiLegIntent(market, sel) {
   let side = null, goalDir = null;
   if (m === "1X2" || m === "HT1X2") {
     if (s === "1" || s === "2" || s === "X") side = s;
-  } else if (m === "DNB" || m.startsWith("AH")) {
+  } else if (m === "ML" || m === "DNB" || m.startsWith("AH")) {
     if (s === "1" || s === "2") side = s;
   } else if (m === "DC") {
     if (s === "1X") side = "1";

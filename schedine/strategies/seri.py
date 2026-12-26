@@ -75,10 +75,11 @@ class Marco(Bot):
             if ev >= min_ev and p >= 0.25:
                 cand, p, ev, sm = _express(self.id, cand, p, ev, sm, ctx, mcache, odds_rng=(1.35, 3.60),
                                            p_rng=(0.25, 0.90), min_ev=min_ev - ev_pen - g_pen,
-                                           exclude=SHARP_BOOKS + (DK,))
+                                           exclude=SHARP_BOOKS + (DK,), real_only=True)
                 pool.append((ev, p, sm, cand))
         pool.sort(key=lambda x: x[0], reverse=True)
-        picks = _unique_by_event(pool, lambda x: x[3])
+        picks = _unique_by_event(pool, lambda x: x[3])[:8]
+        picks = _gatekeep(picks, lambda x: x[3], ctx, max_new_calls=6)
         if len(picks) < 2 or ctx["left"] <= 0:
             return []
 
@@ -203,7 +204,8 @@ class Giulia(Bot):
                 ) else 0.0
                 pool.append((ev + form_bonus, p, sm, c))
         pool.sort(key=lambda x: (x[0], x[1]), reverse=True)
-        picks = _unique_by_event(pool, lambda x: x[3])
+        picks = _unique_by_event(pool, lambda x: x[3])[:10]
+        picks = _gatekeep(picks, lambda x: x[3], ctx, max_new_calls=6)
         if len(picks) < 2 or ctx["left"] <= 0:
             return []
 
@@ -426,7 +428,8 @@ class Andrea(Bot):
                                         p_rng=(0.24, 0.80), min_ev=0.025, max_ratio=1.6)
                 pool.append((ev, d, item, sm, c))
         pool.sort(key=lambda x: (x[0], x[1]), reverse=True)
-        picks = _unique_by_event(pool, lambda x: x[4])
+        picks = _unique_by_event(pool, lambda x: x[4])[:8]
+        picks = _gatekeep(picks, lambda x: x[4], ctx, max_new_calls=6)
         if len(picks) < 2 or ctx["left"] <= 0:
             return []
 

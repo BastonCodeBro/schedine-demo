@@ -40,6 +40,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 
 from .dossier import CORE_LEAGUES
@@ -80,6 +81,7 @@ BIN_QUESTIONS = {  # domanda -> mercato
 
 
 _discovery_cache = {"t": 0.0, "models": None}
+_discovery_lock = threading.Lock()
 
 
 def decision_key(cfg=None):
@@ -120,9 +122,10 @@ def _paid_models(db):
 def _mark_paid_model(db, model):
     if db is None or not model:
         return
-    paid = _paid_models(db)
-    paid[str(model)] = time.time() + PAID_TTL
-    db.set_meta("decision_paid_models", paid)
+    with db.lock:
+        paid = _paid_models(db)
+        paid[str(model)] = time.time() + PAID_TTL
+        db.set_meta("decision_paid_models", paid)
 
 
 def _model_blocked(db):
@@ -136,9 +139,10 @@ def _model_blocked(db):
 def _block_model(db, model, until):
     if db is None or not model:
         return
-    blk = _model_blocked(db)
-    blk[str(model)] = max(blk.get(str(model), 0.0), float(until))
-    db.set_meta("decision_model_blocked", blk)
+    with db.lock:
+        blk = _model_blocked(db)
+        blk[str(model)] = max(blk.get(str(model), 0.0), float(until))
+        db.set_meta("decision_model_blocked", blk)
 
 
 def _probe_decision_model(key, model, timeout=12):
@@ -166,47 +170,48 @@ def _probe_decision_model(key, model, timeout=12):
 def discover_models(key="", db=None, probe_next=True):
     """Elenco ordinato dal migliore al peggiore dei modelli Gemini Decision gratuiti disponibili.
     Usa cache 24h (RAM + SQLite): legge GET /v1beta/models e, se serve, verifica la versione successiva (N+1)."""
-    now = time.time()
-    paid = _paid_models(db)
-    if _discovery_cache["models"] and now - _discovery_cache["t"] < DISCOVERY_TTL:
-        out = [m for m in _discovery_cache["models"] if m not in paid]
-        return out or list(FALLBACK_MODELS)
-    cached = db.get_meta("decision_models") if db is not None else None
-    if isinstance(cached, dict) and cached.get("models") and now - float(cached.get("t") or 0) < DISCOVERY_TTL:
-        _discovery_cache.update(t=float(cached["t"]), models=list(cached["models"]))
-        out = [m for m in cached["models"] if m not in paid]
-        return out or list(FALLBACK_MODELS)
+    with _discovery_lock:
+        now = time.time()
+        paid = _paid_models(db)
+        if _discovery_cache["models"] and now - _discovery_cache["t"] < DISCOVERY_TTL:
+            out = [m for m in _discovery_cache["models"] if m not in paid]
+            return out or list(FALLBACK_MODELS)
+        cached = db.get_meta("decision_models") if db is not None else None
+        if isinstance(cached, dict) and cached.get("models") and now - float(cached.get("t") or 0) < DISCOVERY_TTL:
+            _discovery_cache.update(t=float(cached["t"]), models=list(cached["models"]))
+            out = [m for m in cached["models"] if m not in paid]
+            return out or list(FALLBACK_MODELS)
 
-    found = set(FALLBACK_MODELS)
-    if key:
-        try:
-            from . import ai_agent
-            for item in ai_agent.list_all_models(key, db):
-                name = item.get("name", "") if isinstance(item, dict) else str(item or "")
-                if re.fullmatch(r"gemini-decision-\d+(?:\.\d+)?(?:-[a-z0-9.-]+)?", name):
-                    found.add(name)
-        except Exception as _ign:
-            ignored("decision_agent.discover_models", _ign)
-        if probe_next and not (db is not None and time.time() < float(db.get_meta("decision_blocked_until", 0) or 0)):
-            top_major = max((_decision_version(m)[0] for m in found), default=2)
-            nxt = f"gemini-decision-{top_major + 1}"
-            if nxt not in found and nxt not in paid:
-                res = _probe_decision_model(key, nxt)
-                if res == "ok":
-                    found.add(nxt)
-                    print(f"[decision] scoperto nuovo modello gratuito: {nxt}")
-                elif res == "paid":
-                    _mark_paid_model(db, nxt)
-                    paid[nxt] = now + PAID_TTL
-                    print(f"[decision] {nxt} rilevato ma non gratuito (limit:0), resto su versioni gratuite")
+        found = set(FALLBACK_MODELS)
+        if key:
+            try:
+                from . import ai_agent
+                for item in ai_agent.list_all_models(key, db):
+                    name = item.get("name", "") if isinstance(item, dict) else str(item or "")
+                    if re.fullmatch(r"gemini-decision-\d+(?:\.\d+)?(?:-[a-z0-9.-]+)?", name):
+                        found.add(name)
+            except Exception as _ign:
+                ignored("decision_agent.discover_models", _ign)
+            if probe_next and not (db is not None and time.time() < float(db.get_meta("decision_blocked_until", 0) or 0)):
+                top_major = max((_decision_version(m)[0] for m in found), default=2)
+                nxt = f"gemini-decision-{top_major + 1}"
+                if nxt not in found and nxt not in paid:
+                    res = _probe_decision_model(key, nxt)
+                    if res == "ok":
+                        found.add(nxt)
+                        print(f"[decision] scoperto nuovo modello gratuito: {nxt}")
+                    elif res == "paid":
+                        _mark_paid_model(db, nxt)
+                        paid[nxt] = now + PAID_TTL
+                        print(f"[decision] {nxt} rilevato ma non gratuito (limit:0), resto su versioni gratuite")
 
-    from . import model_rank
-    ordered = sorted(found, key=lambda m: (model_rank.decision_score(m, db)[0], _decision_version(m)), reverse=True)
-    _discovery_cache.update(t=now, models=ordered)
-    if db is not None:
-        db.set_meta("decision_models", {"t": now, "models": ordered})
-    out = [m for m in ordered if m not in paid]
-    return out or list(FALLBACK_MODELS)
+        from . import model_rank
+        ordered = sorted(found, key=lambda m: (model_rank.decision_score(m, db)[0], _decision_version(m)), reverse=True)
+        _discovery_cache.update(t=now, models=ordered)
+        if db is not None:
+            db.set_meta("decision_models", {"t": now, "models": ordered})
+        out = [m for m in ordered if m not in paid]
+        return out or list(FALLBACK_MODELS)
 
 
 def decision_candidates(cfg=None, db=None, probe_next=False):
@@ -274,7 +279,8 @@ def _throttle(est_tokens):
                 slot = [now, int(est_tokens)]
                 _window.append(slot)
                 return slot
-            wait_s = max(0.5, 60 - (now - _window[0][0]) + 0.2)
+            oldest = min(t for t, _ in _window)
+            wait_s = max(0.5, 60 - (now - oldest) + 0.2)
         time.sleep(wait_s)
 
 
@@ -339,6 +345,8 @@ def gemini_decide(input_text, questions, db, cfg=None, label="decision", timeout
             except urllib.error.HTTPError as e:
                 with _window_lock:
                     slot[0] = time.time()
+                    if e.code in (400, 401, 403, 404, 503):
+                        slot[1] = 0
                 raw = e.read().decode("utf-8", "replace")
                 code_str = ""
                 msg = raw
@@ -401,25 +409,45 @@ def _sport_of(ev):
     return sp if sp in ("soccer", "basketball", "tennis") else "soccer"
 
 
+def _line_balance(sels):
+    """Distanza media dalla quota pari (minore = linea piu' equilibrata)."""
+    vals = []
+    for prices in (sels or {}).values():
+        if isinstance(prices, dict):
+            nums = [float(v) for v in prices.values() if isinstance(v, (int, float)) and v > 1.0]
+            if nums:
+                vals.append(sum(nums) / len(nums))
+    if len(vals) >= 2:
+        return abs(vals[0] - vals[1])
+    return 99.0
+
+
 def _event_lines(ev):
     """Estrae SOLO le linee numeriche (spread AH e totale OU) dai nomi mercato di basket/tennis, MAI i prezzi/quote."""
     odds = ev.get("odds") or {}
     spreads, totals = [], []
-    for mkt in odds:
+    for mkt, sels in odds.items():
+        bal = _line_balance(sels)
         m_ah = re.fullmatch(r"AH([+-]\d+(?:\.\d+)?)", str(mkt))
         if m_ah:
             try:
-                spreads.append((mkt, float(m_ah.group(1))))
+                spreads.append((bal, abs(float(m_ah.group(1))), mkt, float(m_ah.group(1))))
             except ValueError:
                 pass
         m_ou = re.fullmatch(r"OU(\d+(?:\.\d+)?)", str(mkt))
         if m_ou:
             try:
-                totals.append((mkt, float(m_ou.group(1))))
+                totals.append((bal, float(m_ou.group(1)), mkt, float(m_ou.group(1))))
             except ValueError:
                 pass
-    spread = min(spreads, key=lambda x: abs(x[1])) if spreads else None
-    total = totals[0] if totals else None
+    spread = None
+    if spreads:
+        spreads.sort()
+        spread = (spreads[0][2], spreads[0][3])
+    total = None
+    if totals:
+        totals.sort()
+        total = (totals[0][2], totals[0][3])
     return spread, total
 
 
@@ -733,8 +761,9 @@ def _build_basket_input(ev, dos, intel_item, view="full"):
             sigs.append(f"recent_pts_for={hs['ppg5']:.1f}_vs_{aws['ppg5']:.1f}")
         if hs.get("pa5") is not None and aws.get("pa5") is not None:
             sigs.append(f"recent_pts_allowed={hs['pa5']:.1f}_vs_{aws['pa5']:.1f}")
-            comb = 0.5 * (hs["ppg5"] + hs["pa5"] + aws["ppg5"] + aws["pa5"])
-            sigs.append(f"combined_recent_total_pts={comb:.1f}")
+            if hs.get("ppg5") is not None and aws.get("ppg5") is not None:
+                comb = 0.5 * (hs["ppg5"] + hs["pa5"] + aws["ppg5"] + aws["pa5"])
+                sigs.append(f"combined_recent_total_pts={comb:.1f}")
         if dos.get("predictor_home_pct") is not None:
             sigs.append(f"espn_bpi_home_win={dos['predictor_home_pct']:.1f}%")
         if dos.get("home_b2b"):
@@ -1182,8 +1211,13 @@ def apply_calibration(rec, cal):
     out["probs_raw"] = rec.get("probs")
     out["probs"] = calibrate_probs(rec.get("probs") or {}, ens)
     if rec.get("views"):
-        out["views"] = {v: dict(vd, probs=calibrate_probs(vd.get("probs") or {}, vparams.get(v) or ens))
-                        for v, vd in rec["views"].items()}
+        new_views = {}
+        for v, vd in rec["views"].items():
+            raw_p = vd.get("probs") or {}
+            # Per l'Esperto applichiamo solo la calibrazione dell'Esperto (MAI quella di Decision 2!)
+            prm = vparams.get("esperto") if v == "esperto" else (vparams.get(v) or ens)
+            new_views[v] = dict(vd, probs_raw=raw_p, probs=calibrate_probs(raw_p, prm) if prm else raw_p)
+        out["views"] = new_views
     return out
 
 
@@ -1351,10 +1385,20 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, intel_map=Non
     t0 = time.time()
     saved, n_calls, n_reused, tot_tokens, errors, reasons = 0, 0, 0, 0, [], {}
     used_models = set()
-    stop = False
-    for ev, reason in pool[:MAX_MATCHES]:
-        if stop or time.time() - t0 > RUN_BUDGET_S or (deadline and time.time() >= deadline - 20) or calls_today(db) + 3 > DAILY_CAP:
-            break
+    state_lock = threading.Lock()
+    stop_flag = threading.Event()
+    calls_budget = {"left": max(0, DAILY_CAP - calls_today(db))}
+    cur_target = {"model": target_model}
+
+    def _eval_one(ev, reason):
+        nonlocal saved, n_calls, n_reused, tot_tokens
+        if (stop_flag.is_set() or time.time() - t0 > RUN_BUDGET_S
+                or (deadline and time.time() >= deadline - 20)):
+            return
+        with state_lock:
+            if calls_budget["left"] < 3:
+                return
+            calls_budget["left"] -= 3
         eid = ev["id"]
         sp = _sport_of(ev)
         spread_line, total_line = _event_lines(ev) if sp == "basketball" else (None, None)
@@ -1362,8 +1406,13 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, intel_map=Non
         it = intel_map.get(eid)
         prev_views = _prev_views(db, eid)
         views = {}
-        match_model = target_model
+        local_model = cur_target["model"]
+        local_calls = 0
+        local_reused = 0
+        local_tokens = 0
         for view in VIEWS:
+            if stop_flag.is_set() or (deadline and time.time() >= deadline - 15):
+                break
             input_text = _build_view(view, ev, dos, it)
             if not input_text:
                 continue
@@ -1371,36 +1420,53 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, intel_map=Non
                 ev["home"], ev["away"], rubric=(view == "full"),
                 sport=sp, spread_line=spread_line, total_line=total_line,
             )
-            h = _view_hash(input_text, questions, model=target_model)
+            h = _view_hash(input_text, questions, model=local_model)
             pv = prev_views.get(view) or {}
             if pv.get("h") == h and pv.get("probs"):
-                # stessi dati e stesso modello di prima: si riusa senza spendere una richiesta
                 views[view] = {"probs": pv["probs"], "conf": pv.get("conf") or {}, "checks": pv.get("checks"),
                                "tokens": 0, "h": h, "reused": True}
-                n_reused += 1
+                local_reused += 1
                 continue
             resp, err = gemini_decide(input_text, questions, db, cfg=cfg, label=f"decision:{view}", cap=DAILY_CAP)
-            n_calls += 1
+            local_calls += 1
             if err:
-                errors.append(err)
+                with state_lock:
+                    errors.append(err)
                 low = err.lower()
                 if "quota" in low or "429" in err or "401" in err or "403" in err or "404" in err or "mancante" in low:
-                    stop = True
+                    stop_flag.set()
                     break
+                # non sovrascrivere una vista "full" valida con una chiamata fallita temporaneamente
+                if view == "full" and pv.get("probs") and _decision_version(local_model) <= _decision_version(
+                    pv.get("model") or local_model
+                ):
+                    views[view] = {"probs": pv["probs"], "conf": pv.get("conf") or {}, "checks": pv.get("checks"),
+                                   "tokens": 0, "h": pv.get("h"), "reused": True}
                 continue
-            actual_model = (resp or {}).get("_model") or target_model
-            match_model = actual_model
-            used_models.add(actual_model)
+            actual_model = (resp or {}).get("_model") or local_model
+            if actual_model != local_model:
+                # evita di mescolare viste del modello vecchio con quelle del nuovo modello di fallback
+                views = {k: v for k, v in views.items() if not v.get("reused")}
+                local_model = actual_model
+                with state_lock:
+                    cur_target["model"] = actual_model
+            with state_lock:
+                used_models.add(actual_model)
             parsed = _parse_answers(resp, sport=sp, spread_line=spread_line, total_line=total_line)
             if parsed:
                 parsed["h"] = _view_hash(input_text, questions, model=actual_model)
                 views[view] = parsed
-                tot_tokens += parsed["tokens"]
+                local_tokens += parsed["tokens"]
+        with state_lock:
+            calls_budget["left"] += max(0, 3 - local_calls)
+            n_calls += local_calls
+            n_reused += local_reused
+            tot_tokens += local_tokens
         if not ("full" in views or "stats" in views):
-            continue
+            return
         if esperto.fresh_view(prev_views.get("esperto")):
             views["esperto"] = {"checks": None, "conf": {}, **prev_views["esperto"], "reused": True}
-        rec = _record(ev, dos, views, match_model)
+        rec = _record(ev, dos, views, local_model)
         db.x(
             """INSERT INTO decisions(event_id, at, model, input_tokens, data, score_json, home, away, league, kickoff)
                VALUES(?,?,?,?,?,?,?,?,?,?)
@@ -1408,11 +1474,26 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, intel_map=Non
                  at=excluded.at, model=excluded.model, input_tokens=excluded.input_tokens,
                  data=excluded.data, home=excluded.home, away=excluded.away,
                  league=excluded.league, kickoff=excluded.kickoff""",
-            (eid, time.time(), match_model, rec["tokens"], json.dumps(rec, ensure_ascii=False, separators=(",", ":")),
+            (eid, time.time(), local_model, rec["tokens"], json.dumps(rec, ensure_ascii=False, separators=(",", ":")),
              None, ev.get("home", ""), ev.get("away", ""), ev.get("league", ""), ev.get("kickoff", "")),
         )
-        saved += 1
-        reasons[reason] = reasons.get(reason, 0) + 1
+        with state_lock:
+            saved += 1
+            reasons[reason] = reasons.get(reason, 0) + 1
+
+    batch = pool[:MAX_MATCHES]
+    if len(batch) <= 2:
+        for ev, reason in batch:
+            _eval_one(ev, reason)
+    else:
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            futs = [ex.submit(_eval_one, ev, reason) for ev, reason in batch]
+            for f in as_completed(futs):
+                try:
+                    f.result()
+                except Exception as e:
+                    with state_lock:
+                        errors.append(f"{type(e).__name__}: {e}")
 
     today = calls_today(db)
     model_lbl = ", ".join(sorted(used_models, key=_decision_version, reverse=True)) if used_models else target_model
@@ -1437,12 +1518,22 @@ def update(db, events, cfg=None, priority_ids=None, dossiers=None, intel_map=Non
 CLS_SQL = "CREATE TABLE IF NOT EXISTS decision_cls (key TEXT PRIMARY KEY, at REAL, data TEXT)"
 
 
+def _ensure_cls_table(db):
+    if getattr(db, "_decision_cls_ready", False):
+        return
+    db.x(CLS_SQL)
+    try:
+        db._decision_cls_ready = True
+    except Exception as _ign:
+        ignored("decision_agent._ensure_cls_table", _ign)
+
+
 def classify_comment(db, key, body, context="", agents=None, cfg=None):
     """Legge un commento di una persona con la Decisions API (una richiesta, risultato salvato).
 
     Restituisce {"wants_stop", "closing", "asks", "toxic": probabilita' 0-1, "best_agent": id o None}
     oppure None se il Decision Model non e' disponibile (si usano le regole di sempre)."""
-    db.x(CLS_SQL)
+    _ensure_cls_table(db)
     row = db.one("SELECT data FROM decision_cls WHERE key=?", (key,))
     if row:
         try:
@@ -1491,7 +1582,6 @@ def classify_comment(db, key, body, context="", agents=None, cfg=None):
     data["best_agent"] = ba.get("choice") if float(ba.get("confidence") or 0) >= 0.25 else None
     db.x("INSERT OR REPLACE INTO decision_cls(key, at, data) VALUES(?,?,?)",
          (key, time.time(), json.dumps(data, ensure_ascii=False)))
-    db.x("DELETE FROM decision_cls WHERE at < ?", (time.time() - 10 * 86400,))
     return data
 
 
@@ -1505,7 +1595,7 @@ def news_relevance(db, ev, lines, cfg=None):
         return 0.0
     import hashlib
     key = "news:" + ev["id"] + ":" + hashlib.sha1("\n".join(lines).encode("utf-8")).hexdigest()[:16]
-    db.x(CLS_SQL)
+    _ensure_cls_table(db)
     row = db.one("SELECT data FROM decision_cls WHERE key=?", (key,))
     if row:
         try:
@@ -1526,30 +1616,40 @@ def news_relevance(db, ev, lines, cfg=None):
         return None
     p = round(_num((resp.get("answers") or {}).get("relevant"), "noul", 0.0), 3)
     db.x("INSERT OR REPLACE INTO decision_cls(key, at, data) VALUES(?,?,?)", (key, time.time(), json.dumps({"p": p})))
-    db.x("DELETE FROM decision_cls WHERE at < ?", (time.time() - 10 * 86400,))
     return p
 
 
 # --- Gatekeeper pre-giocata: controllo veloce di Gemini Decision 2 prima di confermare una gamba ---
 
+def _gate_sig(ev, dos):
+    """Firma leggera di formazioni/assenze: quando escono le formazioni o cambiano gli infortuni la cache si invalida."""
+    lu = 1 if has_lineups(dos or {}) else 0
+    inj = (dos or {}).get("injuries") or {}
+    nh = len(inj.get("home") or ()) if isinstance(inj, dict) else 0
+    na = len(inj.get("away") or ()) if isinstance(inj, dict) else 0
+    return f"L{lu}I{nh}x{na}"
+
+
 def verify_slip_legs(db, legs, dossiers=None, intel_map=None, cfg=None, max_new_calls=12, deadline=None):
     """Controllo rapido pre-giocata (0 token output, ~210ms, cache 3h per gamba condivisa fra tutti gli agenti).
 
     Verifica se una gamba proposta ha red flag critici (assenze chiave, B2B/stanchezza, crisi, trappola)
-    usando SOLO il Dossier cieco alle quote. Restituisce (kept_legs, rejected_list).
-    Se la chiave API manca o la quota giornaliera e' satura, non blocca mai le giocate (fail-open)."""
+    usando SOLO il Dossier cieco alle quote. Raggruppa le leg dello stesso evento in una sola chiamata API.
+    Restituisce (kept_legs, rejected_list). Se la chiave API manca o la quota giornaliera e' satura,
+    non blocca mai le giocate (fail-open)."""
     if not legs or db is None or not decision_key(cfg):
         return list(legs or []), []
     if time.time() < float(db.get_meta("decision_blocked_until", 0) or 0):
         return list(legs), []
-    db.x(CLS_SQL)
+    _ensure_cls_table(db)
     dossiers = dossiers or {}
     intel_map = intel_map or {}
     now = time.time()
     kept, rejected = [], []
-    new_calls = 0
+    verdicts = {}
+    pending_by_eid = {}
 
-    for leg in legs:
+    for idx, leg in enumerate(legs):
         ev = leg.event if hasattr(leg, "event") else (leg.get("event") if isinstance(leg, dict) else None)
         mkt = leg.market if hasattr(leg, "market") else (leg.get("market") if isinstance(leg, dict) else "")
         sel = (
@@ -1558,71 +1658,85 @@ def verify_slip_legs(db, legs, dossiers=None, intel_map=None, cfg=None, max_new_
             else (leg.get("sel") or leg.get("selection") or "")
         )
         if not ev or not ev.get("id") or not mkt or not sel:
-            kept.append(leg)
             continue
         eid = ev["id"]
-        sp = _sport_of(ev)
-        cache_key = f"gate:{eid}:{mkt}:{sel}"
-        verdict = None
+        sig = _gate_sig(ev, dossiers.get(eid))
+        cache_key = f"gate:{eid}:{mkt}:{sel}:{sig}"
         row = db.one("SELECT at, data FROM decision_cls WHERE key=?", (cache_key,))
         if row and (now - float(row["at"] or 0)) < GATEKEEPER_TTL:
             try:
-                verdict = json.loads(row["data"])
-            except Exception:
-                verdict = None
-        if verdict is None:
-            if (
-                new_calls >= max_new_calls
-                or calls_today(db) >= SOCIAL_CAP - 300
-                or (deadline and time.time() >= deadline - 25)
-            ):
-                kept.append(leg)
+                verdicts[idx] = json.loads(row["data"])
                 continue
-            dos = dossiers.get(eid)
-            it = intel_map.get(eid)
-            ctx_text = _build_view("full", ev, dos, it)
-            if not ctx_text:
-                kept.append(leg)
-                continue
-            play_desc = f"Proposed pick: market={mkt}, selection={sel} on {ev['home']} vs {ev['away']} ({sp})."
-            questions = {
-                "red_flag": _noul(
-                    f"{play_desc} Is there a concrete red flag against this specific pick (key missing player/scorer, "
-                    f"back-to-back fatigue, severe slump, bad tactical/surface mismatch, or contradicting signals)?",
-                    "Yes: clear red flag against this pick.",
-                    "No major red flag: the pick is structurally reasonable.",
-                ),
-                "play_fit": {
-                    "type": "score",
-                    "instructions": f"{play_desc} How well do the match facts support this specific selection?",
-                    "criteria": ["Contradicts the evidence.", "Weak or uncertain fit.", "Solid fit.", "Strong alignment."],
-                },
-                "variance_trap": _noul(
-                    f"{play_desc} Is this pick a high-variance trap or coin flip disguised by noisy data?",
-                    "High-variance trap or coin flip.",
-                    "Readable edge with controlled variance.",
-                ),
-            }
-            resp, err = gemini_decide(ctx_text, questions, db, cfg=cfg, label="decision:gate", timeout=20, cap=SOCIAL_CAP - 200)
-            new_calls += 1
-            if err or not resp:
-                kept.append(leg)
-                continue
-            ans = resp.get("answers") or {}
-            verdict = {
-                "red_flag": round(_num(ans.get("red_flag"), "noul", 0.0), 3),
-                "play_fit": round(_num(ans.get("play_fit"), "score", 2.0), 3),
-                "variance_trap": round(_num(ans.get("variance_trap"), "noul", 0.0), 3),
-                "model": resp.get("_model") or DEFAULT_MODEL,
-            }
-            db.x("INSERT OR REPLACE INTO decision_cls(key, at, data) VALUES(?,?,?)",
-                 (cache_key, now, json.dumps(verdict, ensure_ascii=False)))
+            except Exception as _ign:
+                ignored("decision_agent.verify_slip_legs", _ign)
+        pending_by_eid.setdefault(eid, []).append((idx, ev, mkt, sel, cache_key))
 
+    new_calls = 0
+    for eid, items in pending_by_eid.items():
+        if (
+            new_calls >= max_new_calls
+            or calls_today(db) >= SOCIAL_CAP - 300
+            or (deadline and time.time() >= deadline - 25)
+        ):
+            break
+        ev = items[0][1]
+        sp = _sport_of(ev)
+        ctx_text = _build_view("full", ev, dossiers.get(eid), intel_map.get(eid))
+        if not ctx_text:
+            continue
+        questions = {}
+        for j, (_idx, _ev, mkt, sel, _ck) in enumerate(items):
+            play_desc = f"Proposed pick #{j}: market={mkt}, selection={sel} on {ev['home']} vs {ev['away']} ({sp})."
+            questions[f"red_flag_{j}"] = _noul(
+                f"{play_desc} Is there a concrete red flag against this specific pick (key missing player/scorer, "
+                f"back-to-back fatigue, severe slump, bad tactical/surface mismatch, or contradicting signals)?",
+                "Yes: clear red flag against this pick.",
+                "No major red flag: the pick is structurally reasonable.",
+            )
+            questions[f"play_fit_{j}"] = {
+                "type": "score",
+                "instructions": f"{play_desc} How well do the match facts support this specific selection?",
+                "criteria": ["Contradicts the evidence.", "Weak or uncertain fit.", "Solid fit.", "Strong alignment."],
+            }
+            questions[f"variance_trap_{j}"] = _noul(
+                f"{play_desc} Is this pick a high-variance trap or coin flip disguised by noisy data?",
+                "High-variance trap or coin flip.",
+                "Readable edge with controlled variance.",
+            )
+        resp, err = gemini_decide(ctx_text, questions, db, cfg=cfg, label="decision:gate", timeout=20, cap=SOCIAL_CAP - 200)
+        new_calls += 1
+        if err or not resp:
+            continue
+        ans = resp.get("answers") or {}
+        used_m = resp.get("_model") or DEFAULT_MODEL
+        for j, (idx, _ev, _mkt, _sel, cache_key) in enumerate(items):
+            v = {
+                "red_flag": round(_num(ans.get(f"red_flag_{j}"), "noul", 0.0), 3),
+                "play_fit": round(_num(ans.get(f"play_fit_{j}"), "score", 2.0), 3),
+                "variance_trap": round(_num(ans.get(f"variance_trap_{j}"), "noul", 0.0), 3),
+                "model": used_m,
+            }
+            verdicts[idx] = v
+            db.x("INSERT OR REPLACE INTO decision_cls(key, at, data) VALUES(?,?,?)",
+                 (cache_key, now, json.dumps(v, ensure_ascii=False)))
+
+    for idx, leg in enumerate(legs):
+        verdict = verdicts.get(idx)
+        if verdict is None:
+            kept.append(leg)
+            continue
+        ev = leg.event if hasattr(leg, "event") else (leg.get("event") if isinstance(leg, dict) else {})
+        mkt = leg.market if hasattr(leg, "market") else (leg.get("market") if isinstance(leg, dict) else "")
+        sel = (
+            getattr(leg, "sel", None) or getattr(leg, "selection", None)
+            if not isinstance(leg, dict)
+            else (leg.get("sel") or leg.get("selection") or "")
+        )
         rf = float(verdict.get("red_flag", 0.0))
         pf = float(verdict.get("play_fit", 2.0))
         vt = float(verdict.get("variance_trap", 0.0))
         if rf >= 0.72 or (vt >= 0.80 and pf < 1.35):
-            rejected.append({"event_id": eid, "market": mkt, "selection": sel, **verdict})
+            rejected.append({"event_id": ev.get("id"), "market": mkt, "selection": sel, **verdict})
         else:
             kept.append(leg)
 

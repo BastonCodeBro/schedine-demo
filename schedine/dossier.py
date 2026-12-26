@@ -171,9 +171,10 @@ class TeamHistoryIndex:
         }
         xg_valid = [g for g in last5 if len(g) >= 8 and g[6] is not None and g[7] is not None and g[6] >= 0 and g[7] >= 0]
         if len(xg_valid) >= 2:
+            gf_xg = sum(float(g[4]) for g in xg_valid) / len(xg_valid)
             out_stats["xgf5"] = round(sum(float(g[6]) for g in xg_valid) / len(xg_valid), 2)
             out_stats["xga5"] = round(sum(float(g[7]) for g in xg_valid) / len(xg_valid), 2)
-            out_stats["xg_overperf5"] = round(gf5 - out_stats["xgf5"], 2)
+            out_stats["xg_overperf5"] = round(gf_xg - out_stats["xgf5"], 2)
         sot_valid = [g for g in last5 if len(g) >= 10 and g[8] is not None and g[8] >= 0]
         if len(sot_valid) >= 2:
             out_stats["sot5"] = round(sum(float(g[8]) for g in sot_valid) / len(sot_valid), 1)
@@ -556,7 +557,7 @@ def build_dossiers(db, events, ratings=None, cfg=None, summaries=None, af_data=N
 
         model_lh = round(lam[0], 2) if lam else None
         model_la = round(lam[1], 2) if lam else None
-        scorers_meta = ex.get("scorers") or prev.get("scorers_meta") or {}
+        scorers_meta = ex.get("scorers_base") or ex.get("scorers") or prev.get("scorers_meta") or {}
         ms_h, mshare_h = _match_missing_scorers(inj_h, scorers_meta, "home")
         ms_a, mshare_a = _match_missing_scorers(inj_a, scorers_meta, "away")
         bench_h, bshare_h = _match_benched_scorers(lineups, scorers_meta, "home")
@@ -642,25 +643,44 @@ def dossier_guardrail(dossier, intel_item, market, sel, odds, model_p=None, mark
     if sel.lower() in avoid or f"{market}:{sel}".lower() in avoid:
         return False, 0.0, [f"esito {sel} sconsigliato dalle notizie"]
     if market == "SCORER":
-        all_inj = " ".join(str(x).lower() for x in (
-            list(it.get("assenze_casa") or ()) + list(it.get("assenze_ospite") or ())
-            + list(dos.get("injuries_home") or ()) + list(dos.get("injuries_away") or ())
-        ))
-        parts = [p for p in sel.lower().split() if len(p) >= 4]
-        if all_inj and (sel.lower() in all_inj or (parts and parts[-1] in all_inj)):
+        import re as _re
+        sel_norm = _norm_player_name(sel)
+        sel_parts = [p for p in sel_norm.split() if len(p) >= 4]
+        sc_side = ((dos.get("scorers_meta") or {}).get(sel) or {}).get("side")
+
+        def _player_match(text):
+            tn = _norm_player_name(text)
+            if not tn:
+                return False
+            if sel_norm and _re.search(rf"\b{_re.escape(sel_norm)}\b", tn):
+                return True
+            if sel_parts and _re.search(rf"\b{_re.escape(sel_parts[-1])}\b", tn):
+                return True
+            return False
+
+        inj_pool = (
+            (list(it.get("assenze_casa") or ()) + list(dos.get("injuries_home") or ())) if sc_side == "home"
+            else (list(it.get("assenze_ospite") or ()) + list(dos.get("injuries_away") or ())) if sc_side == "away"
+            else (list(it.get("assenze_casa") or ()) + list(it.get("assenze_ospite") or ())
+                  + list(dos.get("injuries_home") or ()) + list(dos.get("injuries_away") or ()))
+        )
+        if any(_player_match(x) for x in inj_pool):
             return False, 0.0, [f"marcatore {sel} tra gli assenti/infortunati"]
         # Blocca anche marcatori in panchina / fuori dagli 11 titolari quando escono le formazioni ufficiali
-        benched = list(dos.get("benched_scorers_home") or ()) + list(dos.get("benched_scorers_away") or ())
+        benched = (
+            list(dos.get("benched_scorers_home") or ()) if sc_side == "home"
+            else list(dos.get("benched_scorers_away") or ()) if sc_side == "away"
+            else list(dos.get("benched_scorers_home") or ()) + list(dos.get("benched_scorers_away") or ())
+        )
         for b in benched:
-            bn = str((b or {}).get("name") or "").lower()
-            if bn and (bn == sel.lower() or (parts and parts[-1] in bn)):
+            if _player_match((b or {}).get("name") or ""):
                 return False, 0.0, [f"marcatore {sel} in panchina nelle formazioni ufficiali"]
         lu = dos.get("lineups")
         if isinstance(lu, dict):
-            xi_all = [str(p).lower() for s in ("home", "away") for p in ((lu.get(s) or {}).get("xi") or [])]
-            if len(xi_all) >= 18:
-                in_xi = any(sel.lower() in x or (parts and parts[-1] in x) for x in xi_all)
-                if not in_xi:
+            sides = (sc_side,) if sc_side in ("home", "away") else ("home", "away")
+            xi_all = [str(p) for s in sides for p in ((lu.get(s) or {}).get("xi") or [])]
+            if len(xi_all) >= (9 if sc_side in ("home", "away") else 18):
+                if not any(_player_match(x) for x in xi_all):
                     return False, 0.0, [f"marcatore {sel} non presente negli 11 titolari ufficiali"]
         if odds > 5.0:
             return False, 0.0, ["marcatore a quota troppo alta"]

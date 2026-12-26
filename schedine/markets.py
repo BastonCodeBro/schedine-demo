@@ -458,7 +458,15 @@ def consensus_probabilities(odds):
         est_m, est_a = market_pricing(mkt)
         for b, d in per_book.items():
             if is_exclusive(mkt):
-                if len(d) != len(sels):
+                expected_n = len(MARKETS[mkt].sels) if mkt in MARKETS else (3 if mkt in ("1X2", "DC", "HT1X2") else 2)
+                if b == EST_BOOK and len(d) < expected_n:
+                    for sel, x in d.items():
+                        raw_p = (1.0 / x) / (1.0 + est_m)
+                        if est_a > 0 and raw_p > 0:
+                            raw_p = raw_p ** (1.0 / (1.0 - est_a))
+                        acc[sel].append(min(0.99, raw_p))
+                    continue
+                if len(d) != expected_n:
                     continue
                 pn = power_novig(d)
                 if pn:
@@ -732,6 +740,8 @@ def refine_scorers_with_dossier(odds, extra, dossier=None, ai_roles=None, margin
 def settle_leg(mkt, sel, score):
     """Esito di una selezione dato il punteggio: 'won', 'lost' o 'void'."""
     if not score:
+        return "void"
+    if score.get("winner_only") and mkt != "ML":
         return "void"
     if mkt == "SCORER":
         scorers = score.get("scorers")

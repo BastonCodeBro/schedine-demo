@@ -1,6 +1,6 @@
 /* ---------- PWA, App Modal e Deep Link ---------- */
 let deferredInstallPrompt = null;
-const isStandalone = () => window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone === true || IS_NATIVE_APP;
+const isStandalone = () => window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone === true || IS_PACKAGED_APP;
 
 function renderPwaInstallBox() {
   const box = $("pwaInstallBox");
@@ -114,7 +114,7 @@ function openSettings() {
   syncBodyLock();
   renderThemeOpts(); renderSettingsAccount(); renderSettingsPush(); renderSettingsPlay();
   if (ME) loadNotifPrefs().then(() => { if (!$("settingsModal").hidden) renderSettingsPush(); });
-  if ($("setAppBtn")) $("setAppBtn").hidden = IS_NATIVE_APP;
+  if ($("setAppBtn")) $("setAppBtn").hidden = IS_PACKAGED_APP;
 }
 function closeSettings(fromPop = false) {
   const m = $("settingsModal");
@@ -142,12 +142,12 @@ function closeAppModal(fromPop = false) {
   if (fromPop !== true) overlayClosed();
 }
 if ($("openAppModal")) {
-  if (IS_NATIVE_APP) $("openAppModal").hidden = true;
+  if (IS_PACKAGED_APP) $("openAppModal").hidden = true;
   $("openAppModal").onclick = openAppModal;
 }
 if ($("footerAppBtn")) $("footerAppBtn").onclick = openAppModal;
 if ($("railAppBtn")) $("railAppBtn").onclick = openAppModal;
-if (IS_NATIVE_APP) {
+if (IS_PACKAGED_APP) {
   if ($("railApp")) $("railApp").hidden = true;
   if ($("footerAppBtn")) $("footerAppBtn").hidden = true;
 }
@@ -233,7 +233,7 @@ function handleDeepLink() {
 let leoPendingEventId = "";
 function askLeoAboutMatch(eventId, home, away) {
   leoPendingEventId = String(eventId || "");
-  closeMatchModal();
+  if (mmState) { closeMatchModal(true); if (navDepth > 0) navDepth--; }
   switchView("chat");
   const prompt = `Analizzami ${home} – ${away}: punti di forza, rischi e se c'è una giocata sensata.`;
   if (isGuest()) { askSignup("chattare con Leo"); return; }
@@ -445,7 +445,7 @@ function localSofiaReply(msg) {
       if (sc) chosen = { m: "SCORER", s: sc[0], pk: sc[1] };
     }
     if (!chosen) {
-      for (const [m, sels] of [["1X2", ["1", "2", "X"]], ["DC", ["1X", "X2"]], ["OU2.5", ["Over", "Under"]], ["GGNG", ["GG", "NG"]]]) {
+      for (const [m, sels] of [["1X2", ["1", "2", "X"]], ["ML", ["1", "2"]], ["DC", ["1X", "X2"]], ["OU2.5", ["Over", "Under"]], ["GGNG", ["GG", "NG"]]]) {
         for (const s of sels) {
           const pk = ev.odds?.[m]?.[s];
           if (pk && pk.o >= 1.15 && pk.o <= 4.5) { chosen = { m, s, pk }; break; }
@@ -559,36 +559,38 @@ function renderSofiaChat() {
   log.querySelectorAll("[data-load-picks]").forEach(b => b.onclick = () => loadSofiaPicks(SOFIA_CHAT[+b.dataset.loadPicks]?.picks));
   log.scrollTop = log.scrollHeight;
 }
+let leoBusy = false;
+let leoSessionEpoch = 0;
 async function sendSofiaMsg(text) {
   if (isGuest()) { askSignup("chattare con Leo"); return; }
+  if (leoBusy) return;
   const q = String(text || "").trim();
   if (!q) return;
+  leoBusy = true;
+  const myEpoch = leoSessionEpoch;
   loadSofiaChat();
-  const history = SOFIA_CHAT.filter(m => !m.pending).slice(-14).map(m => ({
-    role: m.role,
-    text: String(m.text || "").slice(0, 600),
-    picks: Array.isArray(m.picks) ? m.picks.map(p => ({ event_id: p.event_id, market: p.market, selection: p.selection })) : [],
-  }));
   while (SOFIA_CHAT.length >= SOFIA_CHAT_MAX - 1) SOFIA_CHAT.shift();
   SOFIA_CHAT.push({ role: "user", text: q });
-  const waitIdx = SOFIA_CHAT.push({ role: "bot", text: "Leo sta controllando quote, dossier e le tue preferenze…", picks: [], pending: true }) - 1;
+  const waitMsg = { role: "bot", text: "Leo sta controllando quote, dossier e le tue preferenze…", picks: [], pending: true };
+  SOFIA_CHAT.push(waitMsg);
   $("sofiaInput").value = "";
   $("sofiaSend").disabled = true;
   renderSofiaChat();
   let reply = "", picks = [];
+  const activeId = leoPendingEventId || mmState?.eventId || "";
+  leoPendingEventId = "";
   try {
     const tok = await ensureSession();
     const r = await fetch(`${SB_URL}/functions/v1/chat-sofia`, {
       method: "POST",
       headers: { ...sbHeaders(tok), "Content-Type": "application/json" },
-      body: JSON.stringify({ message: q, history, cart: CART, active_event_id: leoPendingEventId || mmState?.eventId || "" }),
+      body: JSON.stringify({ message: q, cart: CART, active_event_id: activeId }),
     });
-    leoPendingEventId = "";
     if (r.ok) {
       const d = await safeJson(r);
       reply = d.reply || "";
       picks = Array.isArray(d.picks) ? d.picks : [];
-      if (d.memory && typeof d.memory === "object") {
+      if (myEpoch === leoSessionEpoch && d.memory && typeof d.memory === "object") {
         leoUserMemory = d.memory;
       }
     } else if (r.status === 429) {
@@ -599,18 +601,29 @@ async function sendSofiaMsg(text) {
       reply = d.error || "Sessione scaduta: accedi di nuovo per parlare con Leo.";
     }
   } catch (e) {}
+  if (myEpoch !== leoSessionEpoch) {
+    leoBusy = false;
+    if ($("sofiaSend")) $("sofiaSend").disabled = false;
+    return;
+  }
   if (!reply) {
     const fb = localSofiaReply(q);
     reply = fb.text;
     picks = fb.picks || [];
   }
-  SOFIA_CHAT[waitIdx] = { role: "bot", text: reply, picks };
+  const wi = SOFIA_CHAT.indexOf(waitMsg);
+  if (wi >= 0) SOFIA_CHAT[wi] = { role: "bot", text: reply, picks };
+  else SOFIA_CHAT.push({ role: "bot", text: reply, picks });
   if (SOFIA_CHAT.length > SOFIA_CHAT_MAX) SOFIA_CHAT.splice(0, SOFIA_CHAT.length - SOFIA_CHAT_MAX);
   saveSofiaChat();
-  $("sofiaSend").disabled = false;
+  leoBusy = false;
+  if ($("sofiaSend")) $("sofiaSend").disabled = false;
   renderSofiaChat();
 }
 if ($("sofiaReset")) $("sofiaReset").onclick = async () => {
+  leoSessionEpoch++;
+  leoBusy = false;
+  if ($("sofiaSend")) $("sofiaSend").disabled = false;
   SOFIA_CHAT.length = 0;
   clearSofiaChatStorage();
   renderSofiaChat();
@@ -629,11 +642,19 @@ if ($("sofiaReset")) $("sofiaReset").onclick = async () => {
 if ($("sofiaForm")) $("sofiaForm").onsubmit = e => { e.preventDefault(); sendSofiaMsg($("sofiaInput").value); };
 if ($("sofiaMic")) {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) {
+  if (!SR || IS_NATIVE_APP) {
     $("sofiaMic").hidden = true;
   } else {
+    let activeRec = null;
     $("sofiaMic").onclick = () => {
+      if (activeRec) {
+        try { activeRec.stop(); } catch (e) {}
+        activeRec = null;
+        $("sofiaMic").textContent = "🎤";
+        return;
+      }
       const rec = new SR();
+      activeRec = rec;
       rec.lang = "it-IT";
       rec.interimResults = false;
       $("sofiaMic").textContent = "🔴";
@@ -642,9 +663,15 @@ if ($("sofiaMic")) {
         $("sofiaInput").value = tr;
         if (tr) sendSofiaMsg(tr);
       };
-      rec.onend = () => { $("sofiaMic").textContent = "🎤"; };
-      rec.onerror = () => { $("sofiaMic").textContent = "🎤"; };
-      try { rec.start(); } catch (e) { $("sofiaMic").textContent = "🎤"; }
+      rec.onend = () => { activeRec = null; $("sofiaMic").textContent = "🎤"; };
+      rec.onerror = ev => {
+        activeRec = null;
+        $("sofiaMic").textContent = "🎤";
+        if (ev?.error && ev.error !== "aborted" && typeof showToast === "function") {
+          showToast({ kind: "system", title: ev.error === "not-allowed" ? "Microfono non consentito" : "Dettatura non riuscita, riprova", body: "" });
+        }
+      };
+      try { rec.start(); } catch (e) { activeRec = null; $("sofiaMic").textContent = "🎤"; }
     };
   }
 }

@@ -231,9 +231,13 @@ class BastianContrario(Bot):
         db = ctx.get("db")
         if not db:
             return []
+        from .. import usage
+        hidden = usage.bots_hidden()
         votes = {}
         for r in db.q("""SELECT l.event_id, l.market, l.selection, s.bot_id FROM legs l JOIN slips s ON s.id=l.slip_id
                          WHERE l.status='pending' AND s.bot_id != ?""", (self.id,)):
+            if r["bot_id"] in hidden:
+                continue
             d = _direction(r["market"], r["selection"])
             if d:
                 votes.setdefault(r["event_id"], {}).setdefault(d, set()).add(r["bot_id"])

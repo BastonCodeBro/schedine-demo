@@ -123,7 +123,8 @@ Deno.serve(async (req: Request) => {
       return json(req, { error: "Sessione scaduta: accedi di nuovo" }, 401);
     }
 
-    const body = await req.json().catch(() => ({}));
+    const rawBody = await req.json().catch(() => null);
+    const body = rawBody && typeof rawBody === "object" ? rawBody : {};
     const stake = Math.round(Number(body.stake) * 100) / 100;
     const rawLegs = Array.isArray(body.legs) ? body.legs : [];
     const note = body.note ? String(body.note).trim().slice(0, 300) : null;
@@ -172,7 +173,8 @@ Deno.serve(async (req: Request) => {
         return json(req, { error: `La partita ${ev.home} – ${ev.away} è già iniziata o sta per iniziare` }, 400);
       }
       const pick = ev.odds?.[market]?.[selection];
-      if (!pick || !Number.isFinite(pick.o) || pick.o <= 1 || pick.o > 500) {
+      const oRounded = pick && Number.isFinite(pick.o) ? Math.round(pick.o * 100) / 100 : NaN;
+      if (!pick || !Number.isFinite(oRounded) || oRounded <= 1 || oRounded > 500) {
         return json(req, { error: `Quota non più disponibile per ${ev.home} – ${ev.away}` }, 400);
       }
       verified.push({
@@ -185,7 +187,7 @@ Deno.serve(async (req: Request) => {
         market,
         market_label: labels[market] || market,
         selection,
-        odds: Math.round(pick.o * 100) / 100,
+        odds: oRounded,
         bookmaker: pick.b || "",
         estimated: Boolean(pick.e),
       });
@@ -200,13 +202,13 @@ Deno.serve(async (req: Request) => {
       systemJson = built.spec;
     }
 
-    const totalOdds = systemJson
-      ? systemJson.effective_odds
-      : Math.round(verified.reduce((acc, v) => acc * v.odds, 1) * 100) / 100;
+    const rawProd = verified.reduce((acc, v) => acc * v.odds, 1);
+    const totalOdds = systemJson ? systemJson.effective_odds : Math.round(rawProd * 100) / 100;
+    const potMax = systemJson ? Number(systemJson.max_payout || 0) : stake * rawProd;
     if (!Number.isFinite(totalOdds) || totalOdds <= 1 || totalOdds > 100_000) {
       return json(req, { error: "Quota totale non valida (max 100.000)" }, 400);
     }
-    if (Math.round(stake * totalOdds * 100) / 100 > 50_000_000) {
+    if (Math.round(potMax * 100) / 100 > 50_000_000) {
       return json(req, { error: "Vincita potenziale massima superata (max 50.000.000 €)" }, 400);
     }
 

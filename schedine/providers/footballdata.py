@@ -39,7 +39,7 @@ FD_LEAGUE_MAP = {
     "3901": "B1",   # Belgian Pro League
     "3946": "T1",   # Super Lig
     "735": "SC0",   # Scottish Premiership
-    "3913": "G1",   # Greek Super League
+    "3955": "G1",   # Greek Super League
 }
 
 CACHE_TTL = 12 * 3600

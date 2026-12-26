@@ -372,7 +372,9 @@ def chat_models_config(db=None):
     lat = _latency(db) if db is not None else {}
 
     # 1. Gemini Flash veloci per la chat (esclusi i modelli forti, 20 richieste al giorno che servono alle schedine,
-    #    i Pro lenti/paid e i Gemma)
+    #    i Pro lenti/paid e i Gemma). I modelli ad alta quota giornaliera (RPD >= SCARCE_RPD) precedono sempre
+    #    quelli scarsi da 20 RPD (es. 3.8-flash), tenuti solo in coda come paracadute.
+    from .ai_agent import KNOWN_RPD, SCARCE_RPD
     gem_names = _discovered_gemini_models(db)
     gem_scored = []
     for m in gem_names:
@@ -380,9 +382,10 @@ def chat_models_config(db=None):
         if low.startswith("gemma") or "-pro" in low or gemini_score(m, db, ROLE_THINKING["sofia"])[0] >= SOFIA_MIN_SCORE:
             continue
         s, tps, _src = gemini_score(m, db)
-        gem_scored.append((s, tps or 0.0, m))
-    gem_scored.sort(key=lambda x: (-x[0], -x[1]))
-    gem_chat = [m for _, _, m in gem_scored[:5]]
+        scarce = 1 if KNOWN_RPD.get(m, 999) < SCARCE_RPD else 0
+        gem_scored.append((scarce, -s, -(tps or 0.0), m))
+    gem_scored.sort()
+    gem_chat = [m for _, _, _, m in gem_scored[:5]]
 
     # 2. OpenRouter (:free) — interroga la rete solo se e' configurata almeno una chiave cloud (evita rete nei test offline)
     or_chat = []

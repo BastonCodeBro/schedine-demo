@@ -95,22 +95,31 @@ def main():
     if usage.flag("social_paused"):
         print("[social] in pausa dalla dashboard admin: niente post e commenti")
     else:
+        ran_posts = {"ok": False}
+
         def run_module(name):
             import importlib
             if time.time() >= deadline:
                 print(f"[{name}] saltato per budget temporale globale esaurito")
                 return
             mod = importlib.import_module(f"schedine.{name}")
-            mod.update(engine.db, engine.cfg, deadline=deadline)
+            if name == "posts":
+                mod.update(engine.db, engine.cfg, deadline=deadline)
+                ran_posts["ok"] = True
+            else:
+                mod.update(engine.db, engine.cfg, deadline=deadline, sync_mem=not ran_posts["ok"])
         for name in ("posts", "social"):
             phase(name, lambda n=name: run_module(n))
-    with engine.db.lock:
-        # VACUUM una volta al giorno basta: lo spazio liberato in un giro da 15 minuti e' trascurabile
+
+    def _vacuum():
+        # VACUUM una volta al giorno basta: salva vacuum_day SOLO dopo successo
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         if engine.db.get_meta("vacuum_day") != today:
+            with engine.db.lock:
+                engine.db.conn.execute("VACUUM")
             engine.db.set_meta("vacuum_day", today)
-            engine.db.conn.execute("VACUUM")
-    api.export_static(engine, os.path.join(args.site, "data"))
+    phase("vacuum", _vacuum)
+    s = api.export_static(engine, os.path.join(args.site, "data"))
     static_dir = os.path.join(ROOT, "schedine", "static")
     webassets.write_app_js(os.path.join(args.site, "app.js"), minify=True)  # unione dei file in schedine/static/js/
     for asset in ("index.html", "styles.css", "privacy.html", "theme.js", "sw.js", "manifest.webmanifest",
@@ -128,7 +137,7 @@ def main():
 
     for html_name, refs in (
         ("index.html", ("styles.css", "app.js", "theme.js")),
-        ("admin.html", ("admin.js",)),
+        ("admin.html", ("admin.js", "theme.js")),
     ):
         hp = os.path.join(args.site, html_name)
         if os.path.isfile(hp):
@@ -149,12 +158,13 @@ def main():
     if os.path.isfile(sw_path):
         vh_app = _vhash("app.js")
         vh_css = _vhash("styles.css")
+        vh_idx = _vhash("index.html")
         if vh_app:
             with open(sw_path, encoding="utf-8") as f:
                 sw_txt = f.read()
             sw_txt = re.sub(
                 r'const CACHE_NAME = "([^"]+)";',
-                rf'const CACHE_NAME = "\1-{vh_app[:6]}{vh_css[:4]}";',
+                rf'const CACHE_NAME = "\1-{vh_app[:6]}{vh_css[:4]}{vh_idx[:4]}";',
                 sw_txt,
                 count=1,
             )
@@ -167,7 +177,6 @@ def main():
         sub_src = os.path.join(static_dir, sub)
         if os.path.isdir(sub_src):
             shutil.copytree(sub_src, os.path.join(args.site, sub), dirs_exist_ok=True)
-    s = api.state(engine)
     print("Portafogli:", ", ".join(f"{b['name']} {b['equity']:.2f}" for b in s["bots"]))
     print("Partite aperte:", s["open_events"], "- schedine totali:", s["slips"])
     tot_s = round(time.time() - t_start, 1)
@@ -175,7 +184,12 @@ def main():
     print(f"[fasi] {ph_txt} totale={tot_s}s")
     if silenzio.summary():
         print(f"[fasi] {silenzio.summary()}")
-    all_errors = errors + ([engine.last_error] if engine.last_error and not errors else [])
+    prov_err = getattr(engine.provider, "last_error", None)
+    all_errors = list(errors)
+    if engine.last_error and engine.last_error not in all_errors:
+        all_errors.append(engine.last_error)
+    if prov_err and prov_err not in all_errors:
+        all_errors.append(f"provider: {prov_err}")
     health_data = health.compute_health(
         engine.db,
         errors=all_errors,
@@ -200,7 +214,6 @@ def main():
             "ai_search_blocked": {m: t for m, t in (meta("ai_search_blocked") or {}).items() if isinstance(t, (int, float)) and t > now}
             if isinstance(meta("ai_search_blocked") or {}, dict) else {},
             "decision_blocked_until": meta("decision_blocked_until"),
-            "embed_blocked_until": meta("embed_blocked_until"),
         }
         usage.share_llm_keys()
         try:

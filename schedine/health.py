@@ -68,6 +68,14 @@ def compute_health(
             "title": "Quasi tutti i modelli Gemini in pausa",
             "detail": f"{len(blocked_gemini)} modelli Gemini bloccati fino al reset quota",
         })
+    dec_until = float(db.get_meta("decision_blocked_until", 0) or 0)
+    if dec_until > now:
+        alerts.append({
+            "level": "warn",
+            "code": "decision_paused",
+            "title": "Decision Model in pausa",
+            "detail": f"Bloccato per ancora {max(1, int((dec_until - now) / 60))} minuti",
+        })
 
     # 4. Scarti dal filtro contenuti (es. rifiuti sicurezza LLM)
     frej = int(filter_rejects or 0)

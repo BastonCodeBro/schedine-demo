@@ -455,7 +455,7 @@ function renderMatchModal() {
       if (!bets.length) return "";
       const sideOf = b => {
         const m = String(b.market || ""), s = String(b.selection || b.sel || "");
-        if ((m === "1X2" || m === "DNB" || m === "HT1X2") && (s === "1" || s === "2")) return s === "1" ? "home" : "away";
+        if ((m === "1X2" || m === "ML" || m === "DNB" || m === "HT1X2") && (s === "1" || s === "2")) return s === "1" ? "home" : "away";
         if (m === "DC") return s === "1X" ? "home" : (s === "X2" ? "away" : "");
         if (m.startsWith("OU")) return s === "Over" ? "over" : (s === "Under" ? "under" : "");
         if (m === "GGNG") return s === "GG" ? "gg" : (s === "NG" ? "ng" : "");

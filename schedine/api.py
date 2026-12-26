@@ -85,6 +85,8 @@ def state(engine):
         b["n"] = sa.get("n") or 0
         b["won"] = sa.get("won") or 0
         b["lost"] = sa.get("lost") or 0
+        b["settled"] = b["won"] + b["lost"]
+        b["win_rate"] = round(100.0 * b["won"] / b["settled"], 1) if b["settled"] else 0.0
         b["pending"] = sa.get("pending") or 0
         b["at_risk"] = sa.get("at_risk") or 0
         b["staked"] = sa.get("staked") or 0
@@ -95,6 +97,30 @@ def state(engine):
         b["equity"] = round(b["bankroll"] + b["at_risk"], 2)
         b["profit"] = round(b["returned"] - b["staked"], 2)
         b["roi"] = round(100 * b["profit"] / b["staked"], 2) if b["staked"] else 0.0
+    period_bots = {}
+    for days in (7, 30):
+        rows_p = db.q(
+            f"""SELECT bot_id,
+                       SUM(CASE WHEN {ESITO_SQL}='won' THEN 1 ELSE 0 END) AS won,
+                       SUM(CASE WHEN {ESITO_SQL}='lost' THEN 1 ELSE 0 END) AS lost,
+                       COALESCE(SUM(CASE WHEN status!='pending' THEN stake ELSE 0 END), 0) AS staked,
+                       COALESCE(SUM(CASE WHEN status!='pending' THEN payout ELSE 0 END), 0) AS returned
+                FROM slips
+                WHERE status!='pending' AND datetime(settled_at) >= datetime('now', ?)
+                GROUP BY bot_id""",
+            (f"-{days} days",),
+        )
+        period_bots[str(days)] = [
+            {
+                "id": r["bot_id"],
+                "won": int(r["won"] or 0),
+                "lost": int(r["lost"] or 0),
+                "staked": round(float(r["staked"] or 0.0), 2),
+                "returned": round(float(r["returned"] or 0.0), 2),
+                "profit": round(float(r["returned"] or 0.0) - float(r["staked"] or 0.0), 2),
+            }
+            for r in rows_p
+        ]
     return {
         "mode": engine.provider.name, "mode_label": engine.provider.label,
         "clock": engine.provider.clock_label(), "running": engine.running,
@@ -112,6 +138,7 @@ def state(engine):
         "decision_cal": learning.decision_calibration(db),
         "open_events": db.one("SELECT COUNT(*) AS n FROM events WHERE status='open'")["n"],
         "bots": bots,
+        "period_bots": period_bots,
         "slips": db.one("SELECT COUNT(*) AS n FROM slips")["n"],
         "legs": db.one("SELECT COUNT(*) AS n FROM legs")["n"],
         "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -242,7 +269,7 @@ def bot_detail(engine, bot_id, bot_state=None, logos_map=None):
         r["hit"] = round(100 * r["won"] / r["n"], 1)
         r["avg_odds"] = round(r["avg_odds"], 2)
     done = db.q(f"SELECT {ESITO_SQL} AS status FROM slips WHERE bot_id=? AND {ESITO_SQL} IN ('won','lost') "
-                "ORDER BY id DESC", (bot_id,))
+                "ORDER BY settled_at DESC, id DESC", (bot_id,))
     streak, kind = 0, None
     for r in done:
         if kind is None:
@@ -380,14 +407,15 @@ def events_catalog(engine, logos_map=None):
     logos_map = logos_map if logos_map is not None else _team_logos_map(db)
     out = []
     all_mkts = _catalog_markets()
-    seen_mkts = set(all_mkts)
+    base_mkts = set(all_mkts)
+    used_mkts = set(all_mkts)
     for ev in events:
         ev_odds = ev.get("odds") or {}
         ex = ev.get("extra") or {}
         sc_meta = ex.get("scorers") or {}
         mkts = {}
-        # Include sia i mercati standard sia linee dinamiche Basket/Tennis (es. AH-4.5, OU224.5)
-        order_mkts = list(all_mkts) + [m for m in ev_odds if m not in seen_mkts]
+        # Include sia i mercati standard sia linee dinamiche Basket/Tennis (es. AH-4.5, OU224.5) senza mutare base_mkts
+        order_mkts = list(all_mkts) + [m for m in ev_odds if m not in base_mkts]
         for mkt in order_mkts:
             sels = ev_odds.get(mkt)
             if not sels:
@@ -408,7 +436,7 @@ def events_catalog(engine, logos_map=None):
                     packed[sel] = entry
             if packed:
                 mkts[mkt] = packed
-                seen_mkts.add(mkt)
+                used_mkts.add(mkt)
         if "1X2" not in mkts and "ML" not in mkts:
             continue
         dos = dos_map.get(ev["id"]) or {}
@@ -433,7 +461,7 @@ def events_catalog(engine, logos_map=None):
             "weather": dos.get("weather"),
             "odds": mkts,
         })
-    return {"labels": {m: market_label(m) for m in seen_mkts}, "events": out}
+    return {"labels": {m: market_label(m) for m in used_mkts}, "events": out}
 
 
 def _slim_decision_for_public(dec):
@@ -662,23 +690,27 @@ def agent_follows(engine):
 _BOT_KEYS = ("bot_id", "bot", "author", "follower", "target", "to")
 
 
-def _scrub_bots(obj, hidden):
+def _scrub_bots(obj, hidden, scrub_dict_keys=False):
     """Toglie dai dati pubblicati tutto cio' che riguarda gli agenti nascosti dalla dashboard:
-    elementi di liste con bot_id/autore/follower nascosto e chiavi di dizionari col loro id."""
+    elementi di liste con bot_id/autore/follower/id nascosto e, solo dove richiesto (es. history.json),
+    chiavi di dizionari col loro id (senza toccare chiavi come 'decision' nei dossier!)."""
     def about_hidden(x):
         if not isinstance(x, dict):
             return False
         ref = x.get("ref") if isinstance(x.get("ref"), dict) else {}
         if any(str(d.get(k)) in hidden for d in (x, ref) for k in _BOT_KEYS if d.get(k) is not None):
             return True
+        if "id" in x and str(x.get("id")) in hidden and any(k in x for k in ("roi", "win_rate", "equity", "staked", "profit")):
+            return True
         # commenti e reazioni sotto i post di un agente nascosto (post_key "agente:123")
         parts = str(x.get("post_key") or "").split(":")
         return bool(parts) and (parts[0] in hidden or (len(parts) > 2 and parts[0] in ("st", "upd") and parts[1] in hidden))
 
     if isinstance(obj, list):
-        return [_scrub_bots(x, hidden) for x in obj if not about_hidden(x)]
+        return [_scrub_bots(x, hidden, scrub_dict_keys=scrub_dict_keys) for x in obj if not about_hidden(x)]
     if isinstance(obj, dict):
-        return {k: _scrub_bots(v, hidden) for k, v in obj.items() if str(k) not in hidden}
+        return {k: _scrub_bots(v, hidden, scrub_dict_keys=scrub_dict_keys)
+                for k, v in obj.items() if not (scrub_dict_keys and str(k) in hidden)}
     return obj
 
 
@@ -833,9 +865,13 @@ def export_static(engine, out_dir, slips_limit=140):
         cc_bots = (files.get("chat_context.json") or {}).get("state", {}).get("bots")
         if isinstance(cc_bots, list):
             files["chat_context.json"]["state"]["bots"] = [b for b in cc_bots if str(b.get("id")) not in hidden]
-        files = {name: (data if name.startswith("bot_") else _scrub_bots(data, hidden)) for name, data in files.items()}
+        files = {
+            name: (data if name.startswith("bot_") else _scrub_bots(data, hidden, scrub_dict_keys=(name == "history.json")))
+            for name, data in files.items()
+        }
     # slips.json resta per la chat Leo, la dashboard admin e le app aperte da prima; il sito legge la versione compatta
     files["slips_compact.json"] = compact_slips(files["slips.json"])
     for name, data in files.items():
         with open(os.path.join(out_dir, name), "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+    return st

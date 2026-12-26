@@ -169,6 +169,7 @@ class Vera(Bot):
                 pool.append((ev, p, sm, cand))
         pool.sort(key=lambda x: x[0], reverse=True)
         picks = _unique_by_event(pool, lambda x: x[3])[:10]
+        picks = _gatekeep(picks, lambda x: x[3], ctx, max_new_calls=6)
         if not picks:
             return []
 
