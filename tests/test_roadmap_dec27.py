@@ -61,6 +61,38 @@ class TestRoadmapDec27(_TempDB):
         self.assertEqual(b1["n"], 2)
         self.assertEqual(b1["won"] + b1["lost"], 2)
 
+    def test_random_benchmark_uses_closing_odds_when_event_odds_pruned(self):
+        # event_odds vuota (come dopo db.prune() su partite finite)
+        self.db.x(
+            "INSERT INTO events(id, provider, league_key, league, country, home, away, kickoff, status, score_json, closing_odds_json) "
+            "VALUES('c1', 'real', '730', 'Serie A', 'ITA', 'A', 'B', '2026-12-20T18:00:00Z', 'finished', ?, ?)",
+            (
+                json.dumps({"h": 1, "a": 1}),
+                json.dumps({"1X2": {"1": {"o": 2.0, "p": 0.48}, "X": {"o": 3.3, "p": 0.29}, "2": {"o": 4.0, "p": 0.23}}}),
+            ),
+        )
+        self.db.x(
+            "INSERT INTO events(id, provider, league_key, league, country, home, away, kickoff, status, score_json, closing_odds_json) "
+            "VALUES('c2', 'real', 'nba', 'NBA', 'USA', 'LAL', 'BOS', '2026-12-20T22:00:00Z', 'finished', ?, ?)",
+            (
+                json.dumps({"h": 102, "a": 99}),
+                json.dumps({"ML": {"1": {"o": 1.85, "p": 0.52}, "2": {"o": 2.05, "p": 0.48}}}),
+            ),
+        )
+        # 1X2 incompleto (manca X) -> va ignorato
+        self.db.x(
+            "INSERT INTO events(id, provider, league_key, league, country, home, away, kickoff, status, score_json, closing_odds_json) "
+            "VALUES('c3', 'real', '730', 'Serie A', 'ITA', 'E', 'F', '2026-12-20T20:00:00Z', 'finished', ?, ?)",
+            (
+                json.dumps({"h": 3, "a": 0}),
+                json.dumps({"1X2": {"1": {"o": 1.5, "p": 0.65}, "2": {"o": 6.0, "p": 0.15}}}),
+            ),
+        )
+        b = api._random_benchmark(self.db)
+        self.assertIsNotNone(b)
+        self.assertEqual(b["n"], 2)
+        self.assertEqual(b["won"] + b["lost"], 2)
+
     def test_odds_quality_summary(self):
         # Schedina 1: solo quote reali, vinta
         s1 = self.db.x(

@@ -48,29 +48,33 @@ def _resolve_logo(ex, side, team_name, logos_map):
     return _logo_from_extra(ex, side) or logos_map.get(_norm_team(team_name), "")
 
 
-def _random_benchmark(db):
-    """Confronto base onesto: scommessa fissa da 10 € su un esito scelto in modo deterministico (pseudo-casuale)
-    tra le partite finite con quote reali su tutti gli esiti di 1X2 o ML."""
-    if not _has(db, "events") or not _has(db, "event_odds"):
-        return None
-    rows = db.q(
-        """SELECT e.id, e.score_json, o.odds_json
-           FROM events e JOIN event_odds o ON o.event_id = e.id
-           WHERE e.status='finished' AND e.score_json IS NOT NULL AND e.score_json != ''"""
-    )
-    n = won = lost = 0
-    staked = returned = 0.0
-    for r in rows:
-        try:
-            score = json.loads(r["score_json"] or "null")
-            odds = json.loads(r["odds_json"] or "null")
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(score, dict) or not isinstance(odds, dict):
-            continue
-        mkt = sels = None
+def _extract_real_market_odds(closing_odds, raw_odds):
+    """Estrae (mkt, sels, avg_prices) per 1X2 completo o ML completo da closing_odds_json (priorita')
+    oppure da event_odds.odds_json filtrando solo bookmaker reali (!= EST_BOOK)."""
+    if isinstance(closing_odds, dict):
         for cand_mkt, cand_sels in (("1X2", ("1", "X", "2")), ("ML", ("1", "2"))):
-            md = odds.get(cand_mkt)
+            md = closing_odds.get(cand_mkt)
+            if not isinstance(md, dict):
+                continue
+            avg_prices = {}
+            ok = True
+            for s in cand_sels:
+                entry = md.get(s)
+                raw_o = entry.get("o") if isinstance(entry, dict) else entry
+                try:
+                    price = float(raw_o)
+                except (TypeError, ValueError):
+                    ok = False
+                    break
+                if price <= 1.0:
+                    ok = False
+                    break
+                avg_prices[s] = price
+            if ok:
+                return cand_mkt, cand_sels, avg_prices
+    if isinstance(raw_odds, dict):
+        for cand_mkt, cand_sels in (("1X2", ("1", "X", "2")), ("ML", ("1", "2"))):
+            md = raw_odds.get(cand_mkt)
             if not isinstance(md, dict):
                 continue
             avg_prices = {}
@@ -86,11 +90,45 @@ def _random_benchmark(db):
                     break
                 avg_prices[s] = sum(real_p) / len(real_p)
             if ok:
-                mkt, sels = cand_mkt, (cand_sels, avg_prices)
-                break
+                return cand_mkt, cand_sels, avg_prices
+    return None, None, None
+
+
+def _random_benchmark(db):
+    """Confronto base onesto: scommessa fissa da 10 € su un esito scelto in modo deterministico (pseudo-casuale)
+    tra le partite finite con quote reali su tutti gli esiti di 1X2 o ML (da closing_odds_json o event_odds)."""
+    if not _has(db, "events"):
+        return None
+    has_ev_odds = _has(db, "event_odds")
+    if has_ev_odds:
+        rows = db.q(
+            """SELECT e.id, e.score_json, e.closing_odds_json, o.odds_json
+               FROM events e LEFT JOIN event_odds o ON o.event_id = e.id
+               WHERE e.status='finished' AND e.score_json IS NOT NULL AND e.score_json != ''
+                 AND ((e.closing_odds_json IS NOT NULL AND e.closing_odds_json != '')
+                      OR (o.odds_json IS NOT NULL AND o.odds_json != ''))"""
+        )
+    else:
+        rows = db.q(
+            """SELECT e.id, e.score_json, e.closing_odds_json, NULL AS odds_json
+               FROM events e
+               WHERE e.status='finished' AND e.score_json IS NOT NULL AND e.score_json != ''
+                 AND e.closing_odds_json IS NOT NULL AND e.closing_odds_json != ''"""
+        )
+    n = won = lost = 0
+    staked = returned = 0.0
+    for r in rows:
+        try:
+            score = json.loads(r["score_json"] or "null")
+            closing = json.loads(r["closing_odds_json"] or "null") if r["closing_odds_json"] else None
+            raw = json.loads(r["odds_json"] or "null") if r["odds_json"] else None
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(score, dict):
+            continue
+        mkt, cand_sels, avg_prices = _extract_real_market_odds(closing, raw)
         if not mkt:
             continue
-        cand_sels, avg_prices = sels
         pick = cand_sels[zlib.crc32(str(r["id"]).encode("utf-8")) % len(cand_sels)]
         res = settle_leg(mkt, pick, score)
         if res not in ("won", "lost"):
