@@ -288,7 +288,7 @@ function renderNotifAppPromo() {
    iPhone: Safari non puo' aprire l'app della Home, quindi solo un promemoria. */
 const OPENAPP_HIDE_KEY = "combibet_openapp_hide";
 const OPENAPP_TRIED_KEY = "combibet_openapp_tried";
-const LANDED_FROM_LOGIN = /[?&](code|error_description)=/.test(location.search);
+const LANDED_FROM_LOGIN = /[?&](code|error_description|recupero|conferma)=/.test(location.search);
 const LANDED_WEB_FALLBACK = new URLSearchParams(location.search).has("web");
 if (LANDED_WEB_FALLBACK) {
   // l'app non si e' aperta: per questa visita si resta sul sito senza chiederlo di nuovo

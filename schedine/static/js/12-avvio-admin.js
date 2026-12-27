@@ -118,6 +118,7 @@ async function refresh(full) {
 renderAuthBar(); renderSlipBox();
 handleOAuthReturn();
 handleEmailConfirm();
+handlePasswordRecovery();
 $("toggle").onclick = async () => { await api("api/control", { action: S && S.running ? "pause" : "resume" }); refresh(true); };
 $("step").onclick = async () => {
   $("step").disabled = true; $("step").textContent = "Aggiorno…";

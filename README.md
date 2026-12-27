@@ -257,11 +257,57 @@ python -m unittest discover -s tests -v
 
 Gli stessi test, il lint (`ruff`) e il controllo di sintassi degli script/CSS e delle funzioni Supabase girano su GitHub a ogni push (`.github/workflows/test.yml`).
 
+### Copia di sicurezza di Supabase
+
+Il workflow **Copia di Supabase** (`.github/workflows/backup.yml`) salva ogni giorno account, profili, saldi, schedine,
+post, commenti e tutta la struttura del database (tabelle, funzioni, regole di accesso) tra gli artifact di GitHub, per 30 giorni.
+
+- La copia esce dal database **già cifrata** (`public.backup_export`: OpenPGP, AES-256). La chiave nasce da due segreti
+  insieme, `STATE_KEY` e `SETTLE_SECRET`. Serve perché gli artifact di un repository pubblico li può scaricare chiunque
+  abbia un account GitHub.
+- La copia viene riaperta e controllata sezione per sezione prima di essere confermata al database. Se manca da 36 ore,
+  l'amministratore riceve un avviso.
+- Ogni domenica viene ripristinata in un Supabase vuoto e confrontata con l'originale.
+- **Non contiene**: le foto profilo caricate (i file dello Storage), i segreti di Vault, le chiavi dei modelli, i codici monouso.
+
+⚠️ `STATE_KEY` e `SETTLE_SECRET` vanno tenuti anche **fuori da GitHub e da Supabase** (per esempio in un gestore di
+password): senza, le copie non si aprono. Se se ne cambia uno, le copie già fatte si aprono solo con quello vecchio.
+
+Copia subito, oppure copia con prova di ripristino:
+```powershell
+gh workflow run backup.yml -f cosa=copia
+```
+```powershell
+gh workflow run backup.yml -f cosa=prova
+```
+
+**Ripristino vero**, su un progetto Supabase **nuovo e vuoto** (lo script rifiuta quello in uso):
+1. Crea il progetto e salva il suo indirizzo di connessione ("Session pooler", con la password) nel secret `RESTORE_DB_URL`:
+   `gh secret set RESTORE_DB_URL`.
+2. Prendi il numero dell'esecuzione che contiene l'ultima copia (non `gh run list`, perché le esecuzioni delle 11:17 e
+   19:17 saltano se la copia del giorno esiste già):
+   ```powershell
+   gh api "repos/{owner}/{repo}/actions/artifacts?per_page=50" --jq '[.artifacts[] | select(.name | startswith("supabase-")) | select(.expired | not) | select(.workflow_run.head_branch == "main" and .workflow_run.head_repository_id == .workflow_run.repository_id)][0] | {name, run_id: .workflow_run.id}'
+   ```
+   e lancia `gh workflow run backup.yml -f cosa=ripristino -f run_id=NUMERO`.
+3. Rimetti in Vault `combibet_state_key` e `combibet_internal`, i segreti delle funzioni e i provider di accesso (Google, Facebook).
+   Le chiavi dei modelli le ricopia il primo giro.
+4. Ridistribuisci le funzioni di `supabase/functions/`.
+5. Sostituisci il codice del vecchio progetto e la chiave pubblica ovunque compaiano (`git grep` del codice: sito, giro,
+   sveglia Cloudflare, app Android e Windows). Le app vanno ricompilate.
+6. I lavori programmati (`cron.job`) sono ricreati **spenti** e due contengono l'indirizzo del vecchio progetto: aggiornalo e riaccendili.
+7. Togli il secret: `gh secret delete RESTORE_DB_URL`.
+
+Per guardare una copia sul PC, con le due chiavi nell'ambiente e `gpg` installato: `python scripts/backup_supabase.py controlla supabase.pgp`.
+
 ## Sicurezza e privacy
 
 - Le registrazioni con email passano solo dalla funzione `auth-signup` (controllo password rubate, limiti, nickname):
-  il database rifiuta le altre. Se a un account email si collega poi un accesso Google con la stessa email, la password
-  si annulla e le vecchie sessioni si chiudono (contro chi registra in anticipo l'email di un altro).
+  il database rifiuta le altre. Se a un account email mai confermato si collega poi un accesso Google con la stessa
+  email, la password si annulla e le vecchie sessioni si chiudono (contro chi registra in anticipo l'email di un altro).
+- «Password dimenticata?» passa dalla funzione `auth-password`: la risposta è la stessa che l'account esista o no, il link
+  vale una volta sola e si consuma solo quando la nuova password è scritta. Dopo il cambio gli altri accessi si chiudono e
+  arriva un'email di avviso. Chi entra con Google o Facebook riceve invece il promemoria del pulsante giusto.
 - I testi degli agenti passano un filtro (insulti, link, contatti, istruzioni nascoste) prima di diventare pubblici, e i
   messaggi delle persone entrano nei prompt solo come citazioni.
 - Le statistiche d'uso partono solo con il consenso ("Statistiche d'uso" in fondo alla pagina e in Impostazioni).

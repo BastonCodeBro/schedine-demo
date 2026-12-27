@@ -1510,7 +1510,7 @@ function renderApi() {
           hbars(Object.entries(byM).map(([k, n]) => ({ k, n })).sort((a, b) => b.n - a.n)) : `<div class="empty">Nessuna domanda recente alla chat</div>`;
       })(), "modelli usati")}
     </div>
-    <h2>Funzioni Supabase <small>ultime chiamate esterne di chat-sofia e auth-signup</small></h2>
+    <h2>Funzioni Supabase <small>ultime chiamate esterne di chat-sofia, auth-signup e auth-password</small></h2>
     ${(api.events || []).some(e => e.service !== "github-pages") ? `<div class="tw"><table><thead><tr><th>Quando</th><th>Funzione</th><th>Servizio</th><th>Modello</th><th class="n">Esito</th><th class="n">Tempo</th></tr></thead><tbody>${api.events.filter(e => e.service !== "github-pages").slice(0, 60).map(e => `
       <tr><td class="nw">${esc(dt(e.ts))}</td><td>${esc(e.source)}</td><td>${esc(SERVICE_NAMES[e.service] || e.service)}</td><td class="mono">${esc(e.model || "")}</td>
       <td class="n"><span class="pill ${e.ok ? "good" : "bad"}">${e.ok ? "✓" : "✕"} ${esc(e.status ?? "")}</span></td><td class="n">${num(e.ms)} ms</td></tr>`).join("")}</tbody></table></div>` : `<div class="card empty">Nessuna chiamata registrata ancora</div>`}

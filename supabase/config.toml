@@ -2,6 +2,9 @@ project_id = "CombiBet"
 
 # Le Edge Functions gestiscono autonomamente autenticazione utente (auth.getUser)
 # o verifica del segreto cron (x-cron-secret).
+[functions.auth-password]
+verify_jwt = false
+
 [functions.auth-signup]
 verify_jwt = false
 

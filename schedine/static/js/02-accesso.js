@@ -396,30 +396,42 @@ function doLogout() {
 function openAuthModal(mode = "login", { edit = false } = {}) {
   authMode = mode; authEdit = edit && mode === "profile";
   const profile = mode === "profile", signup = mode === "signup";
+  const recover = mode === "recover", newPass = mode === "newpass";  // «Password dimenticata»: richiesta del link e scelta della nuova
   if ($("authModal").hidden) overlayOpened();
   if (emailConfirmT) { clearTimeout(emailConfirmT); emailConfirmT = 0; }
   $("authForm").style.display = "grid";
   $("authErr").hidden = true; if ($("authOk")) $("authOk").hidden = true;
   $("authModal").hidden = false; syncBodyLock();
-  $("authTitle").textContent = authEdit ? "Il tuo profilo" : profile ? "Benvenuto in CombiBet!" : "Area Giocatori";
-  $("authTabs").hidden = profile; $("googleWrap").hidden = profile;
-  $("authHint").hidden = !profile;
+  $("authTitle").textContent = authEdit ? "Il tuo profilo" : profile ? "Benvenuto in CombiBet!"
+    : recover ? "Password dimenticata" : newPass ? "Scegli una nuova password" : "Area Giocatori";
+  $("authTabs").hidden = $("googleWrap").hidden = profile || recover || newPass;
+  $("authHint").hidden = !(profile || recover || newPass);
   $("authHint").textContent = authEdit ? "Cambia nickname, foto o avatar: li vedranno tutti nel feed e in classifica."
-    : profile ? "Hai 1.000 € virtuali per giocare. Scegli nickname, foto o avatar che appariranno in classifica." : "";
+    : profile ? "Hai 1.000 € virtuali per giocare. Scegli nickname, foto o avatar che appariranno in classifica."
+    : recover ? "Scrivi l'email del tuo account: ti mandiamo un link per scegliere una nuova password."
+    : newPass ? "Dopo il salvataggio entri subito. Sugli altri dispositivi dovrai accedere di nuovo." : "";
   $("fAvatarWrap").hidden = !profile;
   if ($("fBioWrap")) $("fBioWrap").hidden = !profile;
   $("authTabs").querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.tab === mode));
   if ($("fUserHint")) $("fUserHint").hidden = true;
-  $("fUserWrap").hidden = !(signup || profile); $("fColorWrap").hidden = !profile; $("fUser").required = signup || profile;
+  $("fUserWrap").hidden = !(signup || profile); $("fColorWrap").hidden = !profile;
+  $("fUser").disabled = !(signup || profile); $("fUser").required = signup || profile;
+  if ($("fBio")) $("fBio").disabled = !profile;
   if (signup) authColor = AV_COLORS[Math.floor(Math.random() * AV_COLORS.length)];
-  $("fEmailWrap").hidden = profile; $("fPassWrap").hidden = profile;
-  $("fEmail").required = !profile; $("fPass").required = !profile;
-  $("fPass").minLength = signup ? 8 : 6;
-  if ($("fPassLabel")) $("fPassLabel").textContent = signup ? "Password (min 8 caratteri)" : "Password";
+  $("fEmailWrap").hidden = profile || newPass; $("fPassWrap").hidden = profile || recover;
+  $("fEmail").disabled = profile; $("fPass").disabled = profile || recover;
+  $("fEmail").required = !(profile || newPass); $("fPass").required = !(profile || recover);
+  $("fPass").minLength = signup || newPass ? 8 : 6;
+  $("fPass").autocomplete = signup || newPass ? "new-password" : "current-password";
+  if (newPass) { $("fEmail").value = ""; $("fPass").value = ""; }
+  if ($("fPassLabel")) $("fPassLabel").textContent = newPass ? "Nuova password (min 8 caratteri)" : signup ? "Password (min 8 caratteri)" : "Password";
+  $("authForgot").hidden = !(mode === "login" || recover);
+  $("authForgot").textContent = recover ? "Torna ad Accedi" : "Password dimenticata?";
   $("googleBtnTxt").textContent = signup ? "Registrati con Google" : "Continua con Google";
   if ($("fbBtnTxt")) $("fbBtnTxt").textContent = signup ? "Registrati con Facebook" : "Continua con Facebook";
   checkOAuthProviders();
-  $("authSubmit").textContent = authEdit ? "Salva profilo" : profile ? "Salva e inizia a giocare" : signup ? "Crea account e inizia con 1.000 €" : "Accedi";
+  $("authSubmit").textContent = authEdit ? "Salva profilo" : profile ? "Salva e inizia a giocare" : signup ? "Crea account e inizia con 1.000 €"
+    : recover ? "Mandami il link" : newPass ? "Salva ed entra" : "Accedi";
   $("fColors").innerHTML = AV_COLORS.map(c => `<button type="button" class="sw ${authColor === c ? "on" : ""}" style="--c:${c}" data-c="${c}" aria-label="Colore ${c}"></button>`).join("");
   $("fColors").querySelectorAll(".sw").forEach(b => b.onclick = () => {
     authColor = b.dataset.c;
@@ -644,6 +656,7 @@ async function maybeOnboard() {
   let tries = 0;
   const go = () => {
     if (!ME) return;
+    if (!$("authModal").hidden && authMode === "newpass") { setTimeout(go, 500); return; }
     const busy = !$("authModal").hidden || storyState || drawerBot || mmState;
     if (busy && tries++ < 40) { setTimeout(go, 500); return; }
     if (!$("authModal").hidden) closeAuthModal();
@@ -791,6 +804,34 @@ async function handleEmailConfirm() {
     showAuthError("Il link di conferma è scaduto o è già stato usato. Se non riesci ad accedere, registrati di nuovo con la stessa email per riceverne uno nuovo.");
   }
 }
+/* Link di recupero (?recupero=...): il codice vale una volta sola, quindi si usa solo quando la nuova password e' scritta.
+   Aprire il link non basta a consumarlo: i controlli automatici delle caselle di posta aprono gli indirizzi da soli. */
+let recoverToken = "", recoverUncertain = false;
+function handlePasswordRecovery() {
+  const url = new URL(location.href);
+  const tokenHash = url.searchParams.get("recupero");
+  if (!tokenHash) return;
+  url.searchParams.delete("recupero");
+  history.replaceState(history.state, "", url.pathname + url.search + url.hash);
+  recoverToken = tokenHash;
+  recoverUncertain = false;
+  openAuthModal("newpass");
+}
+async function authPassword(body) {
+  let r;
+  try {
+    r = await fetch(`${SB_URL}/functions/v1/auth-password`, {
+      method: "POST", headers: { ...sbHeaders(), "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+  } catch (e) {
+    throw Object.assign(new Error("Connessione assente o interrotta: riprova."), { network: true });
+  }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    throw Object.assign(new Error(d.error || "Servizio momentaneamente non disponibile, riprova tra poco"), { code: d.code, status: r.status });
+  }
+  return d;
+}
 function closeAuthModal(fromPop = false) {
   if (emailConfirmT) { clearTimeout(emailConfirmT); emailConfirmT = 0; }
   if ($("authForm")) $("authForm").style.display = "grid";
@@ -836,6 +877,7 @@ window.addEventListener("popstate", () => {
 $("authClose").onclick = () => closeAuthModal();
 $("authModal").onclick = e => { if (e.target === $("authModal")) closeAuthModal(); };
 $("authTabs").querySelectorAll("button").forEach(b => b.onclick = () => openAuthModal(b.dataset.tab));
+$("authForgot").onclick = () => { openAuthModal(authMode === "recover" ? "login" : "recover"); $("fEmail").focus(); };
 $("authForm").onsubmit = async e => {
   e.preventDefault();
   const btn = $("authSubmit"), errBox = $("authErr");
@@ -865,6 +907,35 @@ $("authForm").onsubmit = async e => {
       loadFeed();
       return;
     }
+    if (authMode === "recover") {
+      await authPassword({ action: "request", email });
+      $("authOk").textContent = `Se c'è un account con ${email}, tra poco arriva un'email con il link per scegliere una nuova password. Se non la trovi guarda nello spam.`;
+      $("authOk").hidden = false;
+      return;
+    }
+    if (authMode === "newpass") {
+      const d = await authPassword({ action: "reset", token_hash: recoverToken, password });
+      recoverToken = ""; recoverUncertain = false;
+      if (d.session?.access_token) {
+        if (d.session.user?.email) $("fEmail").value = d.session.user.email;
+        saveAuth(sessionFrom(d.session));
+        await Promise.all([loadMe(), loadLeaderboard()]);
+        renderSlipBox();
+        $("authForm").style.display = "none"; $("authHint").hidden = true;
+        $("fPass").value = "";
+        $("authTitle").textContent = "Password cambiata";
+        $("authOk").textContent = "Fatto: la nuova password è attiva e il tuo account è aperto. Se usi l'app, entra di nuovo anche lì.";
+        $("authOk").hidden = false;
+      } else {
+        const em = d.email || "";
+        $("fPass").value = "";
+        openAuthModal("login");
+        if (em) $("fEmail").value = em;
+        $("authOk").textContent = "Password cambiata: ora accedi con la nuova password.";
+        $("authOk").hidden = false;
+      }
+      return;
+    }
     if (authMode === "signup") {
       const sr = await fetch(`${SB_URL}/functions/v1/auth-signup`, {
         method: "POST", headers: { ...sbHeaders(), "Content-Type": "application/json" },
@@ -888,6 +959,9 @@ $("authForm").onsubmit = async e => {
       if (ld.error_code === "email_not_confirmed" || /not confirmed/i.test(ld.error_description || ld.msg || "")) {
         throw new Error("Devi prima confermare l'email: apri il link che ti abbiamo mandato (guarda anche nello spam). Se è scaduto, registrati di nuovo con la stessa email.");
       }
+      if (ld.error_code === "invalid_credentials" || /invalid login credentials/i.test(ld.error_description || ld.msg || "")) {
+        throw new Error("Email o password non corrette. Se hai creato l'account con Google o Facebook, entra con quel pulsante.");
+      }
       throw new Error(ld.error_description || ld.msg || "Credenziali non valide");
     }
     saveAuth({ access_token: ld.access_token, refresh_token: ld.refresh_token,
@@ -900,7 +974,19 @@ $("authForm").onsubmit = async e => {
     renderSlipBox();
     closeAuthModal();
   } catch (err) {
-    errBox.textContent = err.message || "Errore imprevisto";
+    let msg = err.message || "Errore imprevisto";
+    if (err.code === "link") {
+      const maybeChanged = recoverUncertain;
+      recoverToken = ""; recoverUncertain = false;
+      openAuthModal(maybeChanged ? "login" : "recover");
+      if (maybeChanged) {
+        msg = "Il link risulta già usato: la nuova password potrebbe essersi salvata prima dell'interruzione. Prova ad accedere con quella, oppure chiedi un nuovo link da «Password dimenticata?».";
+      }
+    } else if (authMode === "newpass" && (err.network || err.status === 500)) {
+      recoverUncertain = true;
+      if (err.network) msg = "Connessione assente o interrotta: riprova. Se la connessione è caduta dopo l'invio, la nuova password potrebbe già essere attiva.";
+    }
+    errBox.textContent = msg;
     errBox.hidden = false;
   } finally { btn.disabled = false; }
 };

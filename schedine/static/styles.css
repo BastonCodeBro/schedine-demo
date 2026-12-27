@@ -1056,6 +1056,7 @@ ul.press li { font-style: italic; }
 .or-sep { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; font-weight: 600; }
 .or-sep::before, .or-sep::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .auth-hint { margin: 0; color: var(--muted); font-size: 13px; }
+.auth-forgot { justify-self: start; min-height: 24px; color: var(--ink2); font-size: 13px; font-weight: 600; }
 .user-pill { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 12px 0 6px; border-radius: 999px;
              border: 1px solid var(--line); background: var(--card); cursor: pointer; font-size: 13.5px; font-weight: 700; white-space: nowrap; }
 .user-pill:hover { border-color: var(--ink2); }

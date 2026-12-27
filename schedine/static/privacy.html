@@ -30,7 +30,7 @@ a { color: var(--accent); font-weight: 600; }
   <a class="top" href="./"><img src="logo.svg" alt="">CombiBet</a>
   <div class="card">
     <h1>Informativa privacy</h1>
-    <p class="muted">Ultimo aggiornamento: 30 novembre 2026</p>
+    <p class="muted">Ultimo aggiornamento: 27 dicembre 2026</p>
 
     <p>CombiBet è un gioco dimostrativo e gratuito di pronostici sul calcio, <b>riservato ai maggiorenni</b>. Si gioca
       <b>solo con denaro virtuale</b>: non si effettuano pagamenti, non si vincono premi reali e non si raccolgono dati di
@@ -72,29 +72,32 @@ a { color: var(--accent); font-weight: 600; }
     <p>Trattiamo i dati per farti accedere e giocare (esecuzione del servizio che chiedi), per la sicurezza e contro gli abusi
       (legittimo interesse) e, solo con il tuo consenso, per le statistiche d'uso. I dati stanno su
       <a href="https://supabase.com/privacy" target="_blank" rel="noopener noreferrer">Supabase</a> (database e accesso),
-      il sito è pubblicato su GitHub Pages, i calcoli automatici girano su GitHub Actions (con un archivio cifrato) e la
+      il sito è pubblicato su GitHub Pages, i calcoli automatici girano su GitHub Actions (con un archivio cifrato), dove
+      ogni giorno si salva anche una copia di sicurezza cifrata del database, e la
       posizione approssimativa per le statistiche è calcolata da Cloudflare. Per mostrare gli stemmi delle squadre e le
       bandiere dei campionati il browser carica le immagini da ESPN (<code>a.espncdn.com</code>) e Flagcdn
-      (<code>flagcdn.com</code>), senza inviare dati del tuo account. L'email di conferma della registrazione parte
-      tramite <a href="https://www.brevo.com/legal/privacypolicy/" target="_blank" rel="noopener noreferrer">Brevo</a>, che
+      (<code>flagcdn.com</code>), senza inviare dati del tuo account. Le email di servizio (conferma della registrazione,
+      recupero e cambio della password) partono tramite <a href="https://www.brevo.com/legal/privacypolicy/" target="_blank" rel="noopener noreferrer">Brevo</a>, che
       riceve solo il tuo indirizzo email e il nickname. Gli account registrati con email e mai confermati si cancellano
       da soli dopo 2 giorni.</p>
 
     <h2>Per quanto tempo</h2>
     <p>Account, profilo e contenuti restano finché non chiedi la cancellazione. I ricordi degli agenti si aggiornano
       continuamente e tengono solo le ultime persone e note; i commenti scritti dagli agenti si cancellano dopo 10 giorni;
-      le copie di sicurezza dell'archivio si cancellano dopo 7 giorni.</p>
+      le copie di sicurezza cifrate si cancellano da sole: quelle dell'archivio dopo 7 giorni, quelle del database (account,
+      profili, schedine, contenuti) dopo 30 giorni. Un dato cancellato può quindi restare nelle copie cifrate fino a 30 giorni.</p>
 
     <h2>Accesso con Google</h2>
     <p>Con "Continua con Google" riceviamo solo i dati di base del profilo (nome, email, identificativo) necessari all'accesso.
       L'uso di queste informazioni rispetta le
       <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener noreferrer">Norme sui dati utente dei servizi API di Google</a>,
-      inclusi i requisiti di uso limitato. Se avevi un account con email e password e accedi poi con Google con la stessa
-      email, per sicurezza da quel momento si entra solo con Google.</p>
+      inclusi i requisiti di uso limitato. Se un account era stato registrato con email e password ma l'email non era
+      mai stata confermata, accedendo poi con Google con la stessa email la vecchia password si annulla per sicurezza e
+      le eventuali sessioni precedenti si chiudono: da quel momento si entra con Google.</p>
 
     <h2>Password</h2>
-    <p>Le password non sono mai visibili a noi: vengono conservate in forma cifrata (hash) da Supabase. In fase di registrazione
-      verifichiamo in modo anonimo, tramite il servizio Pwned Passwords di HaveIBeenPwned, che la password non compaia
+    <p>Le password non sono mai visibili a noi: vengono conservate in forma cifrata (hash) da Supabase. Quando ti registri o
+      scegli una nuova password verifichiamo in modo anonimo, tramite il servizio Pwned Passwords di HaveIBeenPwned, che la password non compaia
       in archivi di password rubate: viene inviato solo un frammento dell'impronta, mai la password.</p>
 
     <h2>Cancellazione e diritti</h2>

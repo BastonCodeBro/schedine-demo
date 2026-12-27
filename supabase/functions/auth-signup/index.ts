@@ -1,32 +1,10 @@
 import { clientIp, corsHeaders, getAdminClient, installApiLog, jsonFor, verifyCronSecret } from "../_shared/http.ts";
 import { confirmEmail, sendBrevoEmail, SITE_URL } from "../_shared/email.ts";
+import { isLeakedPassword, passwordError } from "../_shared/password.ts";
 
 installApiLog("auth-signup");
 
 const json = jsonFor();
-
-// Protezione password trapelate (equivalente gratuito della funzione Pro di Supabase):
-// k-anonymity su HaveIBeenPwned, inviamo solo i primi 5 caratteri dello SHA-1.
-async function isLeakedPassword(password: string): Promise<boolean> {
-  try {
-    const digest = await crypto.subtle.digest("SHA-1", new TextEncoder().encode(password));
-    const hex = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("").toUpperCase();
-    const prefix = hex.slice(0, 5), suffix = hex.slice(5);
-    const r = await fetch(`https://api.pwnedpasswords.com/range/${prefix}`, {
-      headers: { "Add-Padding": "true", "User-Agent": "CombiBet-signup" },
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!r.ok) return false;
-    const text = await r.text();
-    for (const line of text.split("\n")) {
-      const [suf, count] = line.trim().split(":");
-      if (suf === suffix && Number(count) > 0) return true;
-    }
-    return false;
-  } catch (_e) {
-    return false; // se il servizio non risponde non blocchiamo la registrazione
-  }
-}
 
 // Email di conferma tramite Brevo (piano gratuito, 300 email al giorno). Senza i secret BREVO_API_KEY e MAIL_FROM
 // la registrazione resta senza conferma, come prima.
@@ -103,9 +81,8 @@ Deno.serve(async (req: Request) => {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 160) {
       return json(req, { error: "Indirizzo email non valido" }, 400);
     }
-    if (password.length < 8 || password.length > 72) {
-      return json(req, { error: "La password deve avere almeno 8 caratteri" }, 400);
-    }
+    const badPassword = passwordError(password);
+    if (badPassword) return json(req, { error: badPassword }, 400);
 
     const { data: emailAllowed, error: rlEmailErr } = await admin.rpc("check_rate_limit", {
       p_bucket: `signup_email:${email}`,

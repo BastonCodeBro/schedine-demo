@@ -1,0 +1,161 @@
+name: Copia di Supabase
+
+# Copia giornaliera di account, profili, schedine e messaggi. Dal database esce gia' CIFRATA (OpenPGP, AES-256) con una chiave che
+# nasce da due segreti insieme (STATE_KEY e SETTLE_SECRET): gli artifact di un repository pubblico li puo' scaricare chiunque abbia
+# un account GitHub, quindi qui non passa e non si stampa mai niente in chiaro.
+# La domenica la copia viene anche ripristinata in un database vuoto e confrontata con l'originale.
+# Ripristino vero: README, "Copia di sicurezza di Supabase".
+on:
+  schedule:
+    - cron: "17 3,11,19 * * *"   # tre occasioni al giorno, ne basta una: GitHub a volte salta un orario
+    - cron: "47 4 * * 0"         # domenica: copia nuova + prova di ripristino
+  workflow_dispatch:
+    inputs:
+      cosa:
+        description: "copia = solo la copia; prova = copia e ripristino di prova; ripristino = ricrea tutto in RESTORE_DB_URL"
+        type: choice
+        options: [copia, prova, ripristino]
+        default: copia
+      run_id:
+        description: "Solo per ripristino: numero dell'esecuzione da cui prendere la copia"
+        required: false
+
+permissions: {}
+
+concurrency:
+  group: backup-supabase
+  cancel-in-progress: false
+
+jobs:
+  copia:
+    if: inputs.cosa != 'ripristino'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      nome: ${{ steps.serve.outputs.nome }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Serve la copia di oggi?
+        id: serve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SEMPRE: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '47 4 * * 0' }}
+        run: |
+          nome="supabase-$(date -u +%F)"
+          n=0
+          if [ "$SEMPRE" != "true" ]; then
+            runs=$(gh api "repos/${REPO}/actions/workflows/backup.yml/runs?branch=main&status=success&per_page=20" --jq '[.workflow_runs[].id]') || runs="[]"
+            if [ -n "$runs" ] && [ "$runs" != "[]" ]; then
+              art=$(gh api "repos/${REPO}/actions/artifacts?name=$nome&per_page=30") && \
+                n=$(printf '%s' "$art" | jq --argjson runs "$runs" '[.artifacts[] | select((.expired | not) and .workflow_run.head_branch == "main" and .workflow_run.head_repository_id == .workflow_run.repository_id and (.workflow_run.id as $id | $runs | index($id) != null))] | length') || n=0
+            fi
+          fi
+          echo "nome=$nome" >> "$GITHUB_OUTPUT"
+          if [ "$n" = "0" ]; then
+            echo "serve=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "La copia di oggi ($nome) esiste gia' in un'altra esecuzione su main: salto."
+            echo "serve=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Scarica la copia cifrata e controllala
+        if: steps.serve.outputs.serve == 'true'
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+          SETTLE_SECRET: ${{ secrets.SETTLE_SECRET }}
+        run: python3 scripts/backup_supabase.py scarica supabase.pgp
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: steps.serve.outputs.serve == 'true'
+        with:
+          name: ${{ steps.serve.outputs.nome }}
+          path: supabase.pgp
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true   # se l'esecuzione viene ripetuta
+
+      # solo ora la copia e' al sicuro: senza conferma per 36 ore arriva l'avviso nell'app
+      - name: Conferma al database
+        if: steps.serve.outputs.serve == 'true'
+        env:
+          SETTLE_SECRET: ${{ secrets.SETTLE_SECRET }}
+        run: python3 scripts/backup_supabase.py conferma supabase.pgp
+
+  prova:
+    needs: copia
+    if: inputs.cosa == 'prova' || github.event.schedule == '47 4 * * 0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ needs.copia.outputs.nome }}
+
+      # cartella a parte: le migrazioni del repository non vanno applicate, tutto deve arrivare dalla copia
+      - name: Accendi un Supabase vuoto
+        run: |
+          mkdir -p "$RUNNER_TEMP/prova/supabase" && cd "$RUNNER_TEMP/prova"
+          printf 'project_id = "prova"\n\n[db]\nport = 54322\nmajor_version = 17\n' > supabase/config.toml
+          npx --yes supabase@3.8.0 db start
+
+      - name: Ripristina e confronta
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+          SETTLE_SECRET: ${{ secrets.SETTLE_SECRET }}
+          RESTORE_DB_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
+        run: python3 scripts/backup_supabase.py ripristina supabase.pgp
+
+  ripristino:
+    if: inputs.cosa == 'ripristino'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Controlla il numero dell'esecuzione
+        env:
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          if [ -z "$RUN_ID" ] || ! [[ "$RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::Serve il numero dell'esecuzione (run_id) che contiene l'artifact supabase-AAAA-MM-GG (vedi README)."
+            exit 1
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: supabase-*
+          merge-multiple: true
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Verifica che la copia sia presente
+        env:
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          if [ ! -f supabase.pgp ]; then
+            echo "::error::Nell'esecuzione $RUN_ID non c'e' nessuna copia (supabase.pgp): potrebbe aver saltato perche' la copia del giorno era gia' in un'altra esecuzione. Trova il run_id dall'artifact supabase-* (vedi README)."
+            exit 1
+          fi
+      - name: Ripristina nel progetto nuovo
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+          SETTLE_SECRET: ${{ secrets.SETTLE_SECRET }}
+          RESTORE_DB_URL: ${{ secrets.RESTORE_DB_URL }}
+        run: python3 scripts/backup_supabase.py ripristina supabase.pgp

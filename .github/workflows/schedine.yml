@@ -226,11 +226,12 @@ jobs:
           retention-days: 7
 
       # GitHub sospende i workflow programmati dopo 60 giorni senza attivita': lo riattiviamo a ogni giro
-      - name: Tieni attivo il programma orario
+      - name: Tieni attivi i programmi orari
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-        run: gh api -X PUT "repos/${REPO}/actions/workflows/schedine.yml/enable" || true
+        run: |
+          for w in schedine.yml backup.yml; do gh api -X PUT "repos/${REPO}/actions/workflows/$w/enable" || true; done
 
       - name: Referta schedine utenti
         env:

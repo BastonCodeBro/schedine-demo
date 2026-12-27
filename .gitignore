@@ -2,6 +2,8 @@
 *.db-wal
 *.db-shm
 *.enc
+*.pgp
+*.pgp.json
 *.hmac
 *.p12
 *.jks

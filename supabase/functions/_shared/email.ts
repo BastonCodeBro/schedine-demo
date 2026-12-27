@@ -116,8 +116,13 @@ export async function sendBrevoEmail(opts: {
   return false;
 }
 
+export interface EmailContent { subject: string; html: string; text: string }
+
+const TEXT_FOOTER = "\n\nCombiBet - gioco dimostrativo con denaro virtuale, vietato ai minori di 18 anni.";
+const hello = (username: string) => username ? `Ciao ${username}` : "Ciao";
+
 /** Email di conferma della registrazione. */
-export function confirmEmail(username: string, link: string, bonus = 1000): { subject: string; html: string; text: string } {
+export function confirmEmail(username: string, link: string, bonus = 1000): EmailContent {
   const safeBonus = Number.isFinite(bonus) && bonus >= 0 ? Math.round(bonus) : 1000;
   const bonusTxt = String(safeBonus).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
   const html = renderEmail({
@@ -138,4 +143,59 @@ export function confirmEmail(username: string, link: string, bonus = 1000): { su
     `Se il link e' scaduto registrati di nuovo con la stessa email. Se non sei stato tu, ignora questa email: ` +
     `senza conferma l'account viene cancellato dopo 2 giorni.\n\nCombiBet - gioco dimostrativo con denaro virtuale, vietato ai minori di 18 anni.`;
   return { subject: "Conferma la tua email su CombiBet", html, text };
+}
+
+/** «Password dimenticata»: il link per sceglierne una nuova. */
+export function recoveryEmail(username: string, link: string): EmailContent {
+  const html = renderEmail({
+    preheader: "Apri il link per scegliere una nuova password.",
+    title: `${hello(username)}, scegli una nuova password`,
+    intro: `Abbiamo ricevuto la richiesta di cambiare la password del tuo account <strong style="color:${C.ink}">CombiBet</strong>. ` +
+      `Apri il link, scrivi la nuova password e rientri subito.`,
+    cta: { label: "Scegli la nuova password", url: link },
+    fallbackLink: link,
+    notes: [
+      "Il link vale per poco tempo e una volta sola: se è scaduto, chiedine un altro da «Password dimenticata?».",
+      "La richiesta non è partita da te? Ignora questa email: la password resta quella di prima.",
+    ],
+    footerReason: "Ricevi questa email perché qualcuno ha chiesto di recuperare la password dell'account CombiBet con questo indirizzo.",
+  });
+  const text = `${hello(username)},\n\nabbiamo ricevuto la richiesta di cambiare la password del tuo account CombiBet. ` +
+    `Per sceglierne una nuova apri questo link:\n${link}\n\n` +
+    `Il link vale per poco tempo e una volta sola. Se la richiesta non è partita da te, ignora questa email: ` +
+    `la password resta quella di prima.${TEXT_FOOTER}`;
+  return { subject: "Scegli una nuova password per CombiBet", html, text };
+}
+
+/** Chi entra con Google o Facebook non ha una password da recuperare: gli si ricorda quale pulsante usare. */
+export function socialLoginEmail(username: string, provider: "Google" | "Facebook"): EmailContent {
+  const html = renderEmail({
+    preheader: `Il tuo account CombiBet si apre con ${provider}.`,
+    title: `${hello(username)}, il tuo accesso è con ${provider}`,
+    intro: `Hai chiesto di recuperare la password, ma il tuo account <strong style="color:${C.ink}">CombiBet</strong> non ne ha una: ` +
+      `si apre con il pulsante <strong style="color:${C.ink}">Continua con ${provider}</strong>.`,
+    cta: { label: "Vai a CombiBet", url: SITE_URL },
+    notes: ["La richiesta non è partita da te? Ignora questa email: non è cambiato nulla."],
+    footerReason: "Ricevi questa email perché qualcuno ha chiesto di recuperare la password dell'account CombiBet con questo indirizzo.",
+  });
+  const text = `${hello(username)},\n\nhai chiesto di recuperare la password, ma il tuo account CombiBet non ne ha una: ` +
+    `si apre con il pulsante "Continua con ${provider}".\n${SITE_URL}\n\n` +
+    `Se la richiesta non è partita da te, ignora questa email: non è cambiato nulla.${TEXT_FOOTER}`;
+  return { subject: `Il tuo account CombiBet si apre con ${provider}`, html, text };
+}
+
+/** Avviso dopo il cambio: se non e' stata la persona, deve poter rimediare subito. */
+export function passwordChangedEmail(username: string): EmailContent {
+  const html = renderEmail({
+    preheader: "La password del tuo account CombiBet è stata cambiata.",
+    title: `${hello(username)}, la password è cambiata`,
+    intro: `La password del tuo account <strong style="color:${C.ink}">CombiBet</strong> è stata appena cambiata. ` +
+      `Per sicurezza abbiamo chiuso gli accessi sugli altri dispositivi: lì entra di nuovo con quella nuova.`,
+    notes: ["Non hai cambiato tu la password? Apri CombiBet, tocca Accedi e poi «Password dimenticata?» per sceglierne subito un'altra."],
+    footerReason: "Ricevi questa email perché è cambiata la password dell'account CombiBet con questo indirizzo.",
+  });
+  const text = `${hello(username)},\n\nla password del tuo account CombiBet è stata appena cambiata. Per sicurezza abbiamo chiuso ` +
+    `gli accessi sugli altri dispositivi: lì entra di nuovo con quella nuova.\n\n` +
+    `Se non hai cambiato tu la password, apri ${SITE_URL}, tocca Accedi e poi "Password dimenticata?" per sceglierne subito un'altra.${TEXT_FOOTER}`;
+  return { subject: "La password di CombiBet è stata cambiata", html, text };
 }

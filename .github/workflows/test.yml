@@ -65,6 +65,13 @@ jobs:
             [ -f "$f" ] && npx --yes esbuild@0.24.0 "$f" --format=esm --log-level=error > /dev/null && echo "ok $f"
           done
 
+      - name: Password dimenticata (funzione vera, servizi finti)
+        env:
+          NPM_CONFIG_IGNORE_SCRIPTS: "true"
+        run: |
+          npx --yes esbuild@0.24.0 supabase/functions/auth-password/index.ts --bundle --format=esm "--external:npm:*" --log-level=error --outfile="$RUNNER_TEMP/auth-password.mjs"
+          AUTH_PASSWORD_BUNDLE="$RUNNER_TEMP/auth-password.mjs" node --test tests/auth_password.test.mjs
+
   e2e:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
