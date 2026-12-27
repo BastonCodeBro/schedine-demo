@@ -7,11 +7,12 @@ import json
 import math
 import re
 import time
+import unicodedata
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
-from ..markets import EST_BOOK, EST_MARGIN
+from ..markets import EST_BOOK, EST_MARGIN, consensus_probabilities
 from ..silenzio import ignored
 
 NBA_SB = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard"
@@ -25,6 +26,9 @@ EUROLEAGUE_GAMES = "https://api-live.euroleague.net/v2/competitions/{comp}/seaso
 EUROLEAGUE_GAME = "https://api-live.euroleague.net/v2/competitions/{comp}/seasons/{season}/games/{code}"
 ATP_SB = "https://site.api.espn.com/apis/site/v2/sports/tennis/atp/scoreboard"
 WTA_SB = "https://site.api.espn.com/apis/site/v2/sports/tennis/wta/scoreboard"
+ATP_RANKINGS = "https://site.api.espn.com/apis/site/v2/sports/tennis/atp/rankings"
+WTA_RANKINGS = "https://site.api.espn.com/apis/site/v2/sports/tennis/wta/rankings"
+RANKINGS_TTL = 12 * 3600
 
 # Ulteriori leghe basket disponibili gratuitamente su ESPN: (espn_slug, id_prefix, league_key, label, country, require_odds, max_games)
 EXTRA_ESPN_BASKET = (
@@ -142,7 +146,7 @@ def _parse_basket_odds(comp, p_home_fallback=0.54, include_lines=True):
                     odds.setdefault(mkt_ou, {}).setdefault("Over", {})[book] = ov_odds
                     odds.setdefault(mkt_ou, {}).setdefault("Under", {})[book] = un_odds
 
-    if "ML" not in odds:
+    if "ML" not in odds and p_home_fallback is not None:
         odds["ML"] = _est_two_way(p_home_fallback)
     return odds
 
@@ -678,21 +682,157 @@ def _detect_surface(tourney_name):
     return "Hard"
 
 
+def _norm_player_name(name):
+    s = unicodedata.normalize("NFKD", str(name or "")).encode("ascii", "ignore").decode().lower()
+    return " ".join(re.findall(r"[a-z0-9]+", s))
+
+
+def _parse_tennis_rankings(data):
+    """Estrae (by_id, by_name) dal primo gruppo valido dell'endpoint ESPN /rankings."""
+    by_id, by_name = {}, {}
+    if not isinstance(data, dict):
+        return by_id, by_name
+    for grp in data.get("rankings") or []:
+        ranks = (grp or {}).get("ranks") or []
+        if not ranks:
+            continue
+        for item in ranks:
+            if not isinstance(item, dict):
+                continue
+            try:
+                rk = int(item.get("current"))
+            except (TypeError, ValueError):
+                continue
+            if not 1 <= rk <= 1500:
+                continue
+            ath = item.get("athlete") or {}
+            aid = str(ath.get("id") or "").strip()
+            if aid:
+                by_id[aid] = rk
+            nm = _norm_player_name(ath.get("displayName") or "")
+            if nm and nm not in by_name:
+                by_name[nm] = rk
+        if by_id or by_name:
+            break
+    return by_id, by_name
+
+
+def _load_tennis_rankings(db):
+    """Carica i ranking mondiali ATP/WTA da cache (12h) o ESPN /rankings (salva solo sul thread principale)."""
+    urls = {"atp": ATP_RANKINGS, "wta": WTA_RANKINGS}
+    raw_cache = (db.get_meta("ms_tennis_rankings") or {}) if db is not None else {}
+    cache = raw_cache if isinstance(raw_cache, dict) else {}
+    now_ts = time.time()
+    out, todo = {}, {}
+    for tour, url in urls.items():
+        ent = cache.get(tour)
+        if (
+            isinstance(ent, dict)
+            and ent.get("by_id")
+            and now_ts - float(ent.get("t") or 0) < RANKINGS_TTL
+        ):
+            out[tour] = {"by_id": ent["by_id"], "by_name": ent.get("by_name") or {}}
+        else:
+            todo[tour] = url
+    updated = False
+    if todo:
+        def _dl(item):
+            t, u = item
+            return t, _fetch(u, timeout=12)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fetched = list(pool.map(_dl, todo.items()))
+        for tour, data in fetched:
+            by_id, by_name = _parse_tennis_rankings(data)
+            if len(by_id) >= 20:
+                cache[tour] = {"t": now_ts, "by_id": by_id, "by_name": by_name}
+                out[tour] = {"by_id": by_id, "by_name": by_name}
+                updated = True
+            else:
+                prev = cache.get(tour)
+                if isinstance(prev, dict) and prev.get("by_id"):
+                    out[tour] = {"by_id": prev["by_id"], "by_name": prev.get("by_name") or {}}
+                else:
+                    out[tour] = {"by_id": {}, "by_name": {}}
+    if updated and db is not None:
+        db.set_meta("ms_tennis_rankings", cache)
+    return out
+
+
 def _tennis_prob_from_ranks(r1, r2):
-    """Probabilita' stimata di vittoria player 1 da ranking/seed ATP/WTA (log-diff regolare)."""
+    """Probabilita' stimata di vittoria player 1 da ranking mondiali ATP/WTA (log-diff regolare).
+    Restituisce None se almeno un ranking manca: mai stimare 50/50 alla cieca."""
     if not r1 or not r2 or r1 <= 0 or r2 <= 0:
-        return 0.50
+        return None
     # Un ranking migliore (piu' basso) da' vantaggio; scala logaritmica morbida
     diff = math.log(r2 + 4.0) - math.log(r1 + 4.0)
-    p = 1.0 / (1.0 + math.exp(-1.15 * diff))
-    return max(0.16, min(0.84, p))
+    p = 1.0 / (1.0 + math.exp(-0.95 * diff))
+    return max(0.12, min(0.88, p))
 
 
-def _fetch_tennis_tour(tour, url, now, horizon_h=72):
+def _tennis_set_handicaps(p1):
+    """Stima (AH-1.5, AH+1.5) per match best-of-3 dalla probabilita' di vittoria p1."""
+    p1 = max(0.05, min(0.95, float(p1)))
+    p_20 = max(0.05, min(0.86, p1 * (0.45 + 0.38 * p1)))
+    p_02 = max(0.05, min(0.86, (1.0 - p1) * (0.45 + 0.38 * (1.0 - p1))))
+    return _est_two_way(p_20), _est_two_way(1.0 - p_02)
+
+
+def _has_real_books(sels):
+    return isinstance(sels, dict) and any(
+        bool(set(books) - {EST_BOOK})
+        for books in sels.values()
+        if isinstance(books, dict)
+    )
+
+
+def finalize_tennis_odds(ev):
+    """Dopo il merge con The Odds API: ricalcola AH±1.5 (best-of-3) dalle quote reali o scarta le stime senza ranking."""
+    if not isinstance(ev, dict):
+        return False
+    odds = ev.setdefault("odds", {})
+    ex = ev.get("extra") or {}
+    best_of = int(ex.get("best_of") or 3)
+    ml = odds.get("ML") or {}
+    has_real_ml = all(bool(set(ml.get(s) or {}) - {EST_BOOK}) for s in ("1", "2"))
+
+    if has_real_ml:
+        for s in ("1", "2"):
+            if isinstance(ml.get(s), dict):
+                ml[s].pop(EST_BOOK, None)
+        p1_real = (consensus_probabilities({"ML": ml}).get("ML") or {}).get("1")
+        if best_of == 3 and p1_real is not None:
+            ah_m15, ah_p15 = _tennis_set_handicaps(p1_real)
+            if not _has_real_books(odds.get("AH-1.5")):
+                odds["AH-1.5"] = ah_m15
+            if not _has_real_books(odds.get("AH+1.5")):
+                odds["AH+1.5"] = ah_p15
+        return True
+
+    p1 = _tennis_prob_from_ranks(ex.get("home_rank"), ex.get("away_rank"))
+    if p1 is None:
+        for mkt in list(odds):
+            if not _has_real_books(odds[mkt]):
+                odds.pop(mkt, None)
+        return bool(odds)
+
+    odds["ML"] = _est_two_way(p1)
+    if best_of == 3:
+        ah_m15, ah_p15 = _tennis_set_handicaps(p1)
+        if not _has_real_books(odds.get("AH-1.5")):
+            odds["AH-1.5"] = ah_m15
+        if not _has_real_books(odds.get("AH+1.5")):
+            odds["AH+1.5"] = ah_p15
+    return True
+
+
+def _fetch_tennis_tour(tour, url, now, horizon_h=72, rankings=None):
     """Scarica i match di singolare imminenti ATP o WTA dallo scoreboard ESPN."""
     data = _fetch(url)
     if not isinstance(data, dict):
         return []
+    rk_by_id = (rankings or {}).get("by_id") or {}
+    rk_by_name = (rankings or {}).get("by_name") or {}
     out = []
     seen = set()
     tour_u = tour.upper()
@@ -703,12 +843,19 @@ def _fetch_tennis_tour(tour, url, now, horizon_h=72):
         for grp in ev.get("groupings") or []:
             slug = ((grp.get("grouping") or {}).get("slug") or "").lower()
             if "singles" not in slug:
-                continue  # solo singolare maschile/femminile (evita doppi e qualificazioni rumorose)
+                continue  # solo singolare maschile/femminile (evita doppi)
+            if tour == "atp" and "women" in slug:
+                continue
+            if tour == "wta" and "men" in slug and "women" not in slug:
+                continue
             for comp in grp.get("competitions") or []:
                 try:
                     st = (comp.get("status") or {}).get("type") or {}
                     if st.get("state") != "pre":
                         continue
+                    rnd = (comp.get("round") or {}).get("displayName") or ""
+                    if "qual" in rnd.lower():
+                        continue  # evita qualificazioni rumorose senza quote/ranking
                     cdate = comp.get("date") or comp.get("startDate") or ev.get("date") or ""
                     if len(cdate) < 16:
                         continue
@@ -731,30 +878,42 @@ def _fetch_tennis_tour(tour, url, now, horizon_h=72):
                         continue
                     seen.add(ev_id)
 
-                    def _rk(c):
-                        for k in ("curatedRank", "rank"):
-                            v = c.get(k)
-                            if isinstance(v, dict):
-                                v = v.get("current")
-                            try:
-                                iv = int(v)
-                                if 1 <= iv <= 1500:
-                                    return iv
-                            except (TypeError, ValueError):
-                                pass
-                        return None
+                    p1_id = str((c1.get("athlete") or {}).get("id") or c1.get("id") or "").strip()
+                    p2_id = str((c2.get("athlete") or {}).get("id") or c2.get("id") or "").strip()
 
-                    r1, r2 = _rk(c1), _rk(c2)
+                    def _world_rank(pid, pname):
+                        raw = rk_by_id.get(pid) if pid else None
+                        if raw is None:
+                            raw = rk_by_name.get(_norm_player_name(pname))
+                        try:
+                            iv = int(raw)
+                            return iv if 1 <= iv <= 1500 else None
+                        except (TypeError, ValueError):
+                            return None
+
+                    def _seed(c):
+                        v = c.get("curatedRank")
+                        if isinstance(v, dict):
+                            v = v.get("current")
+                        try:
+                            iv = int(v)
+                            return iv if 1 <= iv <= 64 else None
+                        except (TypeError, ValueError):
+                            return None
+
+                    r1, r2 = _world_rank(p1_id, p1_name), _world_rank(p2_id, p2_name)
+                    s1, s2 = _seed(c1), _seed(c2)
                     p1 = _tennis_prob_from_ranks(r1, r2)
                     odds = _parse_basket_odds(comp, p_home_fallback=p1, include_lines=False)
-                    # Set handicap stimato solo se best-of-3 e non gia' quotato
-                    if best_of == 3 and "AH-1.5" not in odds:
-                        p_20 = max(0.08, min(0.75, p1 * (0.45 + 0.38 * p1)))
-                        p_02 = max(0.08, min(0.75, (1.0 - p1) * (0.45 + 0.38 * (1.0 - p1))))
-                        odds["AH-1.5"] = _est_two_way(p_20)
-                        odds["AH+1.5"] = _est_two_way(1.0 - p_02)
+                    # Set handicap stimato solo se best-of-3, ML presente e non gia' quotato
+                    if best_of == 3 and "ML" in odds and "AH-1.5" not in odds:
+                        p1_eff = (consensus_probabilities({"ML": odds["ML"]}).get("ML") or {}).get("1")
+                        if p1_eff is not None:
+                            ah_m15, ah_p15 = _tennis_set_handicaps(p1_eff)
+                            odds["AH-1.5"] = ah_m15
+                            if "AH+1.5" not in odds:
+                                odds["AH+1.5"] = ah_p15
 
-                    rnd = (comp.get("round") or {}).get("displayName") or ""
                     out.append({
                         "id": ev_id,
                         "provider": "real",
@@ -776,12 +935,14 @@ def _fetch_tennis_tour(tour, url, now, horizon_h=72):
                             "surface": surface,
                             "round": rnd,
                             "best_of": best_of,
-                            "home_id": str((c1.get("athlete") or {}).get("id") or c1.get("id") or ""),
-                            "away_id": str((c2.get("athlete") or {}).get("id") or c2.get("id") or ""),
+                            "home_id": p1_id,
+                            "away_id": p2_id,
                             "home_rank": r1,
                             "away_rank": r2,
-                            "home_rec": f"#{r1}" if r1 else "",
-                            "away_rec": f"#{r2}" if r2 else "",
+                            "home_seed": s1,
+                            "away_seed": s2,
+                            "home_rec": f"#{r1}" if r1 else (f"Seed {s1}" if s1 else ""),
+                            "away_rec": f"#{r2}" if r2 else (f"Seed {s2}" if s2 else ""),
                             "home_logo": ((c1.get("athlete") or {}).get("flag") or {}).get("href", ""),
                             "away_logo": ((c2.get("athlete") or {}).get("flag") or {}).get("href", ""),
                         },
@@ -815,13 +976,20 @@ def upcoming(db, now=None, catalog_h=96):
     except Exception as e:
         print(f"[multisport] NCAAB saltato: {type(e).__name__}: {e}")
 
+    # Ranking mondiali ATP/WTA caricati sul thread principale (db.set_meta non e' thread-safe)
+    try:
+        tennis_ranks = _load_tennis_rankings(db)
+    except Exception as e:
+        print(f"[multisport] ranking tennis saltati: {type(e).__name__}: {e}")
+        tennis_ranks = {}
+
     # Eurolega + EuroCup (API ufficiale gratuita) + altre leghe basket ESPN + Tennis ATP/WTA in parallelo
     with ThreadPoolExecutor(max_workers=6) as pool:
         futs = {
             "Eurolega": pool.submit(_fetch_euroleague_comp, "E", "el", "euroleague", "Eurolega", now, min(int(catalog_h or 168), 168)),
             "EuroCup": pool.submit(_fetch_euroleague_comp, "U", "ec", "eurocup", "EuroCup", now, min(int(catalog_h or 168), 168)),
-            "ATP": pool.submit(_fetch_tennis_tour, "atp", ATP_SB, now, min(horizon_h, 72)),
-            "WTA": pool.submit(_fetch_tennis_tour, "wta", WTA_SB, now, min(horizon_h, 72)),
+            "ATP": pool.submit(_fetch_tennis_tour, "atp", ATP_SB, now, min(horizon_h, 72), tennis_ranks.get("atp")),
+            "WTA": pool.submit(_fetch_tennis_tour, "wta", WTA_SB, now, min(horizon_h, 72), tennis_ranks.get("wta")),
         }
         for slug, pref, lkey, lname, cty, req_odds, max_g in EXTRA_ESPN_BASKET:
             futs[lname] = pool.submit(

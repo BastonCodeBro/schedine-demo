@@ -330,6 +330,182 @@ class TestMultisportAndUpgrades(unittest.TestCase):
         ai_agent._note_latency(db, "openrouter:slow", 106.0)
         self.assertGreater(ai_agent._latency(db)["openrouter:slow"], 80.0)
 
+    def test_tennis_prob_from_ranks_requires_both_ranks(self):
+        self.assertIsNone(multisport._tennis_prob_from_ranks(1, None))
+        self.assertIsNone(multisport._tennis_prob_from_ranks(None, 5))
+        self.assertIsNone(multisport._tennis_prob_from_ranks(None, None))
+        self.assertIsNone(multisport._tennis_prob_from_ranks(0, 10))
+        p_fav = multisport._tennis_prob_from_ranks(1, 50)
+        p_dog = multisport._tennis_prob_from_ranks(50, 1)
+        self.assertGreater(p_fav, 0.80)
+        self.assertLessEqual(p_fav, 0.88)
+        self.assertGreaterEqual(p_dog, 0.12)
+        self.assertAlmostEqual(p_fav + p_dog, 1.0, places=6)
+        self.assertAlmostEqual(multisport._tennis_prob_from_ranks(20, 20), 0.50, places=6)
+
+    def test_fetch_tennis_tour_rankings_gender_qualifying_and_missing_rank(self):
+        now = datetime(2026, 12, 31, 10, 0, tzinfo=timezone.utc)
+        ko = (now + timedelta(hours=12)).strftime("%Y-%m-%dT%H:%MZ")
+        sb_payload = {
+            "events": [{
+                "id": "t1",
+                "name": "Brisbane International",
+                "date": ko,
+                "groupings": [
+                    {
+                        "grouping": {"slug": "mens-singles"},
+                        "competitions": [
+                            {
+                                "id": "q1",
+                                "date": ko,
+                                "status": {"type": {"state": "pre"}},
+                                "round": {"displayName": "Qualifying 1st Round"},
+                                "competitors": [
+                                    {"order": 1, "id": "10", "athlete": {"id": "10", "displayName": "Alpha One"}},
+                                    {"order": 2, "id": "20", "athlete": {"id": "20", "displayName": "Beta Two"}},
+                                ],
+                            },
+                            {
+                                "id": "m1",
+                                "date": ko,
+                                "status": {"type": {"state": "pre"}},
+                                "round": {"displayName": "Round 1"},
+                                "competitors": [
+                                    {"order": 1, "id": "10", "curatedRank": {"current": 1}, "athlete": {"id": "10", "displayName": "Alpha One"}},
+                                    {"order": 2, "id": "20", "curatedRank": None, "athlete": {"id": "20", "displayName": "Béta Two"}},
+                                ],
+                            },
+                            {
+                                "id": "m2",
+                                "date": ko,
+                                "status": {"type": {"state": "pre"}},
+                                "round": {"displayName": "Round 1"},
+                                "competitors": [
+                                    {"order": 1, "id": "10", "curatedRank": {"current": 1}, "athlete": {"id": "10", "displayName": "Alpha One"}},
+                                    {"order": 2, "id": "999", "curatedRank": None, "athlete": {"id": "999", "displayName": "Unknown Wildcard"}},
+                                ],
+                            },
+                        ],
+                    },
+                    {
+                        "grouping": {"slug": "womens-singles"},
+                        "competitions": [
+                            {
+                                "id": "w1",
+                                "date": ko,
+                                "status": {"type": {"state": "pre"}},
+                                "round": {"displayName": "Round 1"},
+                                "competitors": [
+                                    {"order": 1, "id": "30", "athlete": {"id": "30", "displayName": "Gamma Three"}},
+                                    {"order": 2, "id": "40", "athlete": {"id": "40", "displayName": "Delta Four"}},
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            }],
+        }
+        atp_ranks = {"by_id": {"10": 6}, "by_name": {"beta two": 80}}
+        wta_ranks = {"by_id": {"30": 3, "40": 45}, "by_name": {}}
+        with mock.patch("schedine.providers.multisport._fetch", return_value=sb_payload):
+            atp_evs = multisport._fetch_tennis_tour("atp", multisport.ATP_SB, now, 72, rankings=atp_ranks)
+            wta_evs = multisport._fetch_tennis_tour("wta", multisport.WTA_SB, now, 72, rankings=wta_ranks)
+        self.assertEqual([e["id"] for e in atp_evs], ["espn-atp-m1", "espn-atp-m2"])
+        self.assertEqual([e["id"] for e in wta_evs], ["espn-wta-w1"])
+        m1, m2 = atp_evs
+        self.assertEqual((m1["extra"]["home_rank"], m1["extra"]["away_rank"]), (6, 80))
+        self.assertEqual((m1["extra"]["home_seed"], m1["extra"]["away_seed"]), (1, None))
+        self.assertIn("ML", m1["odds"])
+        self.assertIn("AH-1.5", m1["odds"])
+        self.assertIn("AH+1.5", m1["odds"])
+        self.assertLess(m1["odds"]["ML"]["1"][markets.EST_BOOK], m1["odds"]["ML"]["2"][markets.EST_BOOK])
+        # Match con un solo ranking e nessuna quota: odds vuote, mai 50/50
+        self.assertEqual(m2["odds"], {})
+        self.assertEqual((m2["extra"]["home_rank"], m2["extra"]["away_rank"]), (6, None))
+        self.assertEqual(m2["extra"]["home_rec"], "#6")
+
+    def test_espn_store_tennis_skips_unranked_without_odds_and_keeps_with_oddsapi(self):
+        from schedine.providers.espn import EspnProvider
+        ko = (datetime.now(timezone.utc) + timedelta(hours=10)).strftime("%Y-%m-%dT%H:%M:00Z")
+        ev_drop = {
+            "id": "espn-atp-drop", "provider": "real", "sport": "tennis", "league_key": "atp",
+            "league": "ATP Brisbane", "country": "ATP", "home": "Seed One", "away": "No Rank",
+            "kickoff": ko, "odds": {},
+            "extra": {"sport": "tennis", "best_of": 3, "home_rank": 4, "away_rank": None},
+        }
+        ev_odds_unranked = {
+            "id": "espn-atp-oa", "provider": "real", "sport": "tennis", "league_key": "atp",
+            "league": "ATP Brisbane", "country": "ATP", "home": "Player A", "away": "Player B",
+            "kickoff": ko, "odds": {},
+            "extra": {"sport": "tennis", "best_of": 3, "home_rank": 12, "away_rank": None},
+        }
+        p1_est = multisport._tennis_prob_from_ranks(2, 80)
+        ev_ranked_override = {
+            "id": "espn-atp-ovr", "provider": "real", "sport": "tennis", "league_key": "atp",
+            "league": "ATP Brisbane", "country": "ATP", "home": "Rank Two", "away": "Rank Eighty",
+            "kickoff": ko, "odds": {"ML": multisport._est_two_way(p1_est)},
+            "extra": {"sport": "tennis", "best_of": 3, "home_rank": 2, "away_rank": 80},
+        }
+        fake_oa = {
+            "espn-atp-oa": {"ML": {"1": {"Pinnacle": 1.35}, "2": {"Pinnacle": 3.40}}},
+            "espn-atp-ovr": {"ML": {"1": {"Pinnacle": 1.70}, "2": {"Pinnacle": 2.15}}},
+        }
+        with tempfile.TemporaryDirectory() as td:
+            db = DB(os.path.join(td, "t.db"))
+            try:
+                prov = EspnProvider(db, {"odds_api": {"key": "test"}})
+                with mock.patch("schedine.providers.oddsapi.fetch_daily", return_value=fake_oa):
+                    prov._store([ev_drop, ev_odds_unranked, ev_ranked_override])
+                saved = {e["id"]: e for e in db.open_events()}
+                self.assertNotIn("espn-atp-drop", saved)
+                self.assertIn("espn-atp-oa", saved)
+                self.assertEqual(saved["espn-atp-oa"]["extra"]["est_src"], "tennis:quote")
+                self.assertEqual(saved["espn-atp-oa"]["odds"]["ML"]["1"], {"Pinnacle": 1.35})
+                self.assertIn("AH-1.5", saved["espn-atp-oa"]["odds"])
+                self.assertIn("AH+1.5", saved["espn-atp-oa"]["odds"])
+                self.assertLess(
+                    saved["espn-atp-oa"]["odds"]["AH-1.5"]["1"][markets.EST_BOOK],
+                    saved["espn-atp-oa"]["odds"]["AH-1.5"]["2"][markets.EST_BOOK],
+                )
+                # Override reale: ML senza EST_BOOK e AH-1.5 ricalcolato dalla probabilita' reale (~0.56), non da #2 vs #80
+                ovr = saved["espn-atp-ovr"]
+                self.assertEqual(ovr["extra"]["est_src"], "tennis:quote")
+                self.assertNotIn(markets.EST_BOOK, ovr["odds"]["ML"]["1"])
+                p_real = markets.consensus_probabilities({"ML": ovr["odds"]["ML"]})["ML"]["1"]
+                expected_ah, _ = multisport._tennis_set_handicaps(p_real)
+                self.assertEqual(ovr["odds"]["AH-1.5"], expected_ah)
+            finally:
+                db.conn.close()
+
+    def test_load_tennis_rankings_cache_and_fallback(self):
+        fake_ranks = {
+            "rankings": [{
+                "name": "ATP",
+                "ranks": [
+                    {"current": i, "athlete": {"id": str(100 + i), "displayName": f"Player {i}"}}
+                    for i in range(1, 26)
+                ],
+            }]
+        }
+        with tempfile.TemporaryDirectory() as td:
+            db = DB(os.path.join(td, "t.db"))
+            try:
+                with mock.patch("schedine.providers.multisport._fetch", return_value=fake_ranks):
+                    loaded = multisport._load_tennis_rankings(db)
+                self.assertEqual(loaded["atp"]["by_id"]["101"], 1)
+                self.assertEqual(loaded["atp"]["by_name"]["player 25"], 25)
+                # Scade la cache e fallisce la rete: mantiene i vecchi ranking invece di azzerarli
+                raw = db.get_meta("ms_tennis_rankings")
+                raw["atp"]["t"] -= multisport.RANKINGS_TTL + 60
+                raw["wta"]["t"] -= multisport.RANKINGS_TTL + 60
+                db.set_meta("ms_tennis_rankings", raw)
+                with mock.patch("schedine.providers.multisport._fetch", return_value=None):
+                    fallback = multisport._load_tennis_rankings(db)
+                self.assertEqual(fallback["atp"]["by_id"]["101"], 1)
+                self.assertEqual(fallback["wta"]["by_id"]["125"], 25)
+            finally:
+                db.conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

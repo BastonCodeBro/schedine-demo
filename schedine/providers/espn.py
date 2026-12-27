@@ -583,7 +583,7 @@ class EspnProvider:
         self._ratings = ratings
         soccer_seen = [ev for ev in seen if (ev.get("sport") or (ev.get("extra") or {}).get("sport") or "soccer") == "soccer"]
         rosters = self._load_scorers_for_events(soccer_seen, ratings)
-        stored, by_src = 0, {}
+        stored, by_src, skipped_tennis = 0, {}, 0
         for ev in seen:
             for mkt, sels in extra_odds.get(ev["id"], {}).items():
                 for sel, books in sels.items():
@@ -592,7 +592,12 @@ class EspnProvider:
                         ev["odds"][mkt][sel].pop(EST_BOOK, None)
             sp = ev.get("sport") or (ev.get("extra") or {}).get("sport") or "soccer"
             if sp in ("basketball", "tennis"):
+                if sp == "tennis":
+                    from . import multisport
+                    multisport.finalize_tennis_odds(ev)
                 if not ev.get("odds"):
+                    if sp == "tennis":
+                        skipped_tennis += 1
                     continue
                 has_real = any(b != EST_BOOK for sels in ev["odds"].values() for bp in sels.values() for b in bp)
                 src = f"{sp}:quote" if has_real else f"{sp}:stima"
@@ -669,6 +674,8 @@ class EspnProvider:
             ignored("providers.espn._store.reapply_lineups", _ign)
         self.db.set_meta("espn_last", time.time())
         print(f"[espn] partite in programma con quote: {stored} (su {len(seen)} trovate; base delle quote: {by_src})")
+        if skipped_tennis:
+            print(f"[espn] tennis saltate senza quote/ranking: {skipped_tennis}")
         return True
 
     def bettable(self, events):
