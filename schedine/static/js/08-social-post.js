@@ -249,8 +249,11 @@ function upostByKey(k) {
 }
 function upostHTML(p) {
   const pr = p.profiles || {}, name = pr.username || "Giocatore", mine = Boolean(ME && p.user_id === ME.id);
+  const metaActions = mine
+    ? `<span>·</span><button type="button" class="link-btn" data-del-upost="${esc(p.id)}">Elimina</button>`
+    : (ME ? `<span>·</span><button type="button" class="link-btn rep-btn" data-report-kind="post" data-report-ref="${esc(upostKey(p))}" data-report-label="post di ${esc(name)}">Segnala</button>` : "");
   return `<article class="post upost" style="--c:${safeColor(pr.color)}">
-    <div class="post-hd">${whoHead(p.user_id, name, "Persona", `<span title="${esc(when(p.created_at))}">${esc(ago(p.created_at))}</span>${mine ? `<span>·</span><button type="button" class="link-btn" data-del-upost="${esc(p.id)}">Elimina</button>` : ""}`)}</div>
+    <div class="post-hd">${whoHead(p.user_id, name, "Persona", `<span title="${esc(when(p.created_at))}">${esc(ago(p.created_at))}</span>${metaActions}`)}</div>
     <p class="post-text upost-text">${richText(String(p.body || "").trim())}</p>
     ${socialBlock(upostKey(p))}
   </article>`;
@@ -300,7 +303,7 @@ function cmtHTML(x, key, isReply) {
         <div class="cmt-meta"><span title="${esc(when(x.t))}">${esc(ago(x.t))}</span>
           ${reactBtnHTML("cm:" + x.ref, "cmt-rx")}
           <button type="button" data-reply="${esc(x.ref)}" data-reply-name="${esc(x.name)}" data-post="${esc(key)}">Rispondi</button>
-          ${x.mine ? `<button type="button" data-del-cmt="${esc(x.uid)}" data-post="${esc(key)}">Elimina</button>` : ""}</div>
+          ${x.mine ? `<button type="button" data-del-cmt="${esc(x.uid)}" data-post="${esc(key)}">Elimina</button>` : (!x.bot && ME ? `<button type="button" class="rep-btn" data-report-kind="comment" data-report-ref="${esc(x.ref)}" data-report-label="commento di ${esc(x.name)}">Segnala</button>` : "")}</div>
       </div>
     </div>`;
 }
@@ -684,6 +687,63 @@ function closeShareCardModal(fromPop = false) {
 }
 if ($("shareCardClose")) $("shareCardClose").onclick = () => closeShareCardModal();
 if ($("shareCardModal")) $("shareCardModal").onclick = e => { if (e.target === $("shareCardModal")) closeShareCardModal(); };
+
+let REPORT_TARGET = null;
+function openReportModal(kind, ref, label = "") {
+  if (!ME || !AUTH) { askSignup("segnalare un contenuto"); return; }
+  const m = $("reportModal");
+  if (!m) return;
+  REPORT_TARGET = { kind: String(kind || ""), ref: String(ref || "") };
+  if ($("reportTitle")) $("reportTitle").textContent = label ? `Segnala ${label}` : "Segnala contenuto";
+  if ($("repReason")) $("repReason").value = "offensivo";
+  if ($("repNote")) $("repNote").value = "";
+  if ($("repErr")) $("repErr").hidden = true;
+  if ($("repOk")) $("repOk").hidden = true;
+  if ($("repSubmit")) { $("repSubmit").hidden = false; $("repSubmit").disabled = false; $("repSubmit").textContent = "Invia segnalazione"; }
+  if (m.hidden) overlayOpened();
+  m.hidden = false;
+  syncBodyLock();
+}
+function closeReportModal(fromPop = false) {
+  const m = $("reportModal");
+  if (!m || m.hidden) return;
+  m.hidden = true;
+  REPORT_TARGET = null;
+  syncBodyLock();
+  if (fromPop !== true) overlayClosed();
+}
+if ($("reportClose")) $("reportClose").onclick = () => closeReportModal();
+if ($("reportModal")) $("reportModal").onclick = e => { if (e.target === $("reportModal")) closeReportModal(); };
+document.addEventListener("click", e => {
+  const b = e.target.closest?.("[data-report-kind]");
+  if (!b) return;
+  e.stopPropagation();
+  openReportModal(b.dataset.reportKind, b.dataset.reportRef, b.dataset.reportLabel || "");
+});
+if ($("reportForm")) $("reportForm").onsubmit = async e => {
+  e.preventDefault();
+  if (!REPORT_TARGET) return;
+  const err = $("repErr"), ok = $("repOk"), btn = $("repSubmit");
+  if (err) err.hidden = true;
+  if (ok) ok.hidden = true;
+  const tok = await ensureSession();
+  if (!tok) { closeReportModal(); openAuthModal("login"); return; }
+  if (btn) { btn.disabled = true; btn.textContent = "Invio…"; }
+  try {
+    await sbRpc("report_content", {
+      p_kind: REPORT_TARGET.kind,
+      p_ref: REPORT_TARGET.ref,
+      p_reason: $("repReason")?.value || "altro",
+      p_note: ($("repNote")?.value || "").trim().slice(0, 300),
+    }, tok);
+    if (ok) { ok.textContent = "Grazie: segnalazione inviata. La controlleremo il prima possibile."; ok.hidden = false; }
+    if (btn) btn.hidden = true;
+    setTimeout(() => { if ($("reportModal") && !$("reportModal").hidden) closeReportModal(); }, 1600);
+  } catch (ex) {
+    if (err) { err.textContent = ex.message || "Segnalazione non inviata, riprova."; err.hidden = false; }
+    if (btn) { btn.disabled = false; btn.textContent = "Invia segnalazione"; }
+  }
+};
 
 function openSendSlipModal(slip, shareKey) {
   const m = $("shareCardModal"), body = $("shareCardBody"), title = $("shareCardTitle");

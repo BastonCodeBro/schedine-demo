@@ -44,11 +44,71 @@ function renderSettingsAccount() {
   el.innerHTML = ME
     ? `<div style="display:grid;gap:8px">
         <button type="button" class="set-row" id="setProfileBtn"><span>✏️ Modifica profilo, foto e bio</span><span aria-hidden="true">›</span></button>
-        <button type="button" class="set-row danger" id="setLogoutBtn"><span>Esci dall'account</span></button></div>`
+        <button type="button" class="set-row danger" id="setLogoutBtn"><span>Esci dall'account</span></button>
+        <button type="button" class="set-row danger" id="setDeleteBtn"><span>🗑️ Elimina account definitivamente</span></button>
+        <div class="del-confirm-box" id="setDeleteBox" hidden>
+          <p>Questa azione cancella <b>subito e per sempre</b> profilo, schedine, post, commenti, chat con Leo e foto profilo. Non si può annullare. (Le copie di sicurezza cifrate si cancellano da sole entro 30 giorni.)</p>
+          <label for="setDeleteInput">Scrivi <b>ELIMINA</b> per confermare:</label>
+          <input class="inp" id="setDeleteInput" autocomplete="off" placeholder="ELIMINA">
+          <div class="msg err" id="setDeleteErr" hidden></div>
+          <div style="display:flex;gap:8px;justify-content:flex-end">
+            <button type="button" class="btn sm ghost" id="setDeleteCancel">Annulla</button>
+            <button type="button" class="btn sm danger" id="setDeleteGo" disabled>Elimina per sempre</button>
+          </div>
+        </div>
+      </div>`
     : `<button type="button" class="set-row" id="setLoginBtn"><span>Accedi o registrati</span><span aria-hidden="true">›</span></button>`;
   if ($("setProfileBtn")) $("setProfileBtn").onclick = () => swapOverlay(closeSettings, openProfileEditor);
   if ($("setLogoutBtn")) $("setLogoutBtn").onclick = () => { closeSettings(); doLogout(); };
   if ($("setLoginBtn")) $("setLoginBtn").onclick = () => swapOverlay(closeSettings, () => openAuthModal("login"));
+  if ($("setDeleteBtn")) $("setDeleteBtn").onclick = () => {
+    const box = $("setDeleteBox");
+    if (!box) return;
+    box.hidden = !box.hidden;
+    if (!box.hidden) $("setDeleteInput")?.focus();
+  };
+  if ($("setDeleteCancel")) $("setDeleteCancel").onclick = () => {
+    const box = $("setDeleteBox"), inp = $("setDeleteInput"), err = $("setDeleteErr");
+    if (box) box.hidden = true;
+    if (inp) inp.value = "";
+    if ($("setDeleteGo")) $("setDeleteGo").disabled = true;
+    if (err) err.hidden = true;
+  };
+  if ($("setDeleteInput")) $("setDeleteInput").oninput = e => {
+    if ($("setDeleteGo")) $("setDeleteGo").disabled = e.target.value.trim().toUpperCase() !== "ELIMINA";
+  };
+  if ($("setDeleteGo")) $("setDeleteGo").onclick = async () => {
+    const btn = $("setDeleteGo"), err = $("setDeleteErr");
+    const uid = ME?.id || "";
+    const tok = await ensureSession();
+    if (!tok || !uid) { if (err) { err.textContent = "Sessione scaduta: accedi di nuovo e riprova."; err.hidden = false; } return; }
+    btn.disabled = true; btn.textContent = "Eliminazione…";
+    if (err) err.hidden = true;
+    try {
+      const r = await fetch(`${SB_URL}/functions/v1/delete-account`, {
+        method: "POST",
+        headers: { ...sbHeaders(tok), "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm: "ELIMINA" }),
+      });
+      const d = await safeJson(r);
+      if (!r.ok) throw new Error(d.error || "Impossibile eliminare l'account, riprova.");
+      try {
+        localStorage.removeItem("cb_leo_chat_v1");
+        localStorage.removeItem("combibet_native_push");
+        if (typeof ONB_KEY === "function") localStorage.removeItem(ONB_KEY(uid));
+      } catch (e) {}
+      clearAuth();
+      closeSettings();
+      if (drawerBot === uid) closeDrawer();
+      sofiaChatHydrated = false; leoUserMemory = null; leoChatRemoteSyncedUid = ""; renderLeoMemBar();
+      renderSlipBox();
+      await Promise.all([loadLeaderboard(), loadFeed()]);
+      if (typeof showToast === "function") showToast("Account eliminato definitivamente.");
+    } catch (e) {
+      if (err) { err.textContent = e.message || "Errore imprevisto"; err.hidden = false; }
+      btn.disabled = false; btn.textContent = "Elimina per sempre";
+    }
+  };
 }
 /* ---------- Impostazioni: avvisi per tipo e preferenze di gioco ---------- */
 let NOTIF_PREFS = {};
@@ -126,6 +186,7 @@ function closeSettings(fromPop = false) {
 if ($("settingsClose")) $("settingsClose").onclick = () => closeSettings();
 if ($("settingsModal")) $("settingsModal").onclick = e => { if (e.target === $("settingsModal")) closeSettings(); };
 if ($("footerSettingsBtn")) $("footerSettingsBtn").onclick = () => openSettings();
+if ($("setInviteBtn")) $("setInviteBtn").onclick = () => swapOverlay(closeSettings, openInviteModal);
 if ($("setAppBtn")) $("setAppBtn").onclick = () => swapOverlay(closeSettings, openAppModal);
 if ($("setNotifBtn")) $("setNotifBtn").onclick = () => swapOverlay(closeSettings, openNotifModal);
 
@@ -147,6 +208,7 @@ if ($("openAppModal")) {
 }
 if ($("footerAppBtn")) $("footerAppBtn").onclick = openAppModal;
 if ($("railAppBtn")) $("railAppBtn").onclick = openAppModal;
+if ($("railInviteBtn")) $("railInviteBtn").onclick = openInviteModal;
 if (IS_PACKAGED_APP) {
   if ($("railApp")) $("railApp").hidden = true;
   if ($("footerAppBtn")) $("footerAppBtn").hidden = true;

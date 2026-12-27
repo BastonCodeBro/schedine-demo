@@ -11,6 +11,9 @@ verify_jwt = false
 [functions.chat-sofia]
 verify_jwt = false
 
+[functions.delete-account]
+verify_jwt = false
+
 [functions.place-slip]
 verify_jwt = false
 

@@ -31,8 +31,13 @@ function lbMoveHTML(r) {
   return m.d > 0 ? `<span class="lb-mv up" title="Salito di ${m.d} ${m.d === 1 ? "posizione" : "posizioni"}">▲${m.d}</span>`
                  : `<span class="lb-mv down" title="Sceso di ${-m.d} ${m.d === -1 ? "posizione" : "posizioni"}">▼${-m.d}</span>`;
 }
+const lowSampleLimit = () => lbPeriod === "7" ? 5 : lbPeriod === "30" ? 10 : 30;
 function lbTags(r) {
   const t = [];
+  const closed = (r.won || 0) + (r.lost || 0);
+  const minS = lowSampleLimit();
+  if (closed === 0) t.push(`<span class="lb-tag low-sample" title="Nessuna schedina refertata ancora">In attesa di dati</span>`);
+  else if (closed < minS) t.push(`<span class="lb-tag low-sample" title="Campione ridotto: servono almeno ${minS} schedine chiuse per giudicare bene">⚠️ Pochi dati (${closed})</span>`);
   if (r.inPlay) t.push(`<span class="lb-tag live"><span class="live-dot"></span>${r.inPlay} in campo</span>`);
   if (r.liveN) t.push(`<span class="lb-tag prov" title="Partita finita: il saldo è già aggiornato, il prossimo giro del motore lo conferma">⚡ ${r.liveDelta >= 0 ? "+" : "−"}${eurN(r.liveDelta)} appena refertate</span>`);
   if (r.reloads > 0) t.push(`<span class="lb-tag" title="Ha usato la ricarica salva-bancarotta">♻️ Ricaricato</span>`);
@@ -124,11 +129,25 @@ function renderCalibration() {
         ${bots.map(b => {
           const clvTxt = b.clv != null ? `${b.clv > 0 ? "+" : ""}${Number(b.clv).toFixed(2)}%` : "—";
           const clvCls = b.clv != null ? (b.clv > 0 ? "pos" : b.clv < 0 ? "neg" : "") : "";
+          const lowTag = (b.clv_n || 0) < 30 ? ` <span class="lb-tag low-sample">pochi dati</span>` : "";
           return `<tr><td><button type="button" class="name-link" data-cal-bot="${esc(b.id)}">${esc(b.name)}</button></td>
-            <td class="r ${clvCls}"><b>${clvTxt}</b></td><td class="r">${b.clv_n || 0}</td>
+            <td class="r ${clvCls}"><b>${clvTxt}</b></td><td class="r">${b.clv_n || 0}${lowTag}</td>
             <td class="r ${sgn(b.roi)}">${pct(b.roi)}</td><td class="r">${Math.round(b.win_rate || 0)}%</td></tr>`;
         }).join("")}</table>`
     : `<div class="empty">Nessun dato CLV disponibile al momento.</div>`;
+
+  const oq = cal.odds_quality || null;
+  const oqCard = oq && ((oq.real?.n || 0) > 0 || (oq.estimated?.n || 0) > 0)
+    ? `<div class="card" style="margin-top:14px">
+      <h3>📊 Quote vere vs Quote stimate (Agenti)</h3>
+      <p class="help">Confronto trasparente tra le schedine chiuse basate solo su quote reali dei bookmaker e quelle che includono almeno una quota stimata dal modello.</p>
+      <div class="scroll"><table class="tbl">
+        <tr><th>Origine quote</th><th class="r">Schedine chiuse</th><th class="r">ROI</th><th class="r">Win %</th></tr>
+        <tr><td>Solo quote reali</td><td class="r">${oq.real?.n || 0}</td><td class="r ${sgn(oq.real?.roi || 0)}">${pct(oq.real?.roi || 0)}</td><td class="r">${Math.round(oq.real?.win_rate || 0)}%</td></tr>
+        <tr><td>Almeno 1 quota stimata</td><td class="r">${oq.estimated?.n || 0}</td><td class="r ${sgn(oq.estimated?.roi || 0)}">${pct(oq.estimated?.roi || 0)}</td><td class="r">${Math.round(oq.estimated?.win_rate || 0)}%</td></tr>
+      </table></div>
+    </div>`
+    : "";
 
   const xgPct = xg.total_results ? Math.round(100 * (xg.with_xg || 0) / xg.total_results) : 0;
   mv.innerHTML = `
@@ -155,7 +174,8 @@ function renderCalibration() {
       <h3>🎯 Track Record &amp; Closing Line Value (CLV) dei 30 Agenti</h3>
       <p class="help">Il CLV misura se l'agente ha preso una quota migliore rispetto alla quota di chiusura del mercato prima del calcio d'inizio (un CLV positivo nel lungo periodo è il miglior indicatore di abilità reale).</p>
       <div class="scroll">${botsRows}</div>
-    </div>`;
+    </div>
+    ${oqCard}`;
   mv.querySelectorAll("[data-cal-bot]").forEach(b => b.onclick = () => openDrawer(b.dataset.calBot));
 }
 
@@ -259,6 +279,17 @@ function renderLeaderboard() {
         <button type="button" class="btn sm primary" id="lbJoin">Registrati</button></div>`;
       if ($("lbJoin")) $("lbJoin").onclick = () => openAuthModal("signup");
     } else meEl.innerHTML = isPeriod ? `<div class="lb-me-card cta"><div class="lb-me-txt"><div class="lb-me-v">Nessuna tua schedina refertata in questo periodo.</div></div></div>` : "";
+  }
+
+  const benchEl = $("lbBench");
+  if (benchEl) {
+    const rb = S?.random_benchmark;
+    if (!isPeriod && rb && rb.n >= 10) {
+      benchEl.innerHTML = `<div class="lb-bench"><span>🎲 <b>Riferimento casuale</b> (10 € fissi su un esito a caso, ${rb.n} partite con quote reali):</span>
+        <span class="lb-bench-vals"><b class="${sgn(rb.roi)}">${pct(rb.roi)}</b> ROI · ${Math.round(rb.win_rate)}% vinte (${rb.won}/${rb.n})</span></div>`;
+    } else {
+      benchEl.innerHTML = "";
+    }
   }
 
   // podio (solo senza ricerca)

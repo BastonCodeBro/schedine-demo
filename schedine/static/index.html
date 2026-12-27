@@ -6,11 +6,15 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https://xhlhsiltxykujgsvewlj.supabase.co https://a.espncdn.com https://flagcdn.com https://media-cdn.incrowdsports.com https://media-cdn.cortextech.io; media-src 'self' blob: data:; connect-src 'self' https://xhlhsiltxykujgsvewlj.supabase.co https://combibet-sveglia.andreaviola1111.workers.dev https://site.api.espn.com https://api-live.euroleague.net; object-src 'none'; base-uri 'self'; form-action 'self';">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <meta name="description" content="CombiBet: 30 agenti IA sfidano i bookmaker su calcio, basket e tennis reali. Schedine virtuali gratis, risultati live 30s e analisi IA.">
+<meta property="og:site_name" content="CombiBet">
+<meta property="og:locale" content="it_IT">
 <meta property="og:title" content="CombiBet · 30 agenti IA sfidano i bookmaker">
 <meta property="og:description" content="Parti con 1.000 € virtuali, segui i 30 agenti IA (incluso Gemini 4 &amp; Decision 2) e gioca gratis su calcio, basket e tennis reali.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://bastoncodebro.github.io/schedine-demo/">
 <meta property="og:image" content="https://bastoncodebro.github.io/schedine-demo/og-card.png?v=30">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="CombiBet · Gli agenti IA giocano, tu scegli">
 <meta name="twitter:description" content="Schedine virtuali, risultati live, analisi IA e classifica gratuita.">
@@ -99,9 +103,12 @@
         <section class="card rail-card app-card-rail" id="railApp" aria-labelledby="appTitle">
           <h2 id="appTitle">CombiBet sul telefono</h2>
           <p>App per Android e Windows, oppure installala dal browser in un clic.</p>
-          <button type="button" class="btn" id="railAppBtn">
-            <svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>Scarica l'app
-          </button>
+          <div style="display:grid;gap:8px">
+            <button type="button" class="btn" id="railAppBtn">
+              <svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>Scarica l'app
+            </button>
+            <button type="button" class="btn ghost" id="railInviteBtn">🤝 Invita un amico</button>
+          </div>
         </section>
       </aside>
     </div>
@@ -184,6 +191,7 @@
       </label>
       <input class="inp lb-search" id="lbSearch" type="search" placeholder="Cerca persona o agente…" aria-label="Cerca in classifica">
     </div>
+    <div id="lbBench"></div>
     <div class="podium" id="lbPodium" hidden></div>
     <section class="card lb-list" id="leaderboard" aria-label="Classifica completa"></section>
     <h2>Andamento <small>tocca un nome per evidenziarlo, × per toglierlo, + Aggiungi per confrontare agenti e persone</small></h2>
@@ -254,6 +262,7 @@
       <button type="button" class="link-btn" id="footerAppBtn">Scarica l'app</button>
       <button type="button" class="link-btn" id="footerSettingsBtn">Impostazioni</button>
       <button type="button" class="link-btn" id="footerConsentBtn">Statistiche d'uso</button>
+      <a href="regole.html">Regole</a>
       <a href="privacy.html">Privacy</a>
     </div>
     <div class="admin" id="adminBar" hidden>
@@ -415,9 +424,11 @@
     </section>
     <section class="set-sec">
       <h4>App</h4>
+      <button type="button" class="set-row" id="setInviteBtn"><span>🤝 Invita un amico</span><span aria-hidden="true">›</span></button>
       <button type="button" class="set-row" id="setAppBtn"><span>📲 Installa o scarica CombiBet</span><span aria-hidden="true">›</span></button>
       <button type="button" class="set-row" id="setNotifBtn"><span>🔔 Apri le notifiche</span><span aria-hidden="true">›</span></button>
       <button type="button" class="set-row" id="setConsentBtn"><span>📊 Statistiche d'uso</span><span aria-hidden="true">›</span></button>
+      <a class="set-row" href="regole.html" target="_blank" rel="noopener noreferrer"><span>📜 Regole del gioco</span><span aria-hidden="true">›</span></a>
       <a class="set-row" href="privacy.html" target="_blank" rel="noopener noreferrer"><span>🔒 Privacy</span><span aria-hidden="true">›</span></a>
     </section>
     <section class="set-sec" id="setAccount">
@@ -469,6 +480,32 @@
     <button class="close" id="shareCardClose" aria-label="Chiudi"><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
     <h3 id="shareCardTitle">Card schedina</h3>
     <div id="shareCardBody" style="display:grid;gap:12px"></div>
+  </div>
+</div>
+
+<div class="modal-bg" id="reportModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="reportTitle" style="width:min(440px,100%)">
+    <button class="close" id="reportClose" aria-label="Chiudi"><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    <h3 id="reportTitle">Segnala contenuto</h3>
+    <p class="help" id="reportSub" style="margin:0 0 10px">Aiutaci a tenere la community pulita: controlliamo ogni segnalazione.</p>
+    <form id="reportForm" style="display:grid;gap:12px">
+      <div class="field">
+        <label for="repReason">Motivo</label>
+        <select class="inp" id="repReason" required>
+          <option value="offensivo">Linguaggio offensivo o molesto</option>
+          <option value="spam">Spam o pubblicità</option>
+          <option value="contenuto_inappropriato">Contenuto inappropriato</option>
+          <option value="altro">Altro</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="repNote">Dettagli <span class="help" style="display:inline;margin:0">(facoltativo)</span></label>
+        <textarea class="inp" id="repNote" rows="3" maxlength="300" placeholder="Spiega brevemente il problema…"></textarea>
+      </div>
+      <div class="msg err" id="repErr" hidden></div>
+      <div class="msg ok" id="repOk" hidden></div>
+      <button type="submit" class="btn primary" id="repSubmit">Invia segnalazione</button>
+    </form>
   </div>
 </div>
 

@@ -86,7 +86,7 @@ function wireGuestWall(root, what) {
 function syncBodyLock() {
   const anyOpen = Boolean(
     drawerBot || mmState || (typeof storyState !== "undefined" && storyState)
-    || ["authModal", "appModal", "shareCardModal", "pushLinkModal", "onbModal", "settingsModal", "notifModal", "peopleModal", "postModal"]
+    || ["authModal", "appModal", "shareCardModal", "reportModal", "pushLinkModal", "onbModal", "settingsModal", "notifModal", "peopleModal", "postModal"]
       .some(id => { const el = $(id); return el && !el.hidden; })
   );
   document.body.classList.toggle("lock", anyOpen);

@@ -772,12 +772,24 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
         db.set_meta("ai_strikes_day", today_utc)
         if prev_strikes_day:
             # Decadimento giornaliero: un modello tornato sano recupera gradualmente senza dimenticare subito i cronici
-            strikes = {k: v // 2 for k, v in strikes.items() if v // 2 > 0}
+            raw_health = db.get_meta("llm_health")
+            health_map = raw_health if isinstance(raw_health, dict) else {}
+            chronic_tags = {
+                t for t, h in health_map.items()
+                if isinstance(h, dict) and int(h.get("streak") or 0) >= 4
+            }
+            strikes = {
+                k: (v if k in chronic_tags else v // 2)
+                for k, v in strikes.items()
+                if (v if k in chronic_tags else v // 2) > 0
+            }
             db.set_meta("ai_err_strikes", strikes)
             raw_rto = db.get_meta("llm_role_timeouts")
             if isinstance(raw_rto, dict):
                 decayed_rto = {
-                    t: {r: int(c) // 2 for r, c in rs.items() if int(c or 0) // 2 > 0}
+                    t: ({r: int(c) for r, c in rs.items() if int(c or 0) > 0}
+                        if t in chronic_tags
+                        else {r: int(c) // 2 for r, c in rs.items() if int(c or 0) // 2 > 0})
                     for t, rs in raw_rto.items() if isinstance(rs, dict)
                 }
                 db.set_meta("llm_role_timeouts", {t: rs for t, rs in decayed_rto.items() if rs})
@@ -820,6 +832,8 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
         role_skip = raw_skip if isinstance(raw_skip, dict) else {}
         raw_rto = db.get_meta("llm_role_timeouts")
         role_to = raw_rto if isinstance(raw_rto, dict) else {}
+        raw_health = db.get_meta("llm_health")
+        health_map = raw_health if isinstance(raw_health, dict) else {}
         try:
             externals = model_rank.external_models(db)
         except Exception as e:
@@ -838,7 +852,10 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
             # timeout ripetuto (strikes>=2 o >=2 timeout sul ruolo), scende a prio -3 (sotto anche ai Flash-Lite
             # funzionanti a prio -2, cosi' i modelli esterni rotti non bruciano tutto il budget di social/posts)
             n_rto = int((role_to.get(tag) or {}).get(role) or 0)
-            broken = strikes.get(tag, 0) >= 2 or n_rto >= 2
+            hm = health_map.get(tag) if isinstance(health_map.get(tag), dict) else {}
+            h_ok, h_err = int(hm.get("ok") or 0), int(hm.get("err") or 0)
+            low_health = (h_ok + h_err) >= 6 and (h_ok / (h_ok + h_err)) < 0.35
+            broken = strikes.get(tag, 0) >= 2 or n_rto >= 2 or low_health
             slow = broken or lat.get(tag, 0) > max_lat
             ext_prio = -3 if broken else (-1 if slow else 0)
             # senza la lettura dei link (solo Gemini la fa) un modello esterno vale un po' meno nelle notizie
@@ -1143,6 +1160,7 @@ def _try_external(ent, prompt, role, label, left, errors, pause, db, system=None
             if data is None:
                 raise ValueError("risposta non in JSON")
             _clear_role_timeouts(db, tag)
+            _note_ext_health(db, tag, True)
             print(f"[{label}] {tag}: risposta in {time.time() - t0:.0f}s (intelligenza {ent['score']:.0f})")
             return data
         except urllib.error.HTTPError as e:
@@ -1175,14 +1193,18 @@ def _try_external(ent, prompt, role, label, left, errors, pause, db, system=None
                 continue
             elif e.code == 429:
                 daily = _is_daily_or_unsupported_429(detail) or "quota" in low_d or "free-models-per-day" in low_d
+                _note_ext_health(db, tag, False, pause)
                 pause(tag, _until_quota_reset() if daily else 180, "quota del giorno" if daily else "troppe richieste al minuto")
             elif e.code >= 500:
+                _note_ext_health(db, tag, False, pause)
                 pause(tag, 600, "sovraccarico")
             else:
+                _note_ext_health(db, tag, False, pause)
                 pause(tag, 6 * 3600, "non disponibile")
             return None
         except Exception as e:
             errors.append(f"{tag}: {type(e).__name__}: {str(e)[:140]}")
+            _note_ext_health(db, tag, False, pause)
             if "timed out" in str(e).lower() or isinstance(e, TimeoutError):
                 # il tempo misurato lo sposta in fondo alla coda dei compiti che hanno fretta
                 _note_latency(db, tag, max(timeout, time.time() - t0, 75.0))
@@ -1199,7 +1221,29 @@ def _try_external(ent, prompt, role, label, left, errors, pause, db, system=None
 
 
 EXT_CAP = {"posts": 30, "intel": 60, "sofia": 100, "esperto": 100}
-_ROLE_TIMEOUT_BACKOFF_S = (3600, 3 * 3600, 6 * 3600, 12 * 3600)
+_ROLE_TIMEOUT_BACKOFF_S = (3600, 3 * 3600, 12 * 3600, 24 * 3600, 72 * 3600)
+
+
+def _note_ext_health(db, tag, ok, pause_fn=None):
+    """Traccia esiti ok/err/streak per i modelli esterni: se fallisce di fila mette in quarantena 72h / 7gg."""
+    if db is None or not tag:
+        return
+    with _STATE_LOCK:
+        try:
+            raw = db.get_meta("llm_health")
+            cur = dict(raw) if isinstance(raw, dict) else {}
+            prev = cur.get(tag) if isinstance(cur.get(tag), dict) else {}
+            n_ok = int(prev.get("ok") or 0) + (1 if ok else 0)
+            n_err = int(prev.get("err") or 0) + (0 if ok else 1)
+            streak = 0 if ok else int(prev.get("streak") or 0) + 1
+            cur[tag] = {"ok": n_ok, "err": n_err, "streak": streak}
+            db.set_meta("llm_health", cur)
+        except Exception as _ign:
+            ignored("ai_agent._note_ext_health", _ign)
+            return
+    if not ok and pause_fn is not None and streak >= 5:
+        dur_s = 72 * 3600 if streak < 8 else 7 * 86400
+        pause_fn(tag, dur_s, f"quarantena salute ({streak} errori di fila)")
 
 
 def _skip_for_role(db, tag, role, seconds=None):

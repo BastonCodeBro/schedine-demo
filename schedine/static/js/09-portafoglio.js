@@ -350,15 +350,19 @@ function renderDrawer(d) {
     ${computeBadges(d, isBot).length ? `<div class="badges-row">${computeBadges(d, isBot).map(t => `<span class="trophy-pill">${esc(t)}</span>`).join("")}</div>` : ""}
     <div class="prof-actions">
       ${!isMe ? `<button type="button" class="btn sm agc-follow ${fol ? "on" : ""}" id="drawerFollow" data-follow="${esc(b.id)}" aria-pressed="${fol}">${fol ? "Segui già" : "Segui"}</button>` : ""}
+      ${!isMe && !isBot && ME ? `<button type="button" class="btn sm ghost rep-btn" id="drawerReport">Segnala</button>` : ""}
       ${isMe ? `<button type="button" class="btn sm primary" id="drawerEdit">Modifica profilo, foto e bio</button>
+        <button type="button" class="btn sm" id="drawerInvite">🤝 Invita amici</button>
         <button type="button" class="btn sm" id="drawerSettings">⚙️ Impostazioni</button>` : ""}
     </div>`;
   $("close").onclick = () => closeDrawer();
   if ($("drawerFollow")) $("drawerFollow").onclick = () => toggleFollow(b.id);
+  if ($("drawerReport")) $("drawerReport").onclick = () => openReportModal("user", b.id, b.name);
   $("dhIntro").querySelectorAll("[data-fol-tab]").forEach(x => x.onclick = () => openFollowList(b.id, x.dataset.folTab));
   if ($("dhIntro").querySelector(".fans-row")) $("dhIntro").querySelector(".fans-row").onclick = () => openFollowList(b.id, "fans");
   if ($("drawerLogout")) $("drawerLogout").onclick = doLogout;
   if ($("drawerEdit")) $("drawerEdit").onclick = () => openProfileEditor();
+  if ($("drawerInvite")) $("drawerInvite").onclick = () => openInviteModal();
   if ($("drawerSettings")) $("drawerSettings").onclick = () => openSettings();
   if ($("drawerBioAdd")) $("drawerBioAdd").onclick = () => openProfileEditor();
   $("drawerWaHead").onclick = () => openWhatsApp(formatPlayerSlipsWhatsApp(d, rows));
@@ -455,6 +459,7 @@ document.addEventListener("keydown", e => {
     else if ($("settingsModal") && !$("settingsModal").hidden) closeSettings();
     else if ($("appModal") && !$("appModal").hidden) closeAppModal();
     else if ($("shareCardModal") && !$("shareCardModal").hidden) closeShareCardModal();
+    else if ($("reportModal") && !$("reportModal").hidden) closeReportModal();
     else if ($("pushLinkModal") && !$("pushLinkModal").hidden) closePushLinkModal();
     else if ($("notifModal") && !$("notifModal").hidden) closeNotifModal();
     else if ($("peopleModal") && !$("peopleModal").hidden) closePeopleModal();

@@ -72,7 +72,7 @@ def _norm(name):
     return _ALIASES.get(s, s)
 
 
-def _fetch_csv(day_str, timeout=6):
+def _fetch_csv(day_str, timeout=4):
     req = urllib.request.Request(
         f"http://api.clubelo.com/{day_str}",
         headers={"User-Agent": "Mozilla/5.0 CombiBet/2.0"},
@@ -174,8 +174,8 @@ def fetch_daily(db, events, log=print):
     cache = db.get_meta("clubelo_cache") if db is not None else None
     cache = cache if isinstance(cache, dict) else {}
     fails = int(cache.get("fails") or 0)
-    # Backoff progressivo su fallimenti consecutivi (6h -> 12h -> 24h) se api.clubelo.com e' giu' da giorni
-    backoff_s = min(24 * 3600, FAIL_TTL * (2 ** max(0, min(fails - 1, 2)))) if fails > 0 else FAIL_TTL
+    # Backoff progressivo su fallimenti consecutivi (6h -> 12h -> 24h -> 48h -> 96h -> 168h / 7 giorni) se api.clubelo.com e' giu' da giorni
+    backoff_s = min(7 * 24 * 3600, FAIL_TTL * (2 ** max(0, min(fails - 1, 5)))) if fails > 0 else FAIL_TTL
     in_backoff = bool(cache.get("failed_at") and now - float(cache["failed_at"]) < backoff_s)
     if in_backoff and not cache.get("now"):
         return {}
@@ -199,7 +199,7 @@ def fetch_daily(db, events, log=print):
                 raise ValueError("CSV vuoto")
         except Exception as e:
             next_fails = fails + 1
-            next_wait_h = min(24, int(FAIL_TTL / 3600) * (2 ** max(0, min(next_fails - 1, 2))))
+            next_wait_h = min(168, int(FAIL_TTL / 3600) * (2 ** max(0, min(next_fails - 1, 5))))
             if db is not None:
                 prev_c = dict(cache)
                 prev_c["failed_at"] = now

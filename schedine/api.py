@@ -4,11 +4,12 @@ import json
 import re
 import time
 import unicodedata
+import zlib
 
 from . import learning
 from .db import ESITO_SQL
 from .dossier import CORE_LEAGUES
-from .markets import EST_BOOK, market_label
+from .markets import EST_BOOK, market_label, settle_leg
 from .silenzio import ignored
 
 
@@ -45,6 +46,99 @@ def _team_logos_map(db):
 
 def _resolve_logo(ex, side, team_name, logos_map):
     return _logo_from_extra(ex, side) or logos_map.get(_norm_team(team_name), "")
+
+
+def _random_benchmark(db):
+    """Confronto base onesto: scommessa fissa da 10 € su un esito scelto in modo deterministico (pseudo-casuale)
+    tra le partite finite con quote reali su tutti gli esiti di 1X2 o ML."""
+    if not _has(db, "events") or not _has(db, "event_odds"):
+        return None
+    rows = db.q(
+        """SELECT e.id, e.score_json, o.odds_json
+           FROM events e JOIN event_odds o ON o.event_id = e.id
+           WHERE e.status='finished' AND e.score_json IS NOT NULL AND e.score_json != ''"""
+    )
+    n = won = lost = 0
+    staked = returned = 0.0
+    for r in rows:
+        try:
+            score = json.loads(r["score_json"] or "null")
+            odds = json.loads(r["odds_json"] or "null")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(score, dict) or not isinstance(odds, dict):
+            continue
+        mkt = sels = None
+        for cand_mkt, cand_sels in (("1X2", ("1", "X", "2")), ("ML", ("1", "2"))):
+            md = odds.get(cand_mkt)
+            if not isinstance(md, dict):
+                continue
+            avg_prices = {}
+            ok = True
+            for s in cand_sels:
+                books = md.get(s)
+                if not isinstance(books, dict):
+                    ok = False
+                    break
+                real_p = [float(p) for b, p in books.items() if b != EST_BOOK and p and float(p) > 1.0]
+                if not real_p:
+                    ok = False
+                    break
+                avg_prices[s] = sum(real_p) / len(real_p)
+            if ok:
+                mkt, sels = cand_mkt, (cand_sels, avg_prices)
+                break
+        if not mkt:
+            continue
+        cand_sels, avg_prices = sels
+        pick = cand_sels[zlib.crc32(str(r["id"]).encode("utf-8")) % len(cand_sels)]
+        res = settle_leg(mkt, pick, score)
+        if res not in ("won", "lost"):
+            continue
+        n += 1
+        staked += 10.0
+        if res == "won":
+            won += 1
+            returned += 10.0 * avg_prices[pick]
+        else:
+            lost += 1
+    if not n:
+        return None
+    return {
+        "n": n,
+        "won": won,
+        "lost": lost,
+        "roi": round(100.0 * (returned - staked) / staked, 2),
+        "win_rate": round(100.0 * won / n, 1),
+    }
+
+
+def _odds_quality_summary(db):
+    """Riepilogo schedine chiuse degli agenti: solo quote reali vs almeno una quota stimata."""
+    out = {}
+    for key, op in (("real", "NOT EXISTS"), ("estimated", "EXISTS")):
+        r = db.one(
+            f"""SELECT COUNT(*) AS n,
+                       SUM(CASE WHEN {ESITO_SQL}='won' THEN 1 ELSE 0 END) AS won,
+                       SUM(CASE WHEN {ESITO_SQL}='lost' THEN 1 ELSE 0 END) AS lost,
+                       COALESCE(SUM(stake), 0) AS staked,
+                       COALESCE(SUM(payout), 0) AS returned
+                FROM slips s
+                WHERE s.status!='pending'
+                  AND {op} (SELECT 1 FROM legs l WHERE l.slip_id = s.id AND l.bookmaker = ?)""",
+            (EST_BOOK,),
+        ) or {}
+        staked = float(r.get("staked") or 0.0)
+        returned = float(r.get("returned") or 0.0)
+        won = int(r.get("won") or 0)
+        lost = int(r.get("lost") or 0)
+        settled = won + lost
+        out[key] = {
+            "n": int(r.get("n") or 0),
+            "roi": round(100.0 * (returned - staked) / staked, 2) if staked else 0.0,
+            "win_rate": round(100.0 * won / settled, 1) if settled else 0.0,
+        }
+    return out
 
 
 def state(engine):
@@ -139,6 +233,7 @@ def state(engine):
         "open_events": db.one("SELECT COUNT(*) AS n FROM events WHERE status='open'")["n"],
         "bots": bots,
         "period_bots": period_bots,
+        "random_benchmark": _random_benchmark(db),
         "slips": db.one("SELECT COUNT(*) AS n FROM slips")["n"],
         "legs": db.one("SELECT COUNT(*) AS n FROM legs")["n"],
         "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -773,6 +868,7 @@ def calibration(engine):
         "intel_cal": ical,
         "bots_clv": bots_clv,
         "xg_stats": xg_stats,
+        "odds_quality": _odds_quality_summary(db),
     }
 
 

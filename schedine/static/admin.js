@@ -491,6 +491,7 @@ async function loadAll() {
     pub("social.json"),
     pub("follows.json"),
     rpc("admin_insights", { p_days: D.days }),
+    rpc("admin_list_reports", { p_limit: 50 }).catch(() => []),
   ]);
   if (seq !== loadSeq) return;
   const val = (i, d) => res[i].status === "fulfilled" ? res[i].value : (console.warn(res[i].reason), d);
@@ -504,6 +505,7 @@ async function loadAll() {
   const so = val(10, []); D.social = Array.isArray(so) ? so : (so?.items || []);
   const fo = val(11, []); D.follows = Array.isArray(fo) ? fo : [];
   D.ins = val(12, null);
+  D.reports = Array.isArray(val(13, [])) ? val(13, []) : [];
   const failed = res.filter(r => r.status === "rejected").map(r => r.reason?.message).filter(Boolean);
   $("updated").textContent = `Dati aggiornati alle ${new Date().toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" })} · si aggiornano da soli ogni 2 minuti` +
     (failed.length ? ` · alcune parti non sono state caricate: ${[...new Set(failed)].join("; ")}` : "");
@@ -1542,7 +1544,25 @@ function meterCard(title, used, total, extra = "") {
 function renderGame() {
   const c = D.content || { slips: [], comments: [], shares: [] };
   const g = D.ov?.game || {};
+  const reps = Array.isArray(D.reports) ? D.reports : [];
+  const openReps = reps.filter(r => r.status === "open").length;
+  const repReasonLbl = { offensivo: "Offensivo", spam: "Spam", contenuto_inappropriato: "Inappropriato", altro: "Altro" };
+  const repStPill = s => s === "open" ? `<span class="pill warn">Aperta</span>` : s === "resolved" ? `<span class="pill good">Risolta</span>` : `<span class="pill">Ignorata</span>`;
+  const repHtml = reps.length
+    ? `<div class="tw"><table><thead><tr><th>Quando</th><th>Chi segnala</th><th>Tipo</th><th>Motivo</th><th>Riferimento / Nota</th><th>Stato</th><th></th></tr></thead><tbody>${reps.map(r => `
+      <tr><td class="nw">${esc(dt(r.created_at))}</td>
+        <td class="nw">${r.reporter_username ? esc(r.reporter_username) : `<span class="dim">Account eliminato</span>`}</td>
+        <td>${esc(r.target_kind)}</td>
+        <td>${esc(repReasonLbl[r.reason] || r.reason)}</td>
+        <td><span class="mono dim">${esc(r.target_ref)}</span>${r.note ? `<div>${esc(r.note)}</div>` : ""}</td>
+        <td>${repStPill(r.status)}</td>
+        <td class="nw">${r.status === "open"
+          ? `<button class="btn sm" type="button" data-rep-act="resolved" data-rep-id="${r.id}">Risolvi</button> <button class="btn sm ghost" type="button" data-rep-act="dismissed" data-rep-id="${r.id}">Ignora</button>`
+          : ""}</td></tr>`).join("")}</tbody></table></div>`
+    : `<div class="card empty">Nessuna segnalazione</div>`;
   $("tab-game").innerHTML = `
+    <h2>Segnalazioni degli utenti <small>${openReps} aperte su ${reps.length}</small></h2>
+    <div id="gReports">${repHtml}</div>
     <div class="grid g2">
       ${card("Mercati più giocati", hbars(g.markets || []))}
       ${card("Campionati più giocati", hbars(g.leagues || []))}
@@ -1585,6 +1605,11 @@ function renderGame() {
   };
   wireCommentActions($("gPosts"));
   $("gPosts").querySelectorAll("[data-user]").forEach(a => a.onclick = e => { e.preventDefault(); openUser(a.dataset.user); });
+  if ($("gReports")) $("gReports").querySelectorAll("[data-rep-act]").forEach(btn => btn.onclick = async () => {
+    const ok = await act(btn, () => rpc("admin_resolve_report", { p_id: Number(btn.dataset.repId), p_status: btn.dataset.repAct }),
+      btn.dataset.repAct === "resolved" ? "Segnalazione risolta" : "Segnalazione ignorata");
+    if (ok) { D.reports = await rpc("admin_list_reports", { p_limit: 50 }).catch(() => D.reports); renderGame(); }
+  });
   $("gF").onchange = drawSlips; $("cQ").oninput = debounce(drawComments, 150);
   drawSlips(); drawComments();
   wireCommentActions($("tab-game").querySelector("h2:last-of-type").nextElementSibling || $("tab-game"));

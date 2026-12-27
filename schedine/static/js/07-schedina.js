@@ -171,6 +171,7 @@ function calcSystemPreview(code, legs, stake) {
   return { code, label: preset.label, columns: cols.length, unitStake: unit, effectiveOdds: sumMult / cols.length, maxPayout: unit * sumMult };
 }
 /* analyzeCartAI() e UI del Check IA sono in 06b-check-ia.js */
+let showFirstSlipPushPrompt = false;
 function renderSlipBox() {
   const totOdds = CART.reduce((a, x) => a * x.odds, 1);
   const stake = Math.max(0, Number(String(stakeVal).replace(",", ".")) || 0);
@@ -185,7 +186,7 @@ function renderSlipBox() {
   $("betslip").innerHTML = `
     <div class="slip-hd">
       <div class="hd-info"><div class="who">La tua schedina <span class="kind">${esc(kind)}</span></div>
-        <div class="meta">${ME ? `Saldo disponibile: ${eur(ME.bankroll)}` : "Accedi o registrati gratis con 1.000 €"}</div></div>
+        <div class="meta">${ME ? `Saldo disponibile: ${eur(ME.bankroll)}` : "Registrati gratis: 1.000 € virtuali"}</div></div>
       ${CART.length ? `<button class="seg" id="bsClear" style="margin-left:auto">Svuota</button>` : ""}
     </div>
     ${CART.length ? `<div class="bs-legs${CART.length >= 5 ? " many" : ""}">${CART.map((x, i) => {
@@ -221,8 +222,12 @@ function renderSlipBox() {
         <div class="fcol r"><div class="fk">${sysPrev ? "Vincita max" : "Vincita pot."}</div><div class="fv pot" id="bsFvPot">${eur(pot)}</div></div>
       </div>
       ${slipMsg ? `<div class="msg ${slipMsg.err ? "err" : "ok"}">${esc(slipMsg.text)}</div>` : ""}
+      ${showFirstSlipPushPrompt && !PUSH_ON ? `<div class="push-slip-prompt" id="bsPushPrompt">
+        <div class="psp-txt"><b>🔔 Vuoi gli avvisi su gol e risultati di questa schedina?</b><small>Ti avvisiamo appena segnano o quando si chiude.</small></div>
+        <div class="psp-btns"><button type="button" class="btn sm primary" id="bsPushYes">Attiva avvisi</button><button type="button" class="btn sm ghost" id="bsPushNo">Non ora</button></div>
+      </div>` : ""}
       <button type="button" class="btn primary" id="bsSubmit" style="padding:11px 16px" ${CART.length ? "" : "disabled"}>
-        ${ME ? "Gioca schedina" : "Accedi per giocare"}
+        ${ME ? "Gioca schedina" : "Registrati gratis e gioca"}
       </button>
       ${CART.length ? `<div style="display:grid;grid-template-columns:1fr auto;gap:8px">
         <button type="button" class="wa-btn wa-full" id="bsWhatsapp">${WA_SVG}<span>WhatsApp</span></button>
@@ -257,6 +262,18 @@ function renderSlipBox() {
   };
   $("bsNote").oninput = e => { noteVal = e.target.value; };
   $("bsSubmit").onclick = submitUserSlip;
+  if ($("bsPushYes")) $("bsPushYes").onclick = async () => {
+    const b = $("bsPushYes");
+    b.disabled = true;
+    showFirstSlipPushPrompt = false;
+    try { await toggleDeviceNotify(); } catch (e) {}
+    renderSlipBox();
+  };
+  if ($("bsPushNo")) $("bsPushNo").onclick = () => {
+    showFirstSlipPushPrompt = false;
+    try { localStorage.setItem("cb_push_after_slip_no", "1"); } catch (e) {}
+    renderSlipBox();
+  };
   if ($("bsWhatsapp")) $("bsWhatsapp").onclick = () => openWhatsApp(formatCartWhatsApp());
   if ($("bsCardImg")) $("bsCardImg").onclick = () => shareSlipImage({
     id: 0, bot_id: ME?.id || "bozza", bot_name: ME?.username || "La mia schedina",
@@ -269,7 +286,7 @@ function renderSlipBox() {
 }
 async function submitUserSlip() {
   if (!CART.length) return;
-  if (!ME || !AUTH) { openAuthModal("login"); return; }
+  if (!ME || !AUTH) { askSignup("giocare la tua schedina"); return; }
   const token = await ensureSession();
   if (!token) { openAuthModal("login"); return; }
   const stNum = Number(String(stakeVal).replace(",", "."));
@@ -315,6 +332,15 @@ async function submitUserSlip() {
     if (ME && Number.isFinite(Number(d.bankroll))) { ME.bankroll = Number(d.bankroll); renderAuthBar(); }
     slipMsg = { err: false, text: `Schedina #${String(d.slip_id).padStart(4, "0")} giocata! Saldo: ${eur(d.bankroll)}.` };
     await Promise.all([loadMe(), loadLeaderboard(), loadConsensus()]);
+    try {
+      const canPush = IS_NATIVE_APP || (typeof pushSupported === "function" && pushSupported());
+      const optedOut = localStorage.getItem("cb_push_after_slip_no") === "1";
+      const firstTime = Number(ME?.n || 0) <= 1 || !localStorage.getItem("cb_first_slip_push_shown");
+      if (!PUSH_ON && canPush && !optedOut && firstTime) {
+        showFirstSlipPushPrompt = true;
+        localStorage.setItem("cb_first_slip_push_shown", "1");
+      }
+    } catch (e) {}
     renderEvents(); renderSlipBox();
     if (drawerBot === ME.id) openUserDrawer(ME.id);
   } catch (err) {
@@ -332,6 +358,41 @@ function openWhatsApp(text) {
   }
   const w = window.open(url, "_blank", "noopener,noreferrer");
   if (!w) window.location.href = url;
+}
+
+function inviteUrl() {
+  const base = `${PUBLIC_URL}invito.html`;
+  return ME?.username ? `${base}?da=${encodeURIComponent(ME.username)}` : base;
+}
+function inviteMessage() {
+  const who = ME?.username ? `Sono ${ME.username}: ` : "";
+  return `⚽ ${who}ti sfido su *CombiBet*!\nParti gratis con *1.000 € virtuali* (niente soldi veri), sfida 30 agenti IA su calcio, basket e tennis reali e vediamo chi fa meglio in classifica.\n\n👉 ${inviteUrl()}`;
+}
+function openInviteModal() {
+  const m = $("shareCardModal"), body = $("shareCardBody"), title = $("shareCardTitle");
+  if (!m || !body) return;
+  if (title) title.textContent = "Invita un amico";
+  const url = inviteUrl();
+  const canShare = typeof navigator.share === "function";
+  body.innerHTML = `<div style="display:grid;gap:12px">
+    <p class="help" style="margin:0">Manda il link su WhatsApp o dove preferisci: chi entra parte gratis con <b>1.000 € virtuali</b> e vede subito l'anteprima della sfida.</p>
+    <input class="inp" id="invUrlInput" type="text" readonly value="${esc(url)}" aria-label="Link di invito">
+    <button type="button" class="wa-btn wa-full" id="invWaBtn">${WA_SVG}<span>Manda su WhatsApp</span></button>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button type="button" class="btn sm" id="invCopyBtn" style="flex:1">📋 Copia link</button>
+      ${canShare ? `<button type="button" class="btn sm" id="invNativeBtn" style="flex:1">📤 Condividi…</button>` : ""}
+    </div>
+  </div>`;
+  const inp = $("invUrlInput");
+  if (inp) inp.onclick = () => inp.select();
+  if ($("invWaBtn")) $("invWaBtn").onclick = () => openWhatsApp(inviteMessage());
+  if ($("invCopyBtn")) $("invCopyBtn").onclick = () => copyDeepLink(url, $("invCopyBtn"));
+  if ($("invNativeBtn")) $("invNativeBtn").onclick = () => {
+    navigator.share({ title: "Ti hanno sfidato su CombiBet", text: inviteMessage(), url }).catch(() => {});
+  };
+  if (m.hidden) overlayOpened();
+  m.hidden = false;
+  syncBodyLock();
 }
 
 function formatSlipWhatsApp(s) {

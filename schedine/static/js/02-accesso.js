@@ -683,7 +683,7 @@ async function finishOnboarding() {
   const tok = await ensureSession();
   if (tok) fetch(`${SB_URL}/rest/v1/rpc/finish_onboarding`, { method: "POST", headers: { ...sbHeaders(tok), "Content-Type": "application/json" }, body: "{}" }).catch(() => {});
   closeOnboarding();
-  if (activeView !== "dash") switchView("dash");
+  switchView("play");
 }
 function onbAvatarHTML() {
   const name = $("onbNick")?.value.trim() || ME?.username || "?";
@@ -862,6 +862,7 @@ window.addEventListener("popstate", () => {
   else if ($("settingsModal") && !$("settingsModal").hidden) closeSettings(true);
   else if ($("appModal") && !$("appModal").hidden) closeAppModal(true);
   else if ($("shareCardModal") && !$("shareCardModal").hidden) closeShareCardModal(true);
+  else if ($("reportModal") && !$("reportModal").hidden) closeReportModal(true);
   else if ($("pushLinkModal") && !$("pushLinkModal").hidden) closePushLinkModal(true);
   else if ($("notifModal") && !$("notifModal").hidden) closeNotifModal(true);
   else if ($("peopleModal") && !$("peopleModal").hidden) closePeopleModal(true);

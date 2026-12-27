@@ -131,7 +131,19 @@ def run_e2e():
                     stake_inp = page.locator("#bsStake")
                     if stake_inp.count() > 0:
                         stake_inp.fill("15")
-                    print("[e2e] OK Flusso 2: Gioca + 3 leg + Sistema 2/3 + Check IA")
+                    # CTA ospite in Gioca apre la registrazione
+                    bs_btn_txt = page.locator("#bsSubmit").inner_text()
+                    assert "Registrati gratis e gioca" in bs_btn_txt, f"CTA ospite inattesa: {bs_btn_txt}"
+                    page.click("#bsSubmit")
+                    page.wait_for_selector("#authModal:not([hidden])", timeout=5000)
+                    assert page.is_visible("#fUserWrap"), "La CTA ospite deve aprire signup"
+                    page.click("#authClose")
+                    # Presenza link regole.html, #setInviteBtn, #lbBench, #reportModal
+                    assert page.locator('a[href="regole.html"]').count() >= 1
+                    assert page.locator("#setInviteBtn").count() == 1
+                    assert page.locator("#lbBench").count() == 1
+                    assert page.locator("#reportModal").count() == 1
+                    print("[e2e] OK Flusso 2: Gioca + 3 leg + Sistema 2/3 + Check IA + CTA ospite")
 
                     # Flusso 3: Live + Classifica + Modelli & Calibrazione + Tema
                     page.click('#mainNav [data-view="live"]')
