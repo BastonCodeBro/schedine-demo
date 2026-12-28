@@ -31,13 +31,8 @@ function lbMoveHTML(r) {
   return m.d > 0 ? `<span class="lb-mv up" title="Salito di ${m.d} ${m.d === 1 ? "posizione" : "posizioni"}">▲${m.d}</span>`
                  : `<span class="lb-mv down" title="Sceso di ${-m.d} ${m.d === -1 ? "posizione" : "posizioni"}">▼${-m.d}</span>`;
 }
-const lowSampleLimit = () => lbPeriod === "7" ? 5 : lbPeriod === "30" ? 10 : 30;
 function lbTags(r) {
   const t = [];
-  const closed = (r.won || 0) + (r.lost || 0);
-  const minS = lowSampleLimit();
-  if (closed === 0) t.push(`<span class="lb-tag low-sample" title="Nessuna schedina refertata ancora">In attesa di dati</span>`);
-  else if (closed < minS) t.push(`<span class="lb-tag low-sample" title="Campione ridotto: servono almeno ${minS} schedine chiuse per giudicare bene">⚠️ Pochi dati (${closed})</span>`);
   if (r.inPlay) t.push(`<span class="lb-tag live"><span class="live-dot"></span>${r.inPlay} in campo</span>`);
   if (r.liveN) t.push(`<span class="lb-tag prov" title="Partita finita: il saldo è già aggiornato, il prossimo giro del motore lo conferma">⚡ ${r.liveDelta >= 0 ? "+" : "−"}${eurN(r.liveDelta)} appena refertate</span>`);
   if (r.reloads > 0) t.push(`<span class="lb-tag" title="Ha usato la ricarica salva-bancarotta">♻️ Ricaricato</span>`);
@@ -129,9 +124,8 @@ function renderCalibration() {
         ${bots.map(b => {
           const clvTxt = b.clv != null ? `${b.clv > 0 ? "+" : ""}${Number(b.clv).toFixed(2)}%` : "—";
           const clvCls = b.clv != null ? (b.clv > 0 ? "pos" : b.clv < 0 ? "neg" : "") : "";
-          const lowTag = (b.clv_n || 0) < 30 ? ` <span class="lb-tag low-sample">pochi dati</span>` : "";
           return `<tr><td><button type="button" class="name-link" data-cal-bot="${esc(b.id)}">${esc(b.name)}</button></td>
-            <td class="r ${clvCls}"><b>${clvTxt}</b></td><td class="r">${b.clv_n || 0}${lowTag}</td>
+            <td class="r ${clvCls}"><b>${clvTxt}</b></td><td class="r">${b.clv_n || 0}</td>
             <td class="r ${sgn(b.roi)}">${pct(b.roi)}</td><td class="r">${Math.round(b.win_rate || 0)}%</td></tr>`;
         }).join("")}</table>`
     : `<div class="empty">Nessun dato CLV disponibile al momento.</div>`;

@@ -1462,8 +1462,7 @@ a.set-row { text-decoration: none; }
 .ios-ic { flex: 0 0 34px; width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; background: var(--card); color: var(--brand); border: 1px solid var(--line); }
 [data-bmk].on { background: color-mix(in srgb, var(--brand) 14%, var(--card)); border-color: var(--brand); color: var(--brand); }
 
-/* --- roadmap dic 2026: benchmark, pochi dati, push prima schedina, segnala, elimina account --- */
-.lb-tag.low-sample { background: color-mix(in srgb, var(--warn, #d97706) 14%, var(--card)); color: var(--warn, #b45309); border: 1px solid color-mix(in srgb, var(--warn, #d97706) 32%, transparent); }
+/* --- roadmap dic 2026: benchmark, push prima schedina, segnala, elimina account --- */
 .lb-bench { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 12px; padding: 10px 14px; border-radius: 12px; border: 1px dashed var(--line); background: var(--card); font-size: 13px; color: var(--muted); }
 .lb-bench b { color: var(--ink); }
 .lb-bench-vals { white-space: nowrap; }
