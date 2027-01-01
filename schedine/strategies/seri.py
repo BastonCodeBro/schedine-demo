@@ -15,7 +15,10 @@ from .base import (
     _short_combo,
     _unique_by_event,
     news_adj,
+    odds_age,
 )
+from ..intel import news_delta
+from .decision import MIN_EV, PEN_SCALE
 
 
 def _is_multi_sport_mkt(c, soccer_mkts):
@@ -38,9 +41,6 @@ class Marco(Bot):
     daily_max = 3
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
-        age = ctx.get("oa_age_h", 99)
-        if age > 28:
-            return []
         mcache = {}
         dossiers = ctx.get("dossiers") or {}
         pool = []
@@ -48,6 +48,9 @@ class Marco(Bot):
             if not c.sharp or not _is_multi_sport_mkt(c, ("1X2", "DNB", "OU1.5", "OU2.5", "OU3.5")):
                 continue
             if c.event["id"] in used or not _eligible_event(c.event, ctx):
+                continue
+            age = odds_age(c, ctx)
+            if age > 28:
                 continue
             price, book = c.best(exclude=SHARP_BOOKS + (DK,))
             if not price or not 1.35 <= price <= 3.60:
@@ -62,7 +65,8 @@ class Marco(Bot):
             if not ok:
                 continue
             d, item = news_adj(c, ctx)
-            if age > 12 and d < 0.01:
+            # quote di mezza giornata fa: valgono solo se confrontate col mercato di adesso (oddsapi.refresh)
+            if age > 12 and d < 0.01 and c.market not in ((c.event.get("extra") or {}).get("oa_checked") or ()):
                 continue
             dos = dossiers.get(c.event["id"])
             mp = _model_prob(c, ctx, mcache)
@@ -307,9 +311,11 @@ class Luca(Bot):
             g_ok, g_pen, _ = dossier_guardrail(dos, item, c.market, c.sel, c.odds, model_p=mp, market_p=market_p)
             if not g_ok:
                 continue
-            p = 0.72 * market_p + 0.28 * mp + d
+            # il modello sceglie dove guardare; nel prezzo pesa solo quanto si e' guadagnato sui risultati
+            w = float((ctx.get("decision_cal") or {}).get("dixon_weight") or 0.0)
+            p = (1.0 - w) * market_p + w * mp + d
             ev = p * c.odds - 1
-            if ev >= 0.032 + ev_pen + g_pen and p >= 0.38:
+            if ev >= MIN_EV + PEN_SCALE * (ev_pen + g_pen) and p >= 0.38:
                 pool.append((ev, gap, p, sm, c))
         pool.sort(key=lambda x: x[0], reverse=True)
         picks = _unique_by_event(pool, lambda x: x[4])[:6]
@@ -407,9 +413,10 @@ class Andrea(Bot):
                 continue
             if not self._news_direction_ok(item, c.market, c.sel):
                 continue
-            d, _ = news_adj(c, ctx)
-            if d < 0.02:
+            # la notizia decide dove guardare (effetto pieno); nel prezzo pesa solo quanto si e' guadagnata (news_adj)
+            if news_delta(c.event, item, ctx.setdefault("news_cache", {})).get(c.market, {}).get(c.sel, 0.0) < 0.02:
                 continue
+            d, _ = news_adj(c, ctx)
             ok, ev_pen, sm = _learn(ctx, self.id, c)
             if not ok:
                 continue
@@ -423,9 +430,9 @@ class Andrea(Bot):
             move = mv.get(c.sel, 0.0) / 100.0 if c.market == "1X2" else 0.0
             p = base_p + d * (0.65 if move > 0.02 else 1.0)
             ev = p * c.odds - 1
-            if ev >= 0.025 + ev_pen + g_pen:
+            if ev >= MIN_EV + PEN_SCALE * (ev_pen + g_pen):
                 c, p, ev, sm = _express(self.id, c, p, ev, sm, ctx, mcache, odds_rng=(1.45, 4.00),
-                                        p_rng=(0.24, 0.80), min_ev=0.025, max_ratio=1.6)
+                                        p_rng=(0.24, 0.80), min_ev=MIN_EV, max_ratio=1.6)
                 pool.append((ev, d, item, sm, c))
         pool.sort(key=lambda x: (x[0], x[1]), reverse=True)
         picks = _unique_by_event(pool, lambda x: x[4])[:8]

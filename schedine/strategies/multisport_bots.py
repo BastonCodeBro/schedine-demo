@@ -65,7 +65,7 @@ class Kobe(Bot):
                 gap = p_dec - p_mkt
                 if not 0.022 <= gap <= 0.18:
                     continue
-                w = 0.36 * (1.0 - 0.30 * trap)
+                w = dec_weight(ctx, c.market, sp) * (1.0 - 0.30 * trap)
                 p_final = (1.0 - w) * p_mkt + w * p_dec
             else:
                 # Senza Decision 2 gioca solo con bookmaker sharp reale e margine netto
@@ -89,7 +89,8 @@ class Kobe(Bot):
             if not g_ok:
                 continue
             ev = p_final * c.odds - 1.0
-            min_ev = (0.028 if c.real else 0.045) + ev_pen + g_pen
+            # col peso misurato il valore non e' gonfiato: con la lettura di Decision 2 basta che non sia negativo
+            min_ev = MIN_EV + PEN_SCALE * (ev_pen + g_pen) if dec else 0.028 + ev_pen + g_pen
             if ev >= min_ev and p_final >= 0.38:
                 pool.append((ev, clarity, p_final, trap, sm, c))
 
@@ -100,10 +101,10 @@ class Kobe(Bot):
             return []
 
         out = []
-        # 1) Se c'e' un super-pick (EV >= 4.5%, bassa trappola, quota reale): singola mirata
+        # 1) Se c'e' un super-pick (EV >= 2%, bassa trappola, quota reale): singola mirata
         top = picks[0]
         rest = picks
-        if top[0] >= 0.045 and top[3] <= 0.40 and top[5].real:
+        if top[0] >= 0.02 and top[3] <= 0.40 and top[5].real:
             c = top[5]
             kelly = max(0.0, top[0] / max(0.25, c.odds - 1.0))
             stake = _round_stake(bankroll * min(0.022, max(0.006, kelly * 0.25 * top[4])))
@@ -166,7 +167,7 @@ class Martina(Bot):
                 gap = p_dec - p_mkt
                 if not 0.025 <= gap <= 0.18:
                     continue
-                w = 0.35 * (1.0 - 0.30 * trap)
+                w = dec_weight(ctx, c.market, sp) * (1.0 - 0.30 * trap)
                 p_final = (1.0 - w) * p_mkt + w * p_dec
             else:
                 p_final = c.sharp
@@ -179,7 +180,7 @@ class Martina(Bot):
             if not g_ok:
                 continue
             ev = p_final * c.odds - 1.0
-            min_ev = (0.026 if c.real else 0.042) + ev_pen + g_pen
+            min_ev = MIN_EV + PEN_SCALE * (ev_pen + g_pen) if dec else 0.026 + ev_pen + g_pen
             if ev >= min_ev and p_final >= 0.40:
                 surf = dos.get("surface") or (c.event.get("extra") or {}).get("surface") or "Hard"
                 pool.append((ev, clarity, p_final, trap, sm, surf, c))
@@ -193,7 +194,7 @@ class Martina(Bot):
         out = []
         top = picks[0]
         rest = picks
-        if top[0] >= 0.045 and top[3] <= 0.38:
+        if top[0] >= 0.02 and top[3] <= 0.38:
             c = top[6]
             kelly = max(0.0, top[0] / max(0.25, c.odds - 1.0))
             stake = _round_stake(bankroll * min(0.020, max(0.006, kelly * 0.25 * top[4])))
@@ -266,8 +267,7 @@ class Fabio(Bot):
                 gap = p_dec - p_mkt
                 if not 0.022 <= gap <= 0.16:
                     continue
-                # sul calcio il peso di Decision 2 e' quello misurato sui risultati; basket e tennis non hanno ancora dati
-                w = dec_weight(ctx, c.market) if sp == "soccer" else 0.34 * (1.0 - 0.30 * trap)
+                w = dec_weight(ctx, c.market, sp) * (1.0 if sp == "soccer" else 1.0 - 0.30 * trap)
                 p_final = (1.0 - w) * p_mkt + w * p_dec
             else:
                 p_final = c.sharp
@@ -281,8 +281,7 @@ class Fabio(Bot):
             if not g_ok:
                 continue
             ev = p_final * c.odds - 1.0
-            min_ev = (MIN_EV + PEN_SCALE * (ev_pen + g_pen) if sp == "soccer" and dec
-                      else (0.028 if c.real else 0.045) + ev_pen + g_pen)
+            min_ev = MIN_EV + PEN_SCALE * (ev_pen + g_pen) if dec else (0.028 if c.real else 0.045) + ev_pen + g_pen
             if ev >= min_ev and p_final >= 0.42:
                 by_sport[sp].append((ev, clarity, p_final, sm, sp, c))
 

@@ -207,6 +207,7 @@ schedine/
   dossier.py                    Dossier Partita condiviso e guardrail anti-assurdita'
   model.py                      modello statistico Dixon-Coles (Luca e stime)
   learning.py                   calibrazione probabilita' e torneo dei modelli (Vera)
+  ../scripts/banco_prova.py     banco di prova su partite passate: xG, pesi e quote vecchie (dati pubblici, niente IA)
   model_rank.py                 classifica dinamica modelli IA gratuiti (OpenRouter/Groq/NVIDIA)
   ai_agent.py                   client Gemini/Gemma + fallback gratuito e agente IA Sofia
   decision_agent.py             client Gemini Decision 2: 3 letture per partita, calibrazione, commenti e notizie

@@ -289,12 +289,11 @@ def blend_estimated_odds_with_decision(ev, dec, *, decision_cal=None, ratings=No
     b1 = base_mp["1X2"]
 
     dcal = decision_cal if isinstance(decision_cal, dict) else {}
-    w_base = float(dcal["blend_weight"]) if dcal.get("blend_weight") is not None else 0.38
-    # Contro il solo Elo (non un bookmaker sharp) il Decision Model calibrato merita peso leggermente piu' alto
-    w_ai = min(0.50, max(0.28, w_base + 0.08))
+    # Qui il confronto e' col modello statistico, non con un bookmaker: pesa quanto lo ha battuto sui risultati
+    w_ai = float(dcal["decision_vs_dixon"]) if dcal.get("decision_vs_dixon") is not None else 0.46
     clarity = float((dec.get("checks") or {}).get("data_clarity") or 1.2)
     if clarity >= 2.0:
-        w_ai = min(0.55, w_ai + 0.08)
+        w_ai = min(0.85, w_ai + 0.08)
     elif clarity < 1.0:
         w_ai = max(0.22, w_ai - 0.12)
 

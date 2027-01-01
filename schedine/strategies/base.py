@@ -216,6 +216,12 @@ def price_ok(bot_id, c):
     return floor is None or c.event.get("provider") == "sim" or price_value(c) >= floor
 
 
+def odds_age(c, ctx):
+    """Ore da quando sono state scaricate le quote dei bookmaker europei di questa partita."""
+    age = (c.event.get("extra") or {}).get("oa_age_h")
+    return float(ctx.get("oa_age_h", 99) if age is None else age)
+
+
 def _learn(ctx, bot_id, c):
     if not price_ok(bot_id, c):
         return False, 0.0, 1.0

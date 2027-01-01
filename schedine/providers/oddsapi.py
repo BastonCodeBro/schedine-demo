@@ -7,6 +7,7 @@ dando la precedenza ai campionati con partite che non hanno nessuna quota vera.
 """
 import difflib
 import json
+import math
 import re
 import time
 import unicodedata
@@ -72,6 +73,13 @@ DAY_MAX = 70             # al massimo per giorno, per non bruciare il mese in du
 
 EXCHANGES = {"betfair_ex_eu", "betfair_ex_uk", "betfair_ex_au", "matchbook", "smarkets"}
 EXCHANGE_FEE = 0.05
+
+# The Odds API si scarica una volta al giorno, le quote ESPN (DraftKings) a ogni giro. Una quota vecchia sembra un affare
+# quando il mercato si e' gia' mosso: sulle 13.473 partite del banco di prova il "valore" visto cosi' rendeva +6,3% alla
+# quota vecchia e -0,8% a quella nuova, e la variazione andava seguita per intero (scripts/banco_prova.py).
+OLD_AFTER_H = 24         # oltre, se ci sono quote nuove quelle vecchie si scartano
+MOVE_MIN = 0.004         # variazioni piu' piccole sono arrotondamenti
+MOVE_MAX = 0.06          # un salto cosi' (notizia, infortunio) rende inutile la fotografia: si scarta
 
 _STOP = {"fc", "cf", "ac", "sc", "afc", "club", "calcio", "de", "the", "cd", "ssc", "as", "us", "sv", "vfb", "vfl", "1."}
 
@@ -218,12 +226,94 @@ def _budget(db, rem, now_dt):
     return max(0, min(rem - RESERVE, per_day - used_today)), used_today
 
 
+def _live_fair(odds):
+    """Probabilita' senza margine delle quote in tempo reale di una partita (senza stime del modello)."""
+    from ..markets import EST_BOOK, consensus_probabilities
+    clean = {m: {s: {b: p for b, p in books.items() if b != EST_BOOK} for s, books in sels.items()}
+             for m, sels in (odds or {}).items()}
+    fair = consensus_probabilities({m: s for m, s in clean.items() if all(s.values())})
+    return {m: {s: round(p, 4) for s, p in sels.items()} for m, sels in fair.items() if len(sels) > 1}
+
+
+def _shift(prices, k):
+    """Quote di un bookmaker le cui probabilita' senza margine (power_novig) si spostano di 1/k, nessuna sopra l'originale.
+    Con prezzi p^-e il metodo restituisce p qualunque sia e: si prende l'e piu' grande che non alza nessuna quota."""
+    from ..markets import power_novig
+    fair = power_novig(prices)
+    if not fair:
+        return {s: round(p * min(1.0, k[s]), 2) for s, p in prices.items()}
+    new = {s: p / k[s] for s, p in fair.items()}
+    tot = sum(new.values())
+    new = {s: min(0.995, p / tot) for s, p in new.items()}
+    e = min(1.0, min(math.log(prices[s]) / -math.log(p) for s, p in new.items()))
+    return {s: max(1.01, min(prices[s], round(p ** -e, 2))) for s, p in new.items()}
+
+
+def refresh(odds, ref, fair, age_h):
+    """Quote scaricate `age_h` ore fa, riportate al mercato di adesso. `ref` e `fair` sono le probabilita' delle quote
+    in tempo reale di allora e di adesso. Restituisce (quote, mercati confrontati col prezzo di adesso).
+
+    Le quote piu' vecchie di un giorno si scartano se ce ne sono di nuove. Le altre si spostano quanto si e' mosso il
+    mercato, mai sopra il valore visto davvero: quella quota si potrebbe giocare senza che nessuno l'abbia offerta. Per
+    Pinnacle ed exchange, che fanno da prezzo giusto, le probabilita' senza margine seguono il mercato alla pari (_shift). Se una linea e' cambiata o il mercato e' saltato, cio' che non si puo'
+    verificare si scarta."""
+    if not fair:
+        return odds, []  # nessuna quota nuova con cui confrontarle
+    if age_h > OLD_AFTER_H:
+        return {}, []
+    out, checked, unknown, jumped = {}, [], {}, False
+    for mkt, sels in odds.items():
+        now, then = fair.get(mkt) or {}, (ref or {}).get(mkt) or {}
+        if then and not now:
+            continue  # allora c'era, adesso no: la linea si e' spostata
+        if not all(s in now and then.get(s) for s in sels):
+            unknown[mkt] = sels
+            continue
+        move = {s: now[s] - then[s] for s in sels}
+        if max(abs(v) for v in move.values()) > MOVE_MAX:
+            jumped = True
+            continue
+        checked.append(mkt)
+        k = {s: then[s] / now[s] if abs(move[s]) >= MOVE_MIN else 1.0 for s in sels}
+        out[mkt] = {s: {b: max(1.01, round(p * min(1.0, k[s]), 2)) for b, p in books.items()} for s, books in sels.items()}
+        for b in {b for books in sels.values() for b in books if b == "Pinnacle" or "(exchange)" in b}:
+            if all(b in books for books in sels.values()) and any(v != 1.0 for v in k.values()):
+                for s, p in _shift({s: books[b] for s, books in sels.items()}, k).items():
+                    out[mkt][s][b] = p
+    if not jumped:
+        out.update(unknown)
+    return out, checked
+
+
+def _current(cache, espn_events, now_ts, log):
+    """Le quote in cache adatte ad adesso, per partita; segna sull'evento quanto sono vecchie e cosa e' stato verificato."""
+    out, dropped, moved = {}, 0, 0
+    at, ref = cache.get("at") or {}, cache.get("ref") or {}
+    saved = cache.get("odds") or {}
+    for ev in espn_events:
+        odds = saved.get(ev["id"])
+        if not odds:
+            continue
+        age_h = (now_ts - float(at.get(ev["id"]) or 0)) / 3600.0
+        fresh, checked = refresh(odds, ref.get(ev["id"]), _live_fair(ev.get("odds")), age_h)
+        dropped += len(odds) - len(fresh)
+        moved += sum(1 for m in checked if fresh[m] != odds[m])
+        if fresh:
+            out[ev["id"]] = fresh
+            if isinstance(ev.get("extra"), dict):
+                ev["extra"]["oa_age_h"] = round(min(age_h, 999.0), 1)
+                ev["extra"]["oa_checked"] = checked
+    if dropped or moved:
+        log(f"[odds-api] quote del giorno: {moved} mercati spostati con la variazione, {dropped} scartati perche' superati")
+    return out
+
+
 def fetch_daily(db, key, espn_events, log=print):
     """Scarica le quote multi-bookmaker dei campionati coperti da The Odds API e le abbina agli eventi ESPN.
 
     Un giro al mattino (e uno al pomeriggio nel fine settimana se resta budget). I campionati si scelgono a
     priorita': prima quelli con partite senza nessuna quota vera, poi quelli con piu' partite. Le quote gia'
-    scaricate restano valide finche' la partita non comincia. Restituisce {id_evento_espn: odds}.
+    scaricate si aggiornano con la variazione del mercato o si scartano (refresh). Restituisce {id_evento_espn: odds}.
     """
     now_dt = datetime.now(timezone.utc)
     today = now_dt.strftime("%Y-%m-%d")
@@ -233,7 +323,10 @@ def fetch_daily(db, key, espn_events, log=print):
         cache = {"v": 4, "odds": {}, "ko": {}, "date": None, "slot": None}
     ko_map = cache.get("ko") or {}
     cache["odds"] = {k: v for k, v in (cache.get("odds") or {}).items() if ko_map.get(k, "9") > now_iso}
-    cache["ko"] = {k: v for k, v in ko_map.items() if k in cache["odds"]}
+    for part in ("ko", "at", "ref"):  # at = quando e' stata scaricata, ref = quote in tempo reale di quel momento
+        cache[part] = {k: v for k, v in (cache.get(part) or {}).items() if k in cache["odds"]}
+    for k in cache["odds"]:  # quote salvate prima che si segnasse la data: vale quella dell'ultimo scaricamento
+        cache["at"].setdefault(k, float(cache.get("t") or 0))
     hour, wd = now_dt.hour, now_dt.weekday()
     month = now_dt.strftime("%Y-%m")
     try:
@@ -313,6 +406,8 @@ def fetch_daily(db, key, espn_events, log=print):
                     if conv:
                         cache["odds"][best["id"]] = conv
                         cache["ko"][best["id"]] = best["kickoff"][:16]
+                        cache["at"][best["id"]] = now_dt.timestamp()
+                        cache["ref"][best["id"]] = _live_fair(best.get("odds"))
                         matched += 1
         if spent > 0:
             db.set_meta("oa_spent", {"date": today, "n": used_today + spent})
@@ -321,4 +416,4 @@ def fetch_daily(db, key, espn_events, log=print):
         log(f"[odds-api] {downloaded} campionati scaricati ({spent} crediti, oggi {used_today + spent}), "
             f"{matched} partite abbinate, {len(order) - downloaded} rimandati per budget; "
             f"crediti rimasti {db.get_meta('api_remaining')}")
-    return cache.get("odds", {})
+    return _current(cache, espn_events, now_dt.timestamp(), log)

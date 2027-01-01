@@ -79,10 +79,13 @@ MIN_EV = 0.0             # col peso vero del Decision Model il valore non e' piu
 PEN_SCALE = 0.3          # le penalita' di apprendimento e guardrail erano tarate sul valore gonfiato
 
 
-def dec_weight(ctx, market):
-    """Quanto pesa davvero il Decision Model accanto al mercato, imparato dai risultati (learning._blend_weights)."""
+def dec_weight(ctx, market, sport="soccer"):
+    """Quanto pesa davvero il Decision Model accanto al mercato, imparato dai risultati (learning._blend_weights).
+    Basket e tennis hanno il loro peso: quello del calcio non dice nulla su di loro."""
     from ..learning import BLEND_PRIOR
     dcal = ctx.get("decision_cal") or {}
+    if sport in ("basketball", "tennis"):
+        return float((dcal.get("blend_by_sport") or {}).get(sport, BLEND_PRIOR))
     w = (dcal.get("blend_by_market") or {}).get(_conf_key(market))
     if w is None:
         w = dcal.get("blend_weight")
@@ -182,7 +185,7 @@ class Davide(Bot):
                 continue
 
             mp = _model_prob(c, ctx, mcache) if sp == "soccer" else None
-            w_eff = dec_weight(ctx, c.market) * (1.0 - 0.35 * trap_prob)
+            w_eff = dec_weight(ctx, c.market, sp) * (1.0 - 0.35 * trap_prob)
             p_final = (1.0 - w_eff) * p_mkt + w_eff * p_dec
 
             ok, ev_pen, sm = _learn(ctx, self.id, c)

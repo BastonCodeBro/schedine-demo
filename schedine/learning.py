@@ -324,6 +324,9 @@ def summary_for_ai(db, bot_id="ia"):
 _intel_cal_cache = {}
 
 
+NEWS_PRIOR, NEWS_PRIOR_N = 0.20, 100
+
+
 def intel_calibration(db):
     """Misura sui risultati reali il miglioramento medio di Brier Score delle stime di Gemini sulle notizie,
     usando la stessa trasformazione esponenziale di intel.news_delta e lo storico preservato prima del prune."""
@@ -346,7 +349,7 @@ def intel_calibration(db):
            WHERE COALESCE(e.score_json, i.score_json) IS NOT NULL"""
     )
     samples, hits = 0, 0
-    brier_gain_sum = 0.0
+    brier_gain_sum = num = den = 0.0
     for r in rows:
         try:
             it = json.loads(r["data"] or "{}")
@@ -373,29 +376,27 @@ def intel_calibration(db):
         brier_adj = sum((adj[k] - (1.0 if k == res else 0.0)) ** 2 for k in ("1", "X", "2"))
         samples += 1
         brier_gain_sum += (brier_base - brier_adj)
+        for k in ("1", "X", "2"):
+            num += ((1.0 if k == res else 0.0) - base[k]) * (adj[k] - base[k])
+            den += (adj[k] - base[k]) ** 2
         if brier_adj < brier_base:
             hits += 1
     if samples < 20:
-        out_ic = {"samples": samples, "hits": hits, "hit_rate": None, "brier_gain": None, "scale": 1.0, "prompt_note": ""}
+        out_ic = {"samples": samples, "hits": hits, "hit_rate": None, "brier_gain": None, "scale": NEWS_PRIOR, "prompt_note": ""}
         with _cache_lock:
             _intel_cal_cache.clear()
             _intel_cal_cache[ck] = out_ic
         return out_ic
     rate = hits / samples
     mean_gain = brier_gain_sum / samples  # > 0 significa che le notizie migliorano il mercato
-    if mean_gain <= 0.0:
-        # Peggiora o pareggia il mercato: riduce l'impatto fino ad azzerarlo (0.0)
-        scale = round(max(0.0, 0.85 + mean_gain * 45.0), 2)
-    elif mean_gain < 0.002:
-        scale = 1.0
-    else:
-        scale = round(min(1.25, 1.0 + (mean_gain - 0.002) * 20.0), 2)
+    # Le notizie pesano quanto si sono guadagnate sui risultati: si parte da poco (molte sono gia' nelle quote)
+    scale = _earned_weight(num, den, samples, NEWS_PRIOR, NEWS_PRIOR_N, 1.0)
     note = ""
-    if scale < 0.85:
+    if mean_gain <= 0.0:
         note = (f"\nCALIBRAZIONE STORICA: finora le tue stime non stanno battendo il mercato "
                 f"(delta Brier {mean_gain:+.4f}, hit {rate * 100:.0f}% su {samples} gare). "
                 f"Sii molto piu' selettivo e metti 0 quando l'impatto e' gia' nelle quote o dubbio.")
-    elif scale > 1.08:
+    elif mean_gain >= 0.002:
         note = (f"\nCALIBRAZIONE STORICA: le tue stime stanno migliorando il mercato "
                 f"(delta Brier {mean_gain:+.4f}, hit {rate * 100:.0f}% su {samples} gare). Continua con lo stesso rigore.")
     out_ic = {
@@ -424,7 +425,7 @@ _DEC_BIN = {"OU1.5": "Over", "OU2.5": "Over", "OU3.5": "Over", "GGNG": "GG",
 _DEC_MIN_FIT = 30      # partite refertate necessarie per stimare una correzione
 _DEC_SHRINK = 60       # piu' partite = piu' fiducia nella correzione stimata (n / (n + 60))
 _dec_cache = {}
-_CAL_VERSION = 2       # aumentarlo quando cambia il calcolo: i risultati salvati nel database si rifanno
+_CAL_VERSION = 3       # aumentarlo quando cambia il calcolo: i risultati salvati nel database si rifanno
 _CAL_REFRESH = 6 * 3600
 
 
@@ -580,6 +581,47 @@ BLEND_PRIOR_N = 300     # quante partite "vale" il peso di partenza
 BLEND_MAX = 0.40
 
 
+def _earned_weight(num, den, n, prior, prior_n, cap):
+    """Peso che avrebbe minimizzato l'errore (Brier) sulle partite refertate, ristretto verso quello di partenza."""
+    best = min(1.0, max(0.0, num / den)) if den > 0 else prior
+    return round(min(cap, (n * best + prior_n * prior) / (n + prior_n)), 3)
+
+
+def _pair_weight(pairs, prior, prior_n=BLEND_PRIOR_N, cap=BLEND_MAX):
+    """_earned_weight da [(probabilita' di base, probabilita' dell'altro modello, esito)]."""
+    num = den = 0.0
+    for base, other, hit in pairs:
+        for s in base:
+            diff = float(other[s]) - float(base[s])
+            num += ((1.0 if s == hit else 0.0) - float(base[s])) * diff
+            den += diff * diff
+    return _earned_weight(num, den, len(pairs), prior, prior_n, cap)
+
+
+def _extra_weights(samples, oos, all_samples):
+    """Quanto pesano, misurati sui risultati: il Decision Model su basket e tennis, Dixon-Coles accanto alle quote
+    (parte da zero: nel banco di prova non aggiunge nulla) e il Decision Model rispetto a Dixon-Coles dove le quote mancano."""
+    sport = {"basketball": [], "tennis": []}
+    for d, o in samples:
+        m, q = (d.get("market_snap") or {}).get("ML") or {}, (d.get("probs") or {}).get("ML") or {}
+        # solo contro quote di bookmaker veri (market_real si salva dall'1/1/2027; senza, il dato non si usa)
+        if d.get("sport") in sport and d.get("market_real") and o["1X2"] != "X" and all(s in m and s in q for s in ("1", "2")):
+            sport[d["sport"]].append(({s: m[s] for s in ("1", "2")}, q, o["1X2"]))
+    one = ("1", "X", "2")
+    dix, est = [], []
+    for d, o in all_samples:
+        m, x = (d.get("market_snap") or {}).get("1X2") or {}, (d.get("model_snap") or {}).get("1X2") or {}
+        if d.get("market_real") is not False and all(s in m and s in x for s in one):
+            dix.append(({s: m[s] for s in one}, x, o["1X2"]))
+    for (d, o), p in zip(samples, oos):
+        x, q = (d.get("model_snap") or {}).get("1X2") or {}, (p or {}).get("1X2") or {}
+        if all(s in x and s in q for s in one):
+            est.append(({s: x[s] for s in one}, q, o["1X2"]))
+    return {"blend_by_sport": {k: _pair_weight(v, BLEND_PRIOR) for k, v in sport.items()},
+            "dixon_weight": _pair_weight(dix, 0.0), "decision_vs_dixon": _pair_weight(est, 0.38, cap=0.85),
+            "weights_n": {**{k: len(v) for k, v in sport.items()}, "dixon": len(dix), "decision_vs_dixon": len(est)}}
+
+
 def _blend_weights(samples, oos):
     """Peso da dare al Decision Model accanto alle quote, per mercato: quello che avrebbe minimizzato l'errore
     (Brier) sulle partite refertate con probabilita' calibrate fuori campione, ristretto verso BLEND_PRIOR."""
@@ -598,8 +640,7 @@ def _blend_weights(samples, oos):
                 diff = float(q[s]) - float(m[s])
                 num += ((1.0 if s == hit else 0.0) - float(m[s])) * diff
                 den += diff * diff
-        best = min(1.0, max(0.0, num / den)) if den > 0 else BLEND_PRIOR
-        out[mkt] = round(min(BLEND_MAX, (n * best + BLEND_PRIOR_N * BLEND_PRIOR) / (n + BLEND_PRIOR_N)), 3)
+        out[mkt] = _earned_weight(num, den, n, BLEND_PRIOR, BLEND_PRIOR_N, BLEND_MAX)
     return out
 
 
@@ -783,6 +824,8 @@ def decision_calibration(db):
     # Il peso si impara solo dalle partite del modello attivo (una versione nuova riparte dal peso prudente)
     blend_by_market = _blend_weights(samples, oos_ens) if bench_model == active and n >= 30 else {}
     blend_w = blend_by_market.get("1X2", BLEND_PRIOR)
+    active_samples = samples if bench_model == active else []
+    extra_w = _extra_weights(active_samples, oos_ens if active_samples else [], [s for v in by_model_samples.values() for s in v])
     # brier_blend calcolato sul vero blend calibrato con blend_w
     b_bl = sum(
         _brier_1x2({k: blend_w * float(pc[k]) + (1.0 - blend_w) * float(pm[k]) for k in ("1", "X", "2")}, res)
@@ -834,6 +877,7 @@ def decision_calibration(db):
         "beats_market_pct": round(100.0 * beats / n, 1),
         "blend_weight": blend_w,
         "blend_by_market": blend_by_market,
+        **extra_w,
         "bins": bins_out,
         "views": views_out,
         "calibration": calibration,

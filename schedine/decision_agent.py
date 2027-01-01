@@ -1237,6 +1237,13 @@ def calibrate_all(decisions, cal):
     return {eid: apply_calibration(rec, cal) for eid, rec in (decisions or {}).items()}
 
 
+def _has_real_price(ev):
+    """Il prezzo di mercato salvato viene da un bookmaker vero? Battere una nostra stima non vuol dire battere il mercato."""
+    from .markets import EST_BOOK
+    main = (ev.get("odds") or {}).get("1X2" if _sport_of(ev) == "soccer" else "ML") or {}
+    return any(b != EST_BOOK for books in main.values() for b in books)
+
+
 def _market_snap(ev):
     """Snapshot delle probabilita' di mercato (preferendo Pinnacle/exchange su mercati esclusivi) per il benchmark Brier."""
     odds = ev.get("odds") or {}
@@ -1296,6 +1303,7 @@ def _record(ev, dos, views, model):
         "has_lineups": has_lineups(dos),
         "eval_h": round((ko - time.time()) / 3600, 2) if ko else None,
         "market_snap": _market_snap(ev),
+        "market_real": _has_real_price(ev),
         "model_snap": dos.get("model_probs") or {},
     }
 

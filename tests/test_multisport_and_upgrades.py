@@ -212,31 +212,31 @@ class TestMultisportAndUpgrades(unittest.TestCase):
             {
                 "id": "espn-nba-101", "provider": "sim", "sport": "basketball", "league_key": "nba",
                 "league": "NBA", "country": "USA", "home": "Boston Celtics", "away": "Chicago Bulls",
-                "kickoff": ko, "odds": {"ML": {"1": {"Pinnacle": 1.68}, "2": {"Pinnacle": 2.35}}},
+                "kickoff": ko, "odds": {"ML": {"1": {"Pinnacle": 1.68, "Bet365": 1.75}, "2": {"Pinnacle": 2.35}}},
                 "extra": {"sport": "basketball"},
             },
             {
                 "id": "espn-nba-102", "provider": "sim", "sport": "basketball", "league_key": "nba",
                 "league": "NBA", "country": "USA", "home": "Denver Nuggets", "away": "Utah Jazz",
-                "kickoff": ko, "odds": {"ML": {"1": {"Pinnacle": 1.72}, "2": {"Pinnacle": 2.25}}},
+                "kickoff": ko, "odds": {"ML": {"1": {"Pinnacle": 1.72, "Bet365": 1.79}, "2": {"Pinnacle": 2.25}}},
                 "extra": {"sport": "basketball"},
             },
             {
                 "id": "espn-atp-201", "provider": "sim", "sport": "tennis", "league_key": "atp",
                 "league": "ATP Doha", "country": "ATP", "home": "Jannik Sinner", "away": "Alex de Minaur",
-                "kickoff": ko, "odds": {"ML": {"1": {"Pinnacle": 1.55}, "2": {"Pinnacle": 2.65}}},
+                "kickoff": ko, "odds": {"ML": {"1": {"Pinnacle": 1.55, "Bet365": 1.62}, "2": {"Pinnacle": 2.65}}},
                 "extra": {"sport": "tennis", "surface": "Hard"},
             },
             {
                 "id": "espn-atp-202", "provider": "sim", "sport": "tennis", "league_key": "atp",
                 "league": "ATP Doha", "country": "ATP", "home": "Carlos Alcaraz", "away": "Andrey Rublev",
-                "kickoff": ko, "odds": {"ML": {"1": {"Pinnacle": 1.62}, "2": {"Pinnacle": 2.45}}},
+                "kickoff": ko, "odds": {"ML": {"1": {"Pinnacle": 1.62, "Bet365": 1.69}, "2": {"Pinnacle": 2.45}}},
                 "extra": {"sport": "tennis", "surface": "Hard"},
             },
             {
                 "id": "espn-soc-301", "provider": "sim", "sport": "soccer", "league_key": "730",
                 "league": "Serie A", "country": "Italia", "home": "Inter", "away": "Verona",
-                "kickoff": ko, "odds": {"1X2": {"1": {"Pinnacle": 1.60}, "X": {"Pinnacle": 4.2}, "2": {"Pinnacle": 6.0}}},
+                "kickoff": ko, "odds": {"1X2": {"1": {"Pinnacle": 1.60, "Bet365": 1.68}, "X": {"Pinnacle": 4.2}, "2": {"Pinnacle": 6.0}}},
                 "extra": {"sport": "soccer"},
             },
         ]

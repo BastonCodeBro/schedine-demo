@@ -9,6 +9,9 @@ Calcola per ogni squadra abbinata:
   - xpts (punti attesi stagionali da Poisson su HxG/AxG) e xpts_diff = pts - xpts (fortuna/sfortuna)
   - shots5, shots_a5, sot5, sot_a5, corners5, corners_a5, cards5
   - profilo arbitri (media gol e cartellini)
+
+Gli xG di ogni partita finiscono anche nella tabella `results` (link_xg): li usa il modello statistico, che coi soli
+gol prevede peggio (scripts/banco_prova.py: log loss -0,006 su 2.210 partite, tre errori standard).
 """
 import csv
 import io
@@ -18,7 +21,7 @@ import time
 import unicodedata
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from .oddsapi import _sim
 
@@ -43,6 +46,7 @@ FD_LEAGUE_MAP = {
 }
 
 CACHE_TTL = 12 * 3600
+CACHE_V = 2  # aumentarlo quando cambia cosa si legge dai CSV: i campionati in cache si riscaricano
 MAX_POISSON_G = 8
 
 # Alias frequenti tra nomi ESPN e nomi abbreviati di Football-Data.co.uk
@@ -118,6 +122,17 @@ _ALIASES = {
     "galatasaray": "galatasaray",
     "besiktas": "besiktas",
     "trabzonspor": "trabzonspor",
+    "queens park rangers": "qpr",
+    "cologne": "koln",
+    "aek athens": "aek",
+    "oh leuven": "oud heverlee leuven",
+    "istanbul basaksehir": "buyuksehyr",
+    "erzurum bb": "erzurumspor",
+    "amed sfk": "amedspor",
+    "celta fortuna": "celta b",
+    "real sociedad ii": "sociedad b",
+    "heart of midlothian": "hearts",
+    "deportivo": "la coruna",
 }
 
 
@@ -178,6 +193,7 @@ def _parse_csv(text):
     reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff")))
     by_team = {}
     refs = {}
+    matches = []  # partite con xG, per la tabella dei risultati
     for row in reader:
         ht = (row.get("HomeTeam") or "").strip()
         at = (row.get("AwayTeam") or "").strip()
@@ -195,6 +211,12 @@ def _parse_csv(text):
         pts_h = 3.0 if hg > ag else (1.0 if hg == ag else 0.0)
         pts_a = 3.0 if ag > hg else (1.0 if hg == ag else 0.0)
         xpts_h, xpts_a = _poisson_xpts(hxg, axg)
+        if hxg is not None and axg is not None:
+            try:
+                day = datetime.strptime((row.get("Date") or "").strip(), "%d/%m/%Y").date().isoformat()
+                matches.append({"day": day, "home": ht, "away": at, "hg": int(hg), "ag": int(ag), "xg": (hxg, axg), "sot": (hst, ast)})
+            except ValueError:
+                pass  # riga senza data: serve solo alle medie di squadra
 
         by_team.setdefault(ht, []).append({
             "gf": hg, "ga": ag, "pts": pts_h, "xgf": hxg, "xga": axg, "xpts": xpts_h,
@@ -265,7 +287,7 @@ def _parse_csv(text):
                 "avg_reds": round(a["reds"] / a["n"], 2),
                 "avg_fouls": round(a["fouls"] / a["n"], 1),
             }
-    return {"teams": teams_out, "refs": refs_out}
+    return {"teams": teams_out, "refs": refs_out, "matches": matches}
 
 
 def _fetch_league_csv(code, season, timeout=8):
@@ -289,6 +311,39 @@ def _match_team(team_name, teams_map):
         if s > best_s:
             best, best_s = rec, s
     return best if best_s >= 0.72 else None
+
+
+def _same_team(a, b):
+    a, b = _norm(a), _norm(b)
+    return bool(a and b) and (a == b or (min(len(a), len(b)) >= 4 and (a in b or b in a)) or _sim(a, b) >= 0.72)
+
+
+def link_xg(db, code, matches):
+    """Scrive gli xG (e i tiri in porta) di un campionato nella tabella `results`, che arriva da ESPN con altri nomi.
+    Una partita si abbina solo se coincidono risultato, giorno (+/- 1 per i fusi orari) e le due squadre, senza dubbi."""
+    keys = [k for k, c in FD_LEAGUE_MAP.items() if c == code]
+    if db is None or not matches or not keys:
+        return 0
+    rows = db.q(f"""SELECT id, day, home, away, hg, ag FROM results
+                    WHERE (xg_h IS NULL OR xg_h < 0) AND day >= ? AND league_key IN ({','.join('?' * len(keys))})""",
+                (min(m["day"] for m in matches), *keys))
+    by_day = {}
+    for m in matches:
+        by_day.setdefault(m["day"], []).append(m)
+    updates = []
+    for r in rows:
+        d = date.fromisoformat(r["day"])
+        found = [m for k in (-1, 0, 1) for m in by_day.get((d + timedelta(days=k)).isoformat(), ())
+                 if (m["hg"], m["ag"]) == (r["hg"], r["ag"]) and _same_team(r["home"], m["home"]) and _same_team(r["away"], m["away"])]
+        if len(found) == 1:
+            m = found[0]
+            updates.append((*m["xg"], *(None if v is None else int(v) for v in m["sot"]), r["id"]))
+    if updates:
+        with db.lock:
+            db.conn.executemany("""UPDATE results SET xg_h=?, xg_a=?, sot_h=COALESCE(?, sot_h), sot_a=COALESCE(?, sot_a)
+                                   WHERE id=?""", updates)
+            db.conn.commit()
+    return len(updates)
 
 
 def match_referee(ref_name, refs_map):
@@ -328,10 +383,11 @@ def fetch_daily(db, events, log=print):
 
     to_fetch = [
         c for c in needed_codes
-        if not isinstance(leagues_cache.get(c), dict) or now - float(leagues_cache[c].get("t") or 0) >= CACHE_TTL
+        if not isinstance(leagues_cache.get(c), dict) or leagues_cache[c].get("v") != CACHE_V
+        or now - float(leagues_cache[c].get("t") or 0) >= CACHE_TTL
     ]
     if to_fetch:
-        fetched = 0
+        fetched = linked = 0
         with ThreadPoolExecutor(max_workers=min(6, len(to_fetch))) as pool:
             futs = {pool.submit(_fetch_league_csv, code, season): code for code in to_fetch}
             for fut in as_completed(futs):
@@ -339,20 +395,22 @@ def fetch_daily(db, events, log=print):
                 try:
                     csv_txt = fut.result()
                     parsed = _parse_csv(csv_txt)
-                    leagues_cache[code] = {"t": now, "teams": parsed["teams"], "refs": parsed["refs"]}
+                    leagues_cache[code] = {"t": now, "v": CACHE_V, "teams": parsed["teams"], "refs": parsed["refs"]}
                     fetched += 1
+                    linked += link_xg(db, code, parsed["matches"])
                 except Exception:
                     # Backoff breve 2h se la singola lega fallisce, senza sporcare i log
                     prev_entry = leagues_cache.get(code) if isinstance(leagues_cache.get(code), dict) else {}
                     leagues_cache[code] = {
-                        "t": now - CACHE_TTL + 2 * 3600,
+                        "t": now - CACHE_TTL + 2 * 3600, "v": CACHE_V,
                         "teams": prev_entry.get("teams") or {},
                         "refs": prev_entry.get("refs") or {},
                     }
         if db is not None:
             db.set_meta("fd_cache", cache)
         if fetched:
-            log(f"[football-data] aggiornati {fetched}/{len(to_fetch)} campionati ({season}, con xG/tiri/corner)")
+            log(f"[football-data] aggiornati {fetched}/{len(to_fetch)} campionati ({season}, con xG/tiri/corner); "
+                f"xG aggiunti a {linked} risultati")
 
     out = {}
     for ev in events:

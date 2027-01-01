@@ -265,7 +265,7 @@ class TestStrategiesAndHealth(unittest.TestCase):
                 "extra": {"espn_id": eid},
             }
             # Un candidato dentro range (2.12) e uno fuori nuovo cap (3.10)
-            cands.append(Candidate(ev, "1X2", "1", {"DraftKings": 2.12}, 0.48, sharp=0.47, sharp_src="Pinnacle"))
+            cands.append(Candidate(ev, "1X2", "1", {"DraftKings": 2.12}, 0.48, sharp=0.475, sharp_src="Pinnacle"))
             cands.append(Candidate(ev, "OU2.5", "Over", {"DraftKings": 3.1}, 0.35, sharp=0.33, sharp_src="Pinnacle"))
             dossiers[eid] = {"is_core": True, "flags": []}
             decisions[eid] = {

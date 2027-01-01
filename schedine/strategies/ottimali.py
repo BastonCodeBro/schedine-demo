@@ -4,7 +4,7 @@ import math
 from .. import learning
 from ..dossier import dossier_guardrail
 from ..markets import EST_BOOK, is_ai_estimated
-from .base import Bot, DK, SHARP_BOOKS, _eligible_event, _gatekeep, _learn, _model_prob, _round_stake, _unique_by_event, news_adj
+from .base import Bot, DK, SHARP_BOOKS, _eligible_event, _gatekeep, _learn, _model_prob, _round_stake, _unique_by_event, news_adj, odds_age
 
 SINGLE_MARKETS = ("1X2", "ML", "DNB", "DC", "OU1.5", "OU2.5", "OU3.5", "GGNG")
 
@@ -34,7 +34,6 @@ class Bruno(Bot):
     daily_max = 5
 
     def make_slips(self, cands, bankroll, rng, used, ctx):
-        age = ctx.get("oa_age_h", 99)
         dossiers = ctx.get("dossiers") or {}
         mcache = {}
         pool = []
@@ -53,7 +52,7 @@ class Bruno(Bot):
                 fair, min_ev = c.prob, 0.035
             if not price or not 1.40 <= price <= 3.50:
                 continue
-            if age > 28:
+            if odds_age(c, ctx) > 28:
                 min_ev += 0.02  # quote dei bookmaker europei vecchie di oltre un giorno: serve piu' margine
             if c.market == "1X2" and c.sel == "X" and price > 3.30:
                 continue
@@ -123,7 +122,6 @@ class Vera(Bot):
             ctx["_tournament"] = tour
         weights = tuple(tour.get("weights") or (1.0, 0.0, 0.0))
         pure_mkt = weights == (1.0, 0.0, 0.0)
-        age = ctx.get("oa_age_h", 99)
         model_name = tour.get("best") or "Mercato senza margine"
         decisions = ctx.get("decisions") or {}
         dossiers = ctx.get("dossiers") or {}
@@ -164,7 +162,7 @@ class Vera(Bot):
             if not g_ok:
                 continue
             ev = p * cand.odds - 1
-            base_min_ev = 0.015 + (0.02 if (c.event.get("provider") != "sim" and age > 28) else 0.0)
+            base_min_ev = 0.015 + (0.02 if (c.event.get("provider") != "sim" and odds_age(c, ctx) > 28) else 0.0)
             if ev >= base_min_ev + ev_pen + g_pen:
                 pool.append((ev, p, sm, cand))
         pool.sort(key=lambda x: x[0], reverse=True)

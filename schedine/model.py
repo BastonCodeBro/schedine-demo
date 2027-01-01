@@ -23,6 +23,7 @@ UNKNOWN_ATT, UNKNOWN_DEF = 0.62, 1.45  # squadra senza dati in coppa (di solito 
 ELO_HOME = 60       # vantaggio campo in punti Elo
 ELO_K = 22
 ELO_MIN_GAMES = 6   # partite minime di una squadra per fidarsi del suo Elo
+XG_WEIGHT = 0.55    # quanto contano gli xG rispetto ai gol segnati (scripts/banco_prova.py)
 ELO_TIER_PRIOR = {1: 1560, 2: 1470, 3: 1400}  # punto di partenza per divisione; 4a in giu' 1340, coppe 1450
 
 
@@ -77,7 +78,8 @@ def _fit_rho(rows, mu_h, mu_a, att, dfn, today):
     return round(max(-0.16, min(0.04, est)), 3)
 
 
-def fit_league(rows, today=None):
+def fit_league(rows, today=None, xg_weight=None):
+    xw = XG_WEIGHT if xg_weight is None else xg_weight
     ordered = sorted(rows, key=lambda r: r["day"])
     season_start = None
     for prev, cur in zip(ordered, ordered[1:]):
@@ -96,8 +98,8 @@ def fit_league(rows, today=None):
         xg_a = r.get("xg_a")
         if xg_h is not None and xg_a is not None and xg_h >= 0 and xg_a >= 0:
             # xG e' piu' stabile dei gol reali su campioni piccoli: riduce la varianza di Dixon-Coles
-            eh = 0.45 * r["hg"] + 0.55 * min(5.0, float(xg_h))
-            ea = 0.45 * r["ag"] + 0.55 * min(5.0, float(xg_a))
+            eh = (1.0 - xw) * r["hg"] + xw * min(5.0, float(xg_h))
+            ea = (1.0 - xw) * r["ag"] + xw * min(5.0, float(xg_a))
         else:
             eh, ea = float(r["hg"]), float(r["ag"])
         data.append((r["home_id"], r["away_id"], eh, ea, w))
