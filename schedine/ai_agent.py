@@ -881,6 +881,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
 
     tried, started, data, model = [], time.time(), None, None
     used_search, used_url = False, False
+    timed_out = False
 
     def share_of(rem):
         """Tempo concesso al tentativo: fuori dai ruoli forti, se in coda c'e' ancora qualcuno, il primo modello non puo'
@@ -889,9 +890,14 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
         return min(rem, max(25.0, rem * 0.6)) if (role not in STRONG_ROLES and more) else rem
 
     while queue and len(tried) < 10 and time.time() - started < budget_s:
-        ent = next((q for q in queue if q["tag"] not in tried), None)
-        if ent is None:
+        left_q = [q for q in queue if q["tag"] not in tried]
+        if not left_q:
             break
+        ent = left_q[0]
+        if timed_out and role not in STRONG_ROLES:
+            # un modello lento ha gia' preso la sua parte di tempo: gli altri Flash nelle stesse ore vanno in timeout
+            # anche loro e le notizie saltavano del tutto, quindi si passa subito a uno che di solito risponde in pochi secondi
+            ent = next((q for q in left_q if float(q.get("lat") or 99) <= FAST_LAT_S), ent)
         tried.append(ent["tag"])
         if ent["kind"] == "ext":
             cap_before = (db.get_meta("llm_max_prompt") or {}).get(ent["tag"])
@@ -905,6 +911,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
             if cap_after != cap_before:
                 # Prompt troppo grande per quel modello (non e' un guasto del modello): niente strike
                 continue
+            timed_out = timed_out or bool(ent.get("timed_out"))
             if ent.get("timed_out") and role not in STRONG_ROLES:
                 # lento per un compito che ha fretta (post, notizie): saltato solo li' per un'ora, niente strike
                 # che lo metterebbe in pausa anche per Sofia/Esperto, che lo possono aspettare
@@ -1045,6 +1052,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                 strikes[model] = n_st
                 last_good.setdefault(model, 0.0)
                 if is_to:
+                    timed_out = True
                     _note_latency(db, model, max(time.time() - t_call, 60.0))
                     pause(model, 1200 if n_st < 2 else 3600, "troppo lento")  # non risponde in tempo: passa subito al successivo
                 elif n_st >= 3:
@@ -1079,6 +1087,7 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
 # Tempo massimo di risposta accettato per compito (secondi, misurato sulle chiamate vere): i modelli piu' lenti
 # si saltano per quel compito. Sofia aspetta di piu' perche' le schedine contano piu' dei post.
 ROLE_MAX_LATENCY = {"sofia": 200, "esperto": 200, "intel": 75, "posts": 60}
+FAST_LAT_S = 15  # sotto questi secondi (misurati) un modello e' "veloce": la riserva dopo un timeout di notizie e post
 # Attesa massima di una risposta Gemini: col ragionamento "high" Helium impiega 60 s e nelle ore piene anche il doppio
 GEMINI_CAP = {"posts": 55, "intel": 75, "sofia": 180, "esperto": 180}
 # tempi misurati il 30/11/2026 (controllo IA di riserva), aggiornati poi da ogni chiamata

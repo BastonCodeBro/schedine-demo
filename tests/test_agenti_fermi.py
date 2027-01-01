@@ -81,6 +81,28 @@ class TestInteractions(unittest.TestCase):
         self.assertEqual(calls[0][1]["generation_config"], {"thinking_level": "high"})
 
 
+class TestNotizieDopoUnTimeout(_WithDB):
+    def _chiedi(self, role):
+        calls = []
+
+        def fake(key, model, prompt, **kw):
+            calls.append(model)
+            if "lite" in model:
+                return {"ok": 1}
+            raise TimeoutError("The read operation timed out")
+        self.db.set_meta("llm_latency", {"gemini-3.8-flash": 45.0, "gemini-3.6-flash": 44.0, "gemini-3.5-flash-lite": 1.8})
+        with mock.patch("schedine.ai_agent._list_models", return_value=["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]), \
+                mock.patch("schedine.ai_agent._call_gemini_model", side_effect=fake), \
+                mock.patch("schedine.model_rank.external_models", return_value=[]), \
+                mock.patch("schedine.usage.gemini_cooldowns", return_value={}):
+            _, used = ai_agent.gemini_json("p", self.db, cfg={"gemini_api_key": "k"}, role=role, label=role, budget_s=90)
+        return calls, used
+
+    def test_si_passa_subito_al_modello_veloce(self):
+        calls, used = self._chiedi("intel")
+        self.assertEqual((len(calls), calls[-1], used), (2, "gemini-3.5-flash-lite", "gemini-3.5-flash-lite"))
+
+
 class TestAgentiColModelloVero(_WithDB):
     """Gli altri test passano ratings=None: l'errore di Sofia usciva solo col modello statistico vero."""
 
