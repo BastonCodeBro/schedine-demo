@@ -5,6 +5,7 @@ from .. import learning
 from ..dossier import dossier_guardrail
 from ..markets import EST_BOOK, is_ai_estimated
 from .base import Bot, DK, SHARP_BOOKS, _eligible_event, _gatekeep, _learn, _model_prob, _round_stake, _unique_by_event, news_adj, odds_age
+from .decision import PEN_SCALE, SHARP_MIN_EV
 
 SINGLE_MARKETS = ("1X2", "ML", "DNB", "DC", "OU1.5", "OU2.5", "OU3.5", "GGNG")
 
@@ -44,12 +45,12 @@ class Bruno(Bot):
                 continue
             if c.sharp:
                 price, book = c.best(exclude=SHARP_BOOKS + (DK,))
-                fair, min_ev = c.sharp, 0.022
+                fair, min_ev = c.sharp, SHARP_MIN_EV
             else:
                 if sum(1 for b in c.books if b != EST_BOOK) < 3:
                     continue  # prezzo giusto poco affidabile con meno di tre bookmaker
                 price, book = c.odds, c.book
-                fair, min_ev = c.prob, 0.035
+                fair, min_ev = c.prob, SHARP_MIN_EV + 0.013  # media dei bookmaker: prezzo giusto meno sicuro
             if not price or not 1.40 <= price <= 3.50:
                 continue
             if odds_age(c, ctx) > 28:
@@ -68,7 +69,7 @@ class Bruno(Bot):
                 continue
             p = min(0.95, fair + d)
             ev = p * price - 1
-            if ev < min_ev + ev_pen + g_pen or p < 0.30:
+            if ev < min_ev + PEN_SCALE * (ev_pen + g_pen) or p < 0.30:
                 continue
             kelly = ev / (price - 1)
             pool.append((ev, p, sm, kelly, cand))

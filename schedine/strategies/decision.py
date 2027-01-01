@@ -76,6 +76,7 @@ def _dec_checks(dec):
 
 
 MIN_EV = 0.0             # col peso vero del Decision Model il valore non e' piu' gonfiato: basta che non sia negativo
+SHARP_MIN_EV = 0.005     # Bruno e Marco: margine minimo sul prezzo giusto (il 2,2% di prima lo riempivano le notizie, sopravvalutate)
 PEN_SCALE = 0.3          # le penalita' di apprendimento e guardrail erano tarate sul valore gonfiato
 
 

@@ -18,7 +18,7 @@ from .base import (
     odds_age,
 )
 from ..intel import news_delta
-from .decision import MIN_EV, PEN_SCALE
+from .decision import MIN_EV, PEN_SCALE, SHARP_MIN_EV
 
 
 def _is_multi_sport_mkt(c, soccer_mkts):
@@ -75,10 +75,11 @@ class Marco(Bot):
                 continue
             p = c.sharp + d
             ev = p * price - 1
-            min_ev = (0.03 if age > 12 else 0.022) + ev_pen + g_pen
+            base_ev = SHARP_MIN_EV * (2 if age > 12 else 1)
+            min_ev = base_ev + PEN_SCALE * (ev_pen + g_pen)
             if ev >= min_ev and p >= 0.25:
                 cand, p, ev, sm = _express(self.id, cand, p, ev, sm, ctx, mcache, odds_rng=(1.35, 3.60),
-                                           p_rng=(0.25, 0.90), min_ev=min_ev - ev_pen - g_pen,
+                                           p_rng=(0.25, 0.90), min_ev=base_ev,
                                            exclude=SHARP_BOOKS + (DK,), real_only=True)
                 pool.append((ev, p, sm, cand))
         pool.sort(key=lambda x: x[0], reverse=True)

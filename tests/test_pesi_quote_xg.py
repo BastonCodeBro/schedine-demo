@@ -199,6 +199,22 @@ class TestPesiMisurati(_WithDB):
         self.assertNotIn("non stanno battendo", learning.intel_calibration(self.db)["prompt_note"])
         self.assertLess(scale(False), 0.3)
 
+    def test_bruno_e_marco_giocano_con_un_vantaggio_vero_sul_prezzo(self):
+        from schedine.strategies.ottimali import Bruno
+        from schedine.strategies.seri import Marco
+        ko = (datetime.now(timezone.utc) + timedelta(hours=9)).strftime("%Y-%m-%dT%H:%M:00Z")
+
+        def slips(bot, price):
+            cands = []
+            for i in range(2):
+                ev = {"id": f"e{i}", "provider": "sim", "sport": "soccer", "league_key": "730", "league": "Serie A", "country": "Italia",
+                      "home": f"C{i}", "away": f"O{i}", "kickoff": ko, "odds": {}, "extra": {"oa_age_h": 3.0}}
+                cands.append(base.Candidate(ev, "1X2", "1", {"Pinnacle": 1.95, "Bet365": price}, 0.5, sharp=0.5, sharp_src="Pinnacle"))
+            return bot.make_slips(cands, 1000.0, random.Random(1), set(), {"left": 3, "dossiers": {}, "profiles": {}, "by_event": {}})
+        for bot in (Bruno(), Marco()):
+            self.assertTrue(slips(bot, 2.02), bot.name)       # +1% sul prezzo giusto
+            self.assertEqual(slips(bot, 2.00), [], bot.name)  # prezzo giusto ma nessun vantaggio
+
     def test_andrea_gioca_anche_se_le_notizie_pesano_poco(self):
         from schedine.strategies.seri import Andrea
         ko = (datetime.now(timezone.utc) + timedelta(hours=9)).strftime("%Y-%m-%dT%H:%M:00Z")
