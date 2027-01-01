@@ -66,6 +66,11 @@ class Engine:
     def _now(self):
         return self.provider.now().strftime("%Y-%m-%dT%H:%M:%S")
 
+    def _note_error(self, who, exc):
+        """L'errore di un agente o di un modulo non ferma il giro, ma deve arrivare agli avvisi (health.py)."""
+        from . import health
+        health.note_agent_error(self.db, who, exc)
+
     # --- un passo del ciclo --------------------------------------------------
     def tick(self, deadline=None):
         with self.lock:
@@ -151,6 +156,7 @@ class Engine:
                 slips = bot.make_slips(bot_cands, bankroll, self.rng, used, ctx)[:left]
             except Exception as e:  # un portafoglio con problemi non blocca gli altri
                 print(f"[{bot.id}] errore: {type(e).__name__}: {e}")
+                self._note_error(bot.name, e)
                 continue
             for item in slips:
                 if len(item) == 4:
@@ -339,6 +345,7 @@ class Engine:
             print(f"[modello] campionati con abbastanza dati: {len(ctx['ratings'].leagues)}")
         except Exception as e:
             print(f"[modello] non disponibile: {type(e).__name__}: {e}")
+            self._note_error("Modello statistico", e)
         open_evs = open_evs if open_evs is not None else self.db.open_events()
         af_data = {}
         fd_data = {}
@@ -373,6 +380,7 @@ class Engine:
         except Exception as e:
             traceback.print_exc()
             print(f"[dossier] non disponibile: {type(e).__name__}: {e}")
+            self._note_error("Dossier partite", e)
         similar_map = {}
         priority_ids = set()
         if cands:
@@ -415,6 +423,7 @@ class Engine:
         except Exception as e:
             traceback.print_exc()
             print(f"[intel] non disponibile: {type(e).__name__}: {e}")
+            self._note_error("Notizie", e)
         # k-NN numerico locale sui dossier completi (dopo intel/summaries così rank_home/away sono popolati)
         try:
             from . import embeddings
@@ -447,11 +456,13 @@ class Engine:
                 )
             except Exception as e:
                 print(f"[esperto] non disponibile: {type(e).__name__}: {e}")
+                self._note_error("L'Esperto", e)
             # probabilita' corrette con la calibrazione imparata dai risultati (in tabella restano quelle grezze)
             ctx["decisions"] = decision_agent.calibrate_all(raw, ctx["decision_cal"])
         except Exception as e:
             traceback.print_exc()
             print(f"[decision] non disponibile: {type(e).__name__}: {e}")
+            self._note_error("Valutazioni di Davide", e)
         return ctx
 
     def _refine_estimated_odds(self, open_evs, shared):
@@ -546,7 +557,7 @@ class Engine:
         return updated_ids
 
     def _sync_decision_scores(self):
-        """Copia lo score finale sulle partite valutate da Decision 1 prima del prune_events."""
+        """Copia lo score finale sulle partite valutate dal Decision Model prima del prune_events."""
         rows = self.db.q(
             """SELECT d.event_id, e.score_json FROM decisions d
                JOIN events e ON e.id=d.event_id

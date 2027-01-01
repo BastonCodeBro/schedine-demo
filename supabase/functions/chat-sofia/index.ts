@@ -209,8 +209,11 @@ function msToPacificMidnight(): number {
 
 function isDailyQuota(errTxt: string): boolean {
   const low = errTxt.toLowerCase();
-  return ["perday", "per_day", "per day", "rpd", "limit: 0", "free_tier", "free tier"].some((m) => low.includes(m)) ||
-    /retry in \d+h/.test(low);
+  // "Free Tier" e "free_tier" Google li scrive in ogni 429, anche per il limite al minuto (stessa regola di ai_agent.py)
+  if (/limit["'\\]*\s*:\s*0(?![\d.])|retry in \d+h/.test(low)) return true;
+  if (["perday", "per_day", "per day", "rpd"].some((m) => low.includes(m))) return true;
+  if (["perminute", "per_minute", "per minute"].some((m) => low.includes(m))) return false;
+  return low.includes("free_tier") || low.includes("free tier");
 }
 
 function pauseModel(model: string, ms: number, reason: string) {
@@ -313,7 +316,7 @@ async function askGemini(
         }
       }
       if (!r.ok) {
-        const errTxt = (await r.text()).slice(0, 400);
+        const errTxt = await r.text(); // intero: il tipo di limite (PerDay, PerMinute) sta in fondo
         console.error("chat gemini error:", model, r.status, errTxt.slice(0, 220));
         pauseFor(model, r.status, errTxt);
         continue;

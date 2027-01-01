@@ -575,19 +575,25 @@ def _parse_json_text(text):
 
 
 def _is_paid_tier_429(detail):
-    """True se il 429 indica che il modello ha quota gratuita pari a zero (solo a pagamento)."""
+    """True se il 429 indica che il modello ha quota gratuita pari a zero (solo a pagamento).
+    Conta solo il limite a zero: "check your plan and billing details" e "Free Tier" Google li scrive in OGNI 429,
+    anche quando e' finita soltanto la quota del minuto."""
     low = (detail or "").lower()
-    return any(m in low for m in ("limit: 0", 'limit": 0', "limit': 0", "not available on the free", "billing"))
+    return bool(re.search(r"limit[\"'\\]*\s*:\s*0(?![\d.])", low)) or "not available on the free" in low
 
 
 def _is_daily_or_unsupported_429(detail):
+    """True se il modello non torna prima della ricarica di mezzanotte (quota del giorno finita o pari a zero).
+    Meglio passare la risposta intera: il messaggio breve spesso non dice se il limite e' al giorno o al minuto."""
     low = (detail or "").lower()
-    markers = ("perday", "per_day", "per day", "rpd", "limit: 0", "limit\": 0", "limit': 0",
-               "generaterequestsperday", "free_tier", "free tier", "not available on the free")
-    if any(m in low for m in markers):
+    if _is_paid_tier_429(low) or any(m in low for m in ("perday", "per_day", "per day", "rpd")):
         return True
     # "Please retry in 12h18m": attesa di ore = quota del giorno finita
-    return bool(re.search(r"retry in \d+h", low))
+    if re.search(r"retry in \d+h", low):
+        return True
+    if any(m in low for m in ("perminute", "per_minute", "per minute")):
+        return False
+    return "free_tier" in low or "free tier" in low
 
 
 def _retry_delay_seconds(detail):
@@ -943,9 +949,9 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                     _quota_count(db, model, role, refused=(c_idx > 0))
                 break
             except urllib.error.HTTPError as e:
-                detail = e.read().decode("utf-8", "replace")
+                raw = detail = e.read().decode("utf-8", "replace")
                 try:
-                    detail = json.loads(detail)["error"]["message"]
+                    detail = json.loads(raw)["error"]["message"]
                 except Exception as _ign:
                     ignored("ai_agent.gemini_json", _ign)
                 errors.append(
@@ -958,14 +964,15 @@ def gemini_json(prompt, db, cfg=None, search=False, label="ia", budget_s=420, ro
                         and not only):
                     queue.insert(queue.index(ent) + 1, {**ent, "model": hint.group(1), "tag": hint.group(1)})
                 if e.code == 429:
-                    if _is_paid_tier_429(detail):
+                    # si giudica sulla risposta intera: i "quotaId" (PerDay, PerMinute) non sono nel messaggio
+                    if _is_paid_tier_429(raw):
                         # modello non incluso nel piano gratuito (limit:0): imparato da solo per 7 giorni
                         strikes.pop(model, None)
                         _mark_paid_model(db, model)
                         pause(model, _until_quota_reset(), "non incluso nel piano gratuito")
                         print(f"[{label}] {model}: solo a pagamento (limit:0), passo al modello gratuito successivo")
                         break
-                    if _is_daily_or_unsupported_429(detail):
+                    if _is_daily_or_unsupported_429(raw):
                         # quota del giorno finita: torna utilizzabile appena Google la ricarica
                         if not dead(model):
                             strikes.pop(model, None)
@@ -1664,7 +1671,8 @@ def ask_gemini(cands, bankroll, used, ctx):
                 continue
             if eid not in mcache and ratings:
                 lam = ratings.predict(c.event)
-                mcache[eid] = market_probabilities(*lam, **ratings.league_params(c.event.get("league_key"))) if lam else None
+                rho, ht_share = ratings.league_params(c.event.get("league_key"))
+                mcache[eid] = market_probabilities(*lam, ht_share=ht_share, rho=rho) if lam else None
             mp = mcache.get(eid) and mcache[eid].get(c.market, {}).get(c.sel)
             ok, _, _ = dossier_guardrail(dossiers.get(eid), intel.get(eid), c.market, c.sel, c.odds,
                                          model_p=mp, market_p=c.sharp or c.prob)

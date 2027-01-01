@@ -50,6 +50,23 @@ def _rimuovi_vocali(db):
     print(f"[vocali] rimossi: {n_audio} audio e {n_soc} post/commenti collegati")
 
 
+def _sblocca_modelli(db):
+    """Una volta sola (01/01/2027): toglie i blocchi messi dalla vecchia lettura dei 429, che scambiava un limite al
+    minuto del piano gratuito per "modello solo a pagamento" e fermava Decision 2 e i Gemini Flash per 7 giorni."""
+    if db.get_meta("blocchi_429_rimossi"):
+        return
+    tolti = sorted({*(db.get_meta("decision_paid_models") or {}), *(db.get_meta("ai_paid_models") or {})})
+    for k in ("decision_paid_models", "decision_model_blocked", "decision_models", "ai_paid_models"):
+        db.set_meta(k, {})
+    db.set_meta("decision_blocked_until", 0)
+    db.set_meta("decision_active_model", "gemini-decision-2")
+    why = db.get_meta("ai_blocked_why") or {}
+    db.set_meta("ai_blocked", {m: t for m, t in (db.get_meta("ai_blocked") or {}).items()
+                               if "piano gratuito" not in str(why.get(m) or "")})
+    db.set_meta("blocchi_429_rimossi", time.time())
+    print(f"[modelli] tolti i blocchi sbagliati: {', '.join(tolti) or 'nessuno'}")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--db", default=os.path.join(ROOT, "state", "schedine.db"))
@@ -82,6 +99,7 @@ def main():
 
     engine = Engine(cfg)
     _rimuovi_vocali(engine.db)
+    _sblocca_modelli(engine.db)
     if args.reset_bets or os.environ.get("RESET_BETS", "").lower() == "true":
         engine.reset_bets()
         print("[reset] schedine azzerate (risultati storici, notizie e cache quote conservati)")
@@ -197,6 +215,8 @@ def main():
         filter_rejects=posts.get_filter_rejects(),
         has_gemini=bool(os.environ.get("GEMINI_API_KEY")),
         open_events=s.get("open_events") or 0,
+        ai_paused=bool(usage.flag("ai_paused")),
+        bots_paused=usage.bots_paused(),
     )
     engine.db.set_meta("health_status", health_data)
     try:

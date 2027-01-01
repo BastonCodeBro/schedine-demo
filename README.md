@@ -20,7 +20,7 @@ saldi virtuali, nessun denaro reale, nessun collegamento a siti di scommesse. Tu
 | Notizie, infortuni, formazioni e live (titoli + estratti, ultime 5, classifica, H2H, live 30s) | Google News RSS, testate sportive RSS, ESPN Summary/Live, Bluesky API | No |
 | Meteo stadio all'ora del calcio d'inizio | [Open-Meteo API](https://open-meteo.com), 100% gratuito | No |
 | Analisi Dossier, agente IA Sofia, post social & lettura articoli (`url_context`) | [Google Gemini](https://aistudio.google.com/apikey) (`gemini-helium`, `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemma-4-31b-it`, `gemma-4-26b-a4b-it`), piano gratuito | Sì, facoltativa (`GEMINI_API_KEY`) |
-| Probabilità calibrate & rubriche rischio (Davide e la sua squadra) | Gemini Decision 2 (Decisions API, riserva Decision 1), piano gratuito (0 output token) | Sì, usa `GEMINI_API_KEY` |
+| Probabilità calibrate & rubriche rischio (Davide e la sua squadra) | Gemini Decision 2 (Decisions API, mai Decision 1), piano gratuito (0 output token) | Sì, usa `GEMINI_API_KEY` |
 | Precedenti storici simili (ricerca semantica) | [Gemini Embedding 2](https://aistudio.google.com/docs/embeddings), piano gratuito | Sì, usa `GEMINI_API_KEY` |
 | Chat IA dell'app (schedine su misura con quota e numero di partite esatti) | Modelli gratuiti OpenRouter (`:free`), NVIDIA NIM / Groq e riserva Gemini | Sì, `OPENROUTER_API_KEY` (copiata nel database privato di Supabase per la chat) |
 | Classifica dei modelli IA per intelligenza | [Artificial Analysis](https://artificialanalysis.ai), API gratuita | Sì, facoltativa (`ARTIFICIAL_ANALYSIS_API_KEY`) |

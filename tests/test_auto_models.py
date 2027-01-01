@@ -35,42 +35,66 @@ class TestDecisionAutoUpgradeAndCalibration(unittest.TestCase):
                 mock.patch("schedine.decision_agent._probe_decision_model", return_value="ok") as pr:
             models = decision_agent.discover_models("k", db=self.db, probe_next=True)
         pr.assert_called_once_with("k", "gemini-decision-3")
-        self.assertEqual(models[:3], ["gemini-decision-3", "gemini-decision-2", "gemini-decision-1"])
+        self.assertEqual(models, ["gemini-decision-3", "gemini-decision-2"])
 
     def test_paid_next_decision_version_is_skipped_and_cached(self):
         listed = [{"name": "gemini-decision-2", "methods": []}]
         with mock.patch("schedine.ai_agent.list_all_models", return_value=listed), \
                 mock.patch("schedine.decision_agent._probe_decision_model", return_value="paid"):
             models = decision_agent.discover_models("k", db=self.db, probe_next=True)
-        self.assertEqual(models, ["gemini-decision-2", "gemini-decision-1"])
+        self.assertEqual(models, ["gemini-decision-2"])
         paid = self.db.get_meta("decision_paid_models") or {}
         self.assertIn("gemini-decision-3", paid)
 
-    def test_gemini_decide_falls_back_from_v2_to_v1_on_daily_quota(self):
-        self.db.set_meta("decision_models", {"t": time.time(), "models": ["gemini-decision-2", "gemini-decision-1"]})
-        calls = []
+    def _decide(self, *replies):
+        """gemini_decide con risposte finte di Google: un testo = messaggio del 429, None = risposta buona."""
+        calls, seq = [], list(replies)
 
         def fake_post(key, body, timeout=45):
             calls.append(body["model"])
-            if body["model"] == "gemini-decision-2":
-                raise urllib.error.HTTPError(
-                    "u", 429, "Too Many Requests", {},
-                    io.BytesIO(b'{"error":{"code":429,"message":"Quota exceeded per day"}}'),
-                )
-            return {"answers": {"q": {"noul": 0.6}}, "usage": {"total_input_tokens": 50}}
+            msg = seq.pop(0)
+            if msg is None:
+                return {"answers": {"q": {"noul": 0.6}}, "usage": {"total_input_tokens": 50}}
+            raise urllib.error.HTTPError("u", 429, "Too Many Requests", {},
+                                         io.BytesIO(json.dumps({"error": {"code": "too_many_requests", "message": msg}}).encode()))
 
-        with mock.patch("schedine.decision_agent._post_decision", side_effect=fake_post):
+        with mock.patch("schedine.decision_agent._post_decision", side_effect=fake_post), \
+                mock.patch("schedine.decision_agent.time.sleep") as zz:
             resp, err = decision_agent.gemini_decide("txt", {"q": {"type": "noul"}}, self.db, cfg={"gemini_api_key": "k"})
-        self.assertIsNone(err)
-        self.assertEqual(calls, ["gemini-decision-2", "gemini-decision-1"])
-        self.assertEqual(resp["_model"], "gemini-decision-1")
-        self.assertEqual(self.db.get_meta("decision_active_model"), "gemini-decision-1")
-        blk = self.db.get_meta("decision_model_blocked") or {}
-        self.assertIn("gemini-decision-2", blk)
-        self.assertNotIn("gemini-decision-1", blk)
+        return resp, err, calls, [c.args[0] for c in zz.call_args_list]
 
-    def test_decision_discovery_respects_artificial_analysis_decision_index(self):
-        # Se Artificial Analysis da' un punteggio piu' alto a un modello specifico, quello vince
+    def _cached(self):
+        # elenco salvato dalla versione precedente del programma, con ancora Decision 1
+        self.db.set_meta("decision_models", {"t": time.time(), "models": ["gemini-decision-2", "gemini-decision-1"]})
+
+    def test_mai_decision_1_neanche_a_quota_finita(self):
+        self._cached()
+        resp, err, calls, _ = self._decide("Rate limit exceeded (limit: 10000 requests per day on Free Tier).")
+        self.assertIsNone(resp)
+        self.assertEqual(calls, ["gemini-decision-2"])
+        self.assertEqual(list(self.db.get_meta("decision_model_blocked")), ["gemini-decision-2"])
+        self.assertFalse(self.db.get_meta("decision_paid_models"))
+        with mock.patch.dict(os.environ, {"DECISION_MODEL": "gemini-decision-1"}):
+            self.assertEqual(decision_agent.decision_candidates(db=self.db), ["gemini-decision-2"])
+        self.db.set_meta("decision_active_model", "gemini-decision-1")
+        self.assertEqual(decision_agent.active_model(self.db), "gemini-decision-2")
+
+    def test_limite_al_minuto_non_e_un_modello_a_pagamento(self):
+        # messaggio vero del 27/12/2026: fermava Davide per 7 giorni
+        msg = ("Rate limit exceeded for model gemini-decision-2 (limit: 50000 input tokens per minute on Free Tier). "
+               "Please retry in 33s or upgrade your tier at https://aistudio.google.com/rate-limit")
+        self._cached()
+        resp, err, calls, waits = self._decide(msg, None)
+        self.assertIsNone(err)
+        self.assertEqual((calls, waits), (["gemini-decision-2"] * 2, [34.0]))
+        self.assertFalse(self.db.get_meta("decision_paid_models"))
+        # anche se insiste, la pausa dura minuti e non giorni
+        resp, err, _, _ = self._decide(msg, msg)
+        self.assertIsNone(resp)
+        self.assertLess(self.db.get_meta("decision_blocked_until") - time.time(), 200)
+        self.assertTrue(decision_agent._is_paid_decision_error(429, "Quota exceeded, limit: 0, model: gemini-decision-2"))
+
+    def test_decision_discovery_esclude_lite_e_decision_1(self):
         model_rank._mem["aa_dec"] = None
         self.db.set_meta("aa_decision_rank", {
             "t": time.time(),
@@ -88,7 +112,7 @@ class TestDecisionAutoUpgradeAndCalibration(unittest.TestCase):
         ]
         with mock.patch("schedine.ai_agent.list_all_models", return_value=listed):
             models = decision_agent.discover_models("k", db=self.db, probe_next=False)
-        self.assertEqual(models, ["gemini-decision-2", "gemini-decision-2-lite", "gemini-decision-1"])
+        self.assertEqual(models, ["gemini-decision-2"])
         sc2, src2 = model_rank.decision_score("gemini-decision-2", db=self.db)
         self.assertEqual((sc2, src2), (79.0, "aa"))
 

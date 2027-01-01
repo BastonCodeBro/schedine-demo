@@ -1,4 +1,4 @@
-"""Auto-apprendimento dai dati salvati: calibra puntate, filtri, Sofia, Davide (Decision 1) e stime sulle notizie."""
+"""Auto-apprendimento dai dati salvati: calibra puntate, filtri, Sofia, Davide (Decision Model) e stime sulle notizie."""
 import json
 import math
 import threading
@@ -417,7 +417,7 @@ def _logloss_1x2(probs, res):
     return -math.log(p)
 
 
-# --- Davide (Gemini Decision 1): benchmark e calibrazione imparata dai risultati -------------------
+# --- Davide (Gemini Decision): benchmark e calibrazione imparata dai risultati -------------------
 
 _DEC_BIN = {"OU1.5": "Over", "OU2.5": "Over", "OU3.5": "Over", "GGNG": "GG",
             "HOU0.5": "Over", "AOU0.5": "Over"}

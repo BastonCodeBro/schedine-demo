@@ -1,8 +1,7 @@
 """Agente Decision Model: Google Gemini Decision (Decisions API, 0 output tokens, auto-aggiornato).
 
-Sceglie automaticamente il miglior modello Gemini Decision gratuito disponibile (es. gemini-decision-2,
-con fallback automatico alle versioni precedenti se la quota giornaliera finisce e auto-scoperta periodica
-quando Google rilascia versioni nuove come gemini-decision-3).
+Usa sempre Gemini Decision 2 (o una versione piu' nuova e gratuita, scoperta da sola quando Google la rilascia).
+Mai Gemini Decision 1, nemmeno di riserva: se la quota e' finita si aspetta, non si scende a un modello peggiore.
 
 Valuta TUTTE le partite con un Dossier (non solo i campionati principali) nelle prossime 72 ore, in modo
 CIECO ALLE QUOTE (niente quote dei bookmaker, movimento quote o consigli di mercato), con tre letture
@@ -50,9 +49,10 @@ from .silenzio import ignored
 
 DECISIONS_URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
 DEFAULT_MODEL = "gemini-decision-2"
-FALLBACK_MODELS = ("gemini-decision-2", "gemini-decision-1")
+MIN_MAJOR = 2              # sotto la 2 non si scende mai: Decision 1 e' molto meno preciso (66 punti contro 79)
+FALLBACK_MODELS = (DEFAULT_MODEL,)
 DISCOVERY_TTL = 24 * 3600  # controlla una volta al giorno se Google ha rilasciato un nuovo decision model
-PAID_TTL = 7 * 86400       # un modello con limit:0 (solo a pagamento) si ricontrolla dopo 7 giorni
+PAID_TTL = 86400           # un modello con limit:0 (solo a pagamento) si ricontrolla il giorno dopo
 FRESH_NEAR_SECONDS = 4 * 3600
 FRESH_FAR_SECONDS = 16 * 3600
 NEAR_HOURS = 14
@@ -102,13 +102,25 @@ def _decision_version(name):
     return (major, minor, not_lite, stable)
 
 
+def _allowed(name):
+    """Solo Decision 2 o versioni successive complete (niente Decision 1 e niente varianti "lite")."""
+    v = _decision_version(name)
+    return v[0] >= MIN_MAJOR and bool(v[2])
+
+
 def _is_paid_decision_error(code, msg):
+    """Il modello non e' (piu') nel piano gratuito? I normali "50000 input tokens per minute on Free Tier" NO."""
+    from .ai_agent import _is_paid_tier_429
     low = str(msg or "").lower()
-    if code == 403 and any(k in low for k in ("billing", "paid", "tier", "not enabled", "permission")):
-        return True
-    if code == 429 and any(k in low for k in ("limit: 0", 'limit": 0', "limit': 0", "not available on the free", "free tier", "free_tier")):
-        return True
-    return False
+    if code == 403:
+        return any(k in low for k in ("billing", "paid"))
+    return code == 429 and _is_paid_tier_429(low)
+
+
+def _retry_wait(msg):
+    """Secondi da aspettare indicati da Google ("Please retry in 43s"), al massimo un minuto."""
+    m = re.search(r"retry in (\d+(?:\.\d+)?)\s*s", str(msg or ""), re.I)
+    return min(60.0, float(m.group(1)) + 1) if m else 20.0
 
 
 def _paid_models(db):
@@ -174,12 +186,12 @@ def discover_models(key="", db=None, probe_next=True):
         now = time.time()
         paid = _paid_models(db)
         if _discovery_cache["models"] and now - _discovery_cache["t"] < DISCOVERY_TTL:
-            out = [m for m in _discovery_cache["models"] if m not in paid]
+            out = [m for m in _discovery_cache["models"] if m not in paid and _allowed(m)]
             return out or list(FALLBACK_MODELS)
         cached = db.get_meta("decision_models") if db is not None else None
         if isinstance(cached, dict) and cached.get("models") and now - float(cached.get("t") or 0) < DISCOVERY_TTL:
             _discovery_cache.update(t=float(cached["t"]), models=list(cached["models"]))
-            out = [m for m in cached["models"] if m not in paid]
+            out = [m for m in cached["models"] if m not in paid and _allowed(m)]
             return out or list(FALLBACK_MODELS)
 
         found = set(FALLBACK_MODELS)
@@ -188,7 +200,7 @@ def discover_models(key="", db=None, probe_next=True):
                 from . import ai_agent
                 for item in ai_agent.list_all_models(key, db):
                     name = item.get("name", "") if isinstance(item, dict) else str(item or "")
-                    if re.fullmatch(r"gemini-decision-\d+(?:\.\d+)?(?:-[a-z0-9.-]+)?", name):
+                    if re.fullmatch(r"gemini-decision-\d+(?:\.\d+)?(?:-[a-z0-9.-]+)?", name) and _allowed(name):
                         found.add(name)
             except Exception as _ign:
                 ignored("decision_agent.discover_models", _ign)
@@ -218,7 +230,7 @@ def decision_candidates(cfg=None, db=None, probe_next=False):
     """Lista ordinata dal migliore al peggiore dei modelli da provare.
     Un override esplicito (DECISION_MODEL env o cfg['decision_model'] diverso da 'auto') va in testa."""
     explicit = (os.environ.get("DECISION_MODEL") or ((cfg or {}).get("decision_model") or "")).strip()
-    if explicit.lower() == "auto":
+    if explicit.lower() == "auto" or not _allowed(explicit):
         explicit = ""
     key = decision_key(cfg)
     discovered = discover_models(key, db=db, probe_next=probe_next)
@@ -243,7 +255,7 @@ def active_model(db=None, cfg=None):
     """Ultimo modello Decision che ha risposto con successo (oppure il miglior candidato attivo)."""
     if db is not None:
         m = db.get_meta("decision_active_model")
-        if m:
+        if m and _allowed(m):
             return str(m)
     return decision_model(cfg=cfg, db=db)
 
@@ -369,7 +381,7 @@ def gemini_decide(input_text, questions, db, cfg=None, label="decision", timeout
                     break  # prova il modello gratuito successivo
                 if e.code in (403, 404):
                     _block_model(db, model, time.time() + 24 * 3600)
-                    break  # prova il modello successivo (es. fallback da v3/v2 a v1)
+                    break  # prova il modello successivo (es. da una versione 3 appena uscita alla 2)
                 if e.code == 429:
                     low_m = msg.lower()
                     if any(k in low_m for k in ("per day", "perday", "per_day", "rpd")):
@@ -377,9 +389,9 @@ def gemini_decide(input_text, questions, db, cfg=None, label="decision", timeout
                         break  # quota giornaliera finita per questo modello: scendi al prossimo!
                     if not retried_429:
                         retried_429 = True
-                        time.sleep(8)
+                        time.sleep(_retry_wait(msg))
                         continue
-                    _block_model(db, model, time.time() + 1800)
+                    _block_model(db, model, time.time() + 180)  # limite al minuto: al prossimo giro e' gia' libero
                     break
                 if e.code in (500, 503) and attempt < 2:
                     time.sleep(5 * (attempt + 1))

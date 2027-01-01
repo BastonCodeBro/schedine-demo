@@ -4,6 +4,51 @@ from datetime import datetime, timezone
 from .silenzio import ignored
 
 
+AGENT_ERR_WINDOW_S = 8 * 3600  # Sofia gioca ogni 3 ore: la finestra deve contenere almeno due suoi tentativi
+DECISION_STALE_H = 24
+SOFIA_STALE_H = 30
+
+
+def note_agent_error(db, who, exc):
+    """Ricorda gli errori di un agente o di un modulo tra un giro e l'altro: il giro resta verde, ma se l'errore
+    si ripete compute_health avvisa (prima restavano solo nei log e Sofia si e' fermata per giorni in silenzio)."""
+    try:
+        now = time.time()
+        raw = db.get_meta("agent_errors")
+        errs = dict(raw) if isinstance(raw, dict) else {}
+        prev = errs.get(who) if isinstance(errs.get(who), dict) else {}
+        at = [float(t) for t in (prev.get("at") or []) if now - float(t) < AGENT_ERR_WINDOW_S]
+        errs[who] = {"at": (at + [now])[-40:], "err": f"{type(exc).__name__}: {exc}"[:160]}
+        db.set_meta("agent_errors", errs)
+    except Exception as _ign:
+        ignored("health.note_agent_error", _ign)
+
+
+def _agent_errors(db, now):
+    """{chi: (errori nella finestra, ultimo messaggio, si ripete da almeno un'ora)}, dal piu' frequente."""
+    raw = db.get_meta("agent_errors")
+    out = {}
+    for who, d in (raw.items() if isinstance(raw, dict) else ()):
+        at = [float(t) for t in ((d or {}).get("at") or []) if now - float(t) < AGENT_ERR_WINDOW_S]
+        if at:
+            # due errori vicini sono un singhiozzo di rete, non un guasto
+            out[who] = (len(at), str(d.get("err") or ""), max(at) - min(at) >= 3600)
+    return dict(sorted(out.items(), key=lambda kv: -kv[1][0]))
+
+
+def _decision_age_h(db, now):
+    """Ore dall'ultima partita valutata da Davide, None se non ci sono partite col Dossier da valutare nelle 72 ore."""
+    try:
+        lo, hi = (datetime.fromtimestamp(now + s, timezone.utc).strftime("%Y-%m-%dT%H:%M") for s in (1200, 72 * 3600))
+        todo = db.one("""SELECT COUNT(*) AS n FROM dossiers d JOIN events e ON e.id=d.event_id
+                         WHERE e.status='open' AND substr(e.kickoff, 1, 16) BETWEEN ? AND ?""", (lo, hi))["n"]
+        last = db.one("SELECT MAX(at) AS m FROM decisions")["m"]
+        return round((now - float(last)) / 3600, 1) if todo and last else None
+    except Exception as _ign:
+        ignored("health._decision_age_h", _ign)
+        return None
+
+
 def compute_health(
     db,
     *,
@@ -14,6 +59,8 @@ def compute_health(
     open_events=0,
     llm_all_blocked=False,
     unsettled_6h=None,
+    ai_paused=False,
+    bots_paused=(),
 ):
     """Calcola lo stato di salute complessivo ('ok', 'warn', 'crit') e gli avvisi attivi."""
     now = time.time()
@@ -69,12 +116,41 @@ def compute_health(
             "detail": f"{len(blocked_gemini)} modelli Gemini bloccati fino al reset quota",
         })
     dec_until = float(db.get_meta("decision_blocked_until", 0) or 0)
+    dec_age_h = _decision_age_h(db, now) if has_gemini and not ai_paused else None
     if dec_until > now:
+        # una pausa di pochi minuti e' normale; se dura ore Davide e chi usa le sue letture sono fermi
         alerts.append({
-            "level": "warn",
+            "level": "crit" if dec_until - now > 4 * 3600 else "warn",
             "code": "decision_paused",
             "title": "Decision Model in pausa",
             "detail": f"Bloccato per ancora {max(1, int((dec_until - now) / 60))} minuti",
+        })
+    if dec_age_h is not None and dec_age_h > DECISION_STALE_H:
+        alerts.append({
+            "level": "crit",
+            "code": "decision_stale",
+            "title": "Davide è fermo",
+            "detail": f"Ultima partita valutata {dec_age_h:.0f} ore fa, ma ci sono partite da valutare",
+        })
+
+    # 3b. Sofia ferma e agenti che vanno in errore (un errore isolato non basta)
+    sofia_ok = float(db.get_meta("sofia_last_ok", 0) or 0)
+    if (has_gemini and not ai_paused and "ia" not in bots_paused and (open_events or 0) > 0
+            and sofia_ok and now - sofia_ok > SOFIA_STALE_H * 3600
+            and int(db.get_meta("sofia_miss", 0) or 0) >= 3):  # ci prova e non riceve risposta (non: niente da giocare)
+        alerts.append({
+            "level": "crit",
+            "code": "sofia_stale",
+            "title": "Sofia è ferma",
+            "detail": f"Nessuna risposta da un modello forte da {(now - sofia_ok) / 3600:.0f} ore",
+        })
+    agent_errs = _agent_errors(db, now)
+    if agent_errs:
+        alerts.append({
+            "level": "crit" if any(rip for _, _, rip in agent_errs.values()) else "warn",
+            "code": "agent_errors",
+            "title": "Agenti in errore",
+            "detail": "; ".join(f"{who} ({n}x): {err}" for who, (n, err, _) in agent_errs.items())[:280],
         })
 
     # 4. Scarti dal filtro contenuti (es. rifiuti sicurezza LLM)
@@ -184,6 +260,8 @@ def compute_health(
         "alerts": alerts,
         "metrics": {
             "intel_age_h": intel_age_h,
+            "decision_age_h": dec_age_h,
+            "agent_errors": {who: n for who, (n, _, _) in agent_errs.items()},
             "blocked_models": len(ai_blocked),
             "err_strikes": err_strikes,
             "filter_rejects": frej,
