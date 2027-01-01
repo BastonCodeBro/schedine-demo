@@ -67,6 +67,20 @@ class TestQuote429(unittest.TestCase):
         self.assertTrue(ai_agent._is_daily_or_unsupported_429("limit: 20 requests per day on Free Tier"))
 
 
+class TestInteractions(unittest.TestCase):
+    def test_una_sola_richiesta_senza_parametri_rifiutati(self):
+        calls, meta = [], {}
+
+        def fake_post(url, headers, body, timeout=0):
+            calls.append((url, body))
+            return {"steps": [{"type": "model_output", "content": [{"type": "text", "text": '{"ok": 1}'}]}]}
+        with mock.patch("schedine.ai_agent._post", side_effect=fake_post):
+            out = ai_agent._call_gemini_model("k", "gemini-helium", "p", thinking_level="high", meta_out=meta)
+        self.assertEqual((out, len(calls), meta["calls"]), ({"ok": 1}, 1, 1))
+        self.assertTrue(calls[0][0].endswith("/interactions"))
+        self.assertEqual(calls[0][1]["generation_config"], {"thinking_level": "high"})
+
+
 class TestAgentiColModelloVero(_WithDB):
     """Gli altri test passano ratings=None: l'errore di Sofia usciva solo col modello statistico vero."""
 

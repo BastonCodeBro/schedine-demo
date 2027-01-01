@@ -632,8 +632,8 @@ def _call_gemini_model(key, model, prompt, use_search=False, use_url_context=Fal
             tools.append({"type": "google_search"})
         if tools:
             body["tools"] = tools
-        else:
-            gen_cfg["response_mime_type"] = "application/json"
+        # niente "response_mime_type" qui: l'Interactions API lo rifiuta con un 400 e ogni domanda costava due richieste
+        # (dal 26/12/2026 al 01/01/2027); il JSON lo chiede gia' il prompt e _parse_json_text lo recupera
         if isinstance(meta_out, dict):
             meta_out["calls"] = int(meta_out.get("calls") or 0) + 1
         try:
@@ -645,6 +645,8 @@ def _call_gemini_model(key, model, prompt, use_search=False, use_url_context=Fal
             if e.code not in (400, 404):
                 raise
             # Se interactions non accetta qualcosa (es. schema/tool), prova generateContent sotto
+            print(f"[ia] {model}: Interactions API HTTP {e.code}, ripiego su generateContent: "
+                  f"{e.read().decode('utf-8', 'replace')[:200]!r}")
         timeout = max(15, timeout - (time.time() - t0_int))
 
     gen = {} if ver >= (4, 0) else {"temperature": temperature}
